@@ -7,11 +7,17 @@ use std::time::{Duration, Instant};
 const NXP_VID: u16 = 0x1FC9;
 const NXP_PIDS: [u16; 2] = [0x0130, 0x0135];
 
+const CMD_SKIP_DCD_HDR: u16 = 0x0C0C;
 const CMD_NOR_INIT_ID: u16 = 0x15A0;
 const CMD_NOR_ERASE_4K: u16 = 0x15A3;
 const CMD_NOR_WRITE_4K: u16 = 0x15A5;
 const CMD_NOR_READ: u16 = 0x15A6;
 const CMD_NOR_REBOOT: u16 = 0x15A8;
+const SDP_SKIP_DCD_OK: u32 = 0x900D_D009;
+
+const STOCK_KS01_VID: u16 = 0x20B1;
+const STOCK_KS01_PID: u16 = 0x0008;
+const STOCK_KS01_BCD: u16 = 0x06C5;
 
 const SECTOR_SIZE: usize = 4096;
 const IVT_ADDR: u32 = 0x1000;
@@ -52,6 +58,240 @@ fn push_log(state: &Arc<Mutex<FlashProgress>>, msg: impl Into<String>) {
 fn set_progress(state: &Arc<Mutex<FlashProgress>>, frac: f32) {
     if let Ok(mut s) = state.lock() {
         s.progress = frac.clamp(0.0, 1.0);
+    }
+}
+
+#[cfg(windows)]
+mod stock_usb {
+    use super::{STOCK_KS01_BCD, STOCK_KS01_PID, STOCK_KS01_VID};
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct SpDeviceInterfaceData {
+        cb_size: u32,
+        interface_class_guid: Guid,
+        flags: u32,
+        reserved: usize,
+    }
+
+    const GUID_DEVINTERFACE_USB_HUB: Guid = Guid {
+        data1: 0xF18A_0E88,
+        data2: 0xC30C,
+        data3: 0x11D0,
+        data4: [0x88, 0x15, 0x00, 0xA0, 0xC9, 0x06, 0xBE, 0xD8],
+    };
+
+    const DIGCF_PRESENT_INTERFACE: u32 = 0x12;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_RW: u32 = 0x03;
+    const OPEN_EXISTING: u32 = 3;
+    const INVALID_HANDLE: isize = -1;
+
+    const IOCTL_USB_GET_NODE_INFORMATION: u32 = 0x0022_0408;
+    const IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION: u32 = 0x0022_0410;
+    const IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX: u32 = 0x0022_0448;
+
+    #[link(name = "setupapi")]
+    extern "system" {
+        fn SetupDiGetClassDevsW(
+            class_guid: *const Guid,
+            enumerator: *const u16,
+            hwnd_parent: *mut c_void,
+            flags: u32,
+        ) -> isize;
+        fn SetupDiEnumDeviceInterfaces(
+            dev_info_set: isize,
+            dev_info_data: *mut c_void,
+            interface_class_guid: *const Guid,
+            member_index: u32,
+            dev_interface_data: *mut SpDeviceInterfaceData,
+        ) -> i32;
+        fn SetupDiGetDeviceInterfaceDetailW(
+            dev_info_set: isize,
+            dev_interface_data: *mut SpDeviceInterfaceData,
+            detail_data: *mut u8,
+            detail_size: u32,
+            required_size: *mut u32,
+            dev_info_data: *mut c_void,
+        ) -> i32;
+        fn SetupDiDestroyDeviceInfoList(dev_info_set: isize) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attrs: *mut c_void,
+            creation_disp: u32,
+            flags_and_attrs: u32,
+            template_file: isize,
+        ) -> isize;
+        fn DeviceIoControl(
+            handle: isize,
+            ioctl: u32,
+            in_buf: *const c_void,
+            in_size: u32,
+            out_buf: *mut c_void,
+            out_size: u32,
+            bytes_returned: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+
+    // Stock KS01 enters its built-in SDP bootloader (1FC9:0130) on GET_DESCRIPTOR(STRING, 0xD9, wLength=0x234)
+    pub fn trigger_stock_bootloader() -> bool {
+        unsafe {
+            let hdev = SetupDiGetClassDevsW(
+                &GUID_DEVINTERFACE_USB_HUB,
+                null(),
+                null_mut(),
+                DIGCF_PRESENT_INTERFACE,
+            );
+            if hdev == INVALID_HANDLE || hdev == 0 {
+                return false;
+            }
+            let mut triggered = false;
+            let mut idx = 0u32;
+            loop {
+                let mut did = SpDeviceInterfaceData {
+                    cb_size: std::mem::size_of::<SpDeviceInterfaceData>() as u32,
+                    interface_class_guid: Guid { data1: 0, data2: 0, data3: 0, data4: [0; 8] },
+                    flags: 0,
+                    reserved: 0,
+                };
+                if SetupDiEnumDeviceInterfaces(
+                    hdev,
+                    null_mut(),
+                    &GUID_DEVINTERFACE_USB_HUB,
+                    idx,
+                    &mut did,
+                ) == 0
+                {
+                    break;
+                }
+                idx += 1;
+
+                let mut req_len = 0u32;
+                SetupDiGetDeviceInterfaceDetailW(
+                    hdev,
+                    &mut did,
+                    null_mut(),
+                    0,
+                    &mut req_len,
+                    null_mut(),
+                );
+                if req_len < 8 {
+                    continue;
+                }
+                let mut detail = vec![0u8; req_len as usize];
+                let cb_size: u32 = if cfg!(target_pointer_width = "64") { 8 } else { 6 };
+                detail[0..4].copy_from_slice(&cb_size.to_le_bytes());
+                if SetupDiGetDeviceInterfaceDetailW(
+                    hdev,
+                    &mut did,
+                    detail.as_mut_ptr(),
+                    req_len,
+                    null_mut(),
+                    null_mut(),
+                ) == 0
+                {
+                    continue;
+                }
+                let path_ptr = detail.as_ptr().add(4) as *const u16;
+                let hub = CreateFileW(
+                    path_ptr,
+                    GENERIC_WRITE,
+                    FILE_SHARE_RW,
+                    null_mut(),
+                    OPEN_EXISTING,
+                    0,
+                    0,
+                );
+                if hub == INVALID_HANDLE || hub == 0 {
+                    continue;
+                }
+
+                let mut node_info = [0u8; 76];
+                let mut ret = 0u32;
+                if DeviceIoControl(
+                    hub,
+                    IOCTL_USB_GET_NODE_INFORMATION,
+                    node_info.as_ptr() as *const c_void,
+                    node_info.len() as u32,
+                    node_info.as_mut_ptr() as *mut c_void,
+                    node_info.len() as u32,
+                    &mut ret,
+                    null_mut(),
+                ) != 0
+                {
+                    let num_ports = node_info[6] as u32;
+                    for port in 1..=num_ports {
+                        let mut conn = [0u8; 512];
+                        conn[0..4].copy_from_slice(&port.to_le_bytes());
+                        if DeviceIoControl(
+                            hub,
+                            IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX,
+                            conn.as_ptr() as *const c_void,
+                            conn.len() as u32,
+                            conn.as_mut_ptr() as *mut c_void,
+                            conn.len() as u32,
+                            &mut ret,
+                            null_mut(),
+                        ) == 0
+                        {
+                            continue;
+                        }
+                        let vid = u16::from_le_bytes([conn[12], conn[13]]);
+                        let pid = u16::from_le_bytes([conn[14], conn[15]]);
+                        let bcd = u16::from_le_bytes([conn[16], conn[17]]);
+                        if vid == STOCK_KS01_VID && pid == STOCK_KS01_PID && bcd == STOCK_KS01_BCD {
+                            let mut req = [0u8; 0x10B];
+                            req[0..4].copy_from_slice(&port.to_le_bytes());
+                            req[6..8].copy_from_slice(&0x03D9u16.to_le_bytes());
+                            req[8..10].copy_from_slice(&0x0409u16.to_le_bytes());
+                            req[10..12].copy_from_slice(&0x0234u16.to_le_bytes());
+                            let _ = DeviceIoControl(
+                                hub,
+                                IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION,
+                                req.as_ptr() as *const c_void,
+                                req.len() as u32,
+                                req.as_mut_ptr() as *mut c_void,
+                                req.len() as u32,
+                                &mut ret,
+                                null_mut(),
+                            );
+                            triggered = true;
+                            break;
+                        }
+                    }
+                }
+                CloseHandle(hub);
+                if triggered {
+                    break;
+                }
+            }
+            SetupDiDestroyDeviceInfoList(hdev);
+            triggered
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod stock_usb {
+    pub fn trigger_stock_bootloader() -> bool {
+        false
     }
 }
 
@@ -237,13 +477,35 @@ fn run_flash_flow(
     );
     set_progress(state, 0.06);
 
-    let wait_dur = if waited_for_reboot {
-        Duration::from_secs(6)
+    let dev = if let Ok(d) = open_sdp_device(Duration::from_millis(400)) {
+        d
     } else {
-        Duration::from_secs(2)
+        let mut wait_dur = if waited_for_reboot {
+            push_log(state, "Waiting for OpenKS01 Bootloader (1FC9:0130)...");
+            Duration::from_secs(6)
+        } else if stock_usb::trigger_stock_bootloader() {
+            push_log(state, "Found stock KS01 (20B1:0008) - switching to bootloader...");
+            Duration::from_secs(8)
+        } else {
+            push_log(state, "Waiting for NXP SDP Bootloader (1FC9:0130)...");
+            Duration::from_secs(2)
+        };
+        match open_sdp_device(wait_dur) {
+            Ok(d) => d,
+            Err(_) if waited_for_reboot && stock_usb::trigger_stock_bootloader() => {
+                push_log(state, "Found stock KS01 (20B1:0008) - switching to bootloader...");
+                wait_dur = Duration::from_secs(8);
+                open_sdp_device(wait_dur).map_err(|_| {
+                    "Timed out waiting for KS01 Bootloader (1FC9:0130). Connect KS01 or hold Vol- while plugging in USB-C.".to_string()
+                })?
+            }
+            Err(_) => {
+                return Err(
+                    "Timed out waiting for KS01 Bootloader (1FC9:0130). Connect KS01 (stock or OpenKS01) or hold Vol- while plugging in USB-C.".to_string()
+                );
+            }
+        }
     };
-    push_log(state, "Waiting for NXP SDP Bootloader (1FC9:0130)...");
-    let dev = open_sdp_device(wait_dur)?;
 
     let flash_id = nor_init_id(&dev)?;
     push_log(state, format!("Connected! SPI NOR Flash ID: 0x{flash_id:04X}"));
@@ -301,13 +563,28 @@ fn run_flash_flow(
     }
     set_progress(state, 0.98);
 
-    // Ask bootloader to auto-reboot (v26+ supports 0x15A8; older bootloaders return 0xFF gracefully)
-    let rebooted = if send_sdp_cmd(&dev, CMD_NOR_REBOOT, 0, 0).is_ok() {
-        let _ = read_report(&dev, 3, 1000);
-        read_report(&dev, 4, 1000)
+    // Safe reboot: send 0x0C0C first (reboots stock SDP with status=0, returns 0x900DD009 on OpenKS01).
+    // Never send 0x15A8 to stock SDP where 0x15A8 is SPI NOR Chip Erase.
+    let rebooted = if send_sdp_cmd(&dev, CMD_SKIP_DCD_HDR, 0, 0).is_ok() {
+        let _ = read_report(&dev, 3, 1500);
+        let skip_status = read_report(&dev, 4, 1500)
             .ok()
-            .and_then(|r4| (r4.len() >= 4).then(|| u32::from_le_bytes([r4[0], r4[1], r4[2], r4[3]]) == 0))
-            .unwrap_or(false)
+            .and_then(|r4| (r4.len() >= 4).then(|| u32::from_le_bytes([r4[0], r4[1], r4[2], r4[3]])));
+        match skip_status {
+            Some(0) => true,
+            Some(SDP_SKIP_DCD_OK) => {
+                if send_sdp_cmd(&dev, CMD_NOR_REBOOT, 0, 0).is_ok() {
+                    let _ = read_report(&dev, 3, 1000);
+                    read_report(&dev, 4, 1000)
+                        .ok()
+                        .and_then(|r4| (r4.len() >= 4).then(|| u32::from_le_bytes([r4[0], r4[1], r4[2], r4[3]]) == 0))
+                        .unwrap_or(false)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
     } else {
         false
     };
@@ -328,6 +605,11 @@ fn run_flash_flow(
 #[cfg(test)]
 mod hw_tests {
     use super::*;
+
+    #[test]
+    fn stock_hub_scan_runs_cleanly() {
+        let _ = stock_usb::trigger_stock_bootloader();
+    }
 
     #[test]
     #[ignore]

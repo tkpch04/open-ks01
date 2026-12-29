@@ -10,10 +10,19 @@ Open-source bare-metal firmware, Windows desktop control app, Android companion,
 
 Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/open-ks01/releases):
 
-- `open_ks01.ekf` - Bare-metal firmware (**v45**) flashable via the built-in flasher in `open-ks01-app.exe` or `tools/recover_ks01.py`
-- `open-ks01-app.exe` - Native Windows desktop control app + `.ekf` firmware flasher (single standalone binary)
+- `open_ks01.ekf` - Bare-metal firmware (**v45**)
+- `open-ks01-app.exe` - Native Windows desktop control app + `.ekf` firmware flasher (works from stock KS01 and OpenKS01)
 - `open-ks01-companion.apk` - Signed release Android companion (`minSdk 26`, `targetSdk 35`)
 - `ekf-tool.exe` - CLI `.ekf` inspector, unpacker, and packer
+
+### Quick Install (From Stock KS01)
+
+No disassembly and no separate stock updater tool needed:
+
+1. Download `open-ks01-app.exe` and `open_ks01.ekf` from Releases.
+2. Plug your F.Audio KS01 into Windows over USB-C and launch `open-ks01-app.exe`.
+3. Open the **Firmware & USB** tab, browse for `open_ks01.ekf`, and click **Flash Firmware**.
+   `open-ks01-app.exe` automatically switches the KS01 (stock or OpenKS01) into bootloader mode, flashes and verifies every 4 KB sector, and reboots into OpenKS01.
 
 ### Android Install Note (Play Protect)
 

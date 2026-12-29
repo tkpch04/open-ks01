@@ -187,6 +187,8 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 ui.label(if d.manufacturer.is_empty() { "-" } else { &d.manufacturer });
                 if d.is_nxp_sdp {
                     ui.colored_label(WARN_COL, "Warning: NXP SDP Bootloader");
+                } else if d.vid == 0x20B1 && d.pid == 0x0008 {
+                    ui.colored_label(ACCENT, "Stock KS01 (Ready to Flash)");
                 } else if d.is_ks01_candidate && d.usage_page == 0xFF00 {
                     ui.colored_label(OK_GREEN, "OpenKS01 Control");
                 } else if d.is_ks01_candidate {
