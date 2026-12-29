@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OpenKS01" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:colorBackground">#000000</item>
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="colorPrimary">#FFB000</item>
+        <item name="colorPrimaryVariant">#FFB000</item>
+        <item name="colorSecondary">#FFB000</item>
+        <item name="colorSurface">#141414</item>
+        <item name="android:textColorPrimary">#EDEDED</item>
+        <item name="android:textColorSecondary">#8E8E8E</item>
+    </style>
+</resources>

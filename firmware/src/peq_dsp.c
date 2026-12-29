@@ -1,0 +1,737 @@
+#include "peq_dsp.h"
+#include <math.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+static uint32_t smooth_samples_for_fs(uint32_t fs) {
+    uint32_t n = fs / 100u; /* ~10 ms silky per-sample coefficient glide */
+    if (n < 256u) n = 256u;
+    if (n > 4096u) n = 4096u;
+    return n;
+}
+
+static uint32_t swap_samples_for_fs(uint32_t fs) {
+    uint32_t n = fs / 80u; /* ~12.5 ms seamless parallel crossfade (0 dip, 0 chirp) */
+    if (n < 512u) n = 512u;
+    if (n > 4096u) n = 4096u;
+    return n;
+}
+
+static void calc_rbj_coeffs(
+    const peq_band_cfg_t *c,
+    uint32_t fs,
+    bool force_unity_gain,
+    double *nb0, double *nb1, double *nb2,
+    double *na1, double *na2,
+    bool *is_unity
+) {
+    bool zero_gain_noop = (c->type == PEQ_BAND_PEAK || c->type == PEQ_BAND_LOWSHELF || c->type == PEQ_BAND_HIGHSHELF)
+                          && (force_unity_gain || fabs((double)c->gain_db) < 1e-4);
+    if (c->type == PEQ_BAND_BYPASS || c->freq_hz <= 1.0f || c->freq_hz >= 0.49f * (float)fs) {
+        *nb0 = 1.0; *nb1 = 0.0; *nb2 = 0.0; *na1 = 0.0; *na2 = 0.0;
+        *is_unity = true;
+        return;
+    }
+
+    *is_unity = zero_gain_noop;
+    double A = zero_gain_noop ? 1.0 : pow(10.0, (double)c->gain_db / 40.0);
+    double w0 = 2.0 * M_PI * (double)c->freq_hz / (double)fs;
+    double cosw = cos(w0);
+    double sinw = sin(w0);
+    double q = (c->q > 0.05f) ? (double)c->q : 0.7071;
+    double alpha = sinw / (2.0 * q);
+    double b0, b1, b2, a0, a1, a2;
+
+    switch (c->type) {
+    case PEQ_BAND_PEAK:
+        b0 = 1.0 + alpha * A;
+        b1 = -2.0 * cosw;
+        b2 = 1.0 - alpha * A;
+        a0 = 1.0 + alpha / A;
+        a1 = -2.0 * cosw;
+        a2 = 1.0 - alpha / A;
+        break;
+    case PEQ_BAND_LOWSHELF: {
+        double t = 2.0 * sqrt(A) * alpha;
+        b0 = A * ((A + 1.0) - (A - 1.0) * cosw + t);
+        b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cosw);
+        b2 = A * ((A + 1.0) - (A - 1.0) * cosw - t);
+        a0 = (A + 1.0) + (A - 1.0) * cosw + t;
+        a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cosw);
+        a2 = (A + 1.0) + (A - 1.0) * cosw - t;
+        break;
+    }
+    case PEQ_BAND_HIGHSHELF: {
+        double t = 2.0 * sqrt(A) * alpha;
+        b0 = A * ((A + 1.0) + (A - 1.0) * cosw + t);
+        b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosw);
+        b2 = A * ((A + 1.0) + (A - 1.0) * cosw - t);
+        a0 = (A + 1.0) - (A - 1.0) * cosw + t;
+        a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosw);
+        a2 = (A + 1.0) - (A - 1.0) * cosw - t;
+        break;
+    }
+    case PEQ_BAND_LOWPASS:
+        b0 = (1.0 - cosw) * 0.5;
+        b1 = 1.0 - cosw;
+        b2 = (1.0 - cosw) * 0.5;
+        a0 = 1.0 + alpha;
+        a1 = -2.0 * cosw;
+        a2 = 1.0 - alpha;
+        break;
+    case PEQ_BAND_HIGHPASS:
+        b0 = (1.0 + cosw) * 0.5;
+        b1 = -(1.0 + cosw);
+        b2 = (1.0 + cosw) * 0.5;
+        a0 = 1.0 + alpha;
+        a1 = -2.0 * cosw;
+        a2 = 1.0 - alpha;
+        break;
+    default:
+        b0 = 1.0; b1 = 0.0; b2 = 0.0; a0 = 1.0; a1 = 0.0; a2 = 0.0;
+        *is_unity = true;
+        break;
+    }
+
+    *nb0 = b0 / a0;
+    *nb1 = b1 / a0;
+    *nb2 = b2 / a0;
+    *na1 = a1 / a0;
+    *na2 = a2 / a0;
+}
+
+/* mode: 0 = immediate, 1 = smooth glide (pole-locked), 2 = stage target only for micro-fade swap */
+static void compute_biquad(peq_biquad_t *bq, const peq_band_cfg_t *c, uint32_t fs, uint8_t mode) {
+    double nb0, nb1, nb2, na1, na2;
+    bool is_unity = true;
+    calc_rbj_coeffs(c, fs, false, &nb0, &nb1, &nb2, &na1, &na2, &is_unity);
+
+    bq->tb0 = nb0; bq->tb1 = nb1; bq->tb2 = nb2; bq->ta1 = na1; bq->ta2 = na2;
+    bq->target_unity = is_unity;
+    /* Low/low-mid bands at >= 88.2 kHz use f64 DF2T (0 pole quantization noise); upper bands run fast native f32 */
+    bq->use_f64 = (fs >= 88200u && c->freq_hz > 1.0f && c->freq_hz <= 600.0f);
+
+    if (mode == 2u) {
+        return; /* Staged only: active b0..a2 stay untouched until swap midpoint */
+    }
+    if (mode == 0u) {
+        bq->b0 = nb0; bq->b1 = nb1; bq->b2 = nb2; bq->a1 = na1; bq->a2 = na2;
+        bq->smooth_rem = 0u;
+        bq->active = !is_unity;
+        return;
+    }
+
+    /* Smooth glide: if waking from bypassed unity, seed poles at target freq so a1/a2 NEVER sweep from 0! */
+    if (!bq->active) {
+        if (is_unity) {
+            bq->b0 = nb0; bq->b1 = nb1; bq->b2 = nb2; bq->a1 = na1; bq->a2 = na2;
+            bq->smooth_rem = 0u;
+            return;
+        }
+        bool dummy = true;
+        calc_rbj_coeffs(c, fs, true, &bq->b0, &bq->b1, &bq->b2, &bq->a1, &bq->a2, &dummy);
+        bq->z1[0] = 0.0; bq->z2[0] = 0.0;
+        bq->z1[1] = 0.0; bq->z2[1] = 0.0;
+    }
+
+    uint32_t n = smooth_samples_for_fs(fs);
+    double inv_n = 1.0 / (double)n;
+    bq->db0 = (nb0 - bq->b0) * inv_n;
+    bq->db1 = (nb1 - bq->b1) * inv_n;
+    bq->db2 = (nb2 - bq->b2) * inv_n;
+    bq->da1 = (na1 - bq->a1) * inv_n;
+    bq->da2 = (na2 - bq->a2) * inv_n;
+    bq->smooth_rem = n;
+    bq->active = true;
+}
+
+static void peq_snap_staged_targets(peq_engine_t *peq) {
+    peq->enabled = peq->pending_enabled;
+    peq->gain_l = peq->tgain_l;
+    peq->gain_r = peq->tgain_r;
+    peq->gain_smooth_rem = 0u;
+    peq->xfeed_lp[0] = 0.0;
+    peq->xfeed_lp[1] = 0.0;
+    for (uint8_t i = 0; i < PEQ_NUM_BANDS; ++i) {
+        peq_biquad_t *q = &peq->bq[i];
+        q->b0 = q->tb0; q->b1 = q->tb1; q->b2 = q->tb2; q->a1 = q->ta1; q->a2 = q->ta2;
+        q->smooth_rem = 0u;
+        q->active = !q->target_unity;
+        q->z1[0] = 0.0; q->z2[0] = 0.0;
+        q->z1[1] = 0.0; q->z2[1] = 0.0;
+    }
+}
+
+static void peq_trigger_swap(peq_engine_t *peq) {
+    /* Snapshot currently playing path into old_* only when starting a fresh crossfade */
+    if (peq->swap_phase == 0u) {
+        peq->old_enabled = peq->enabled;
+        peq->old_soft_clip = peq->soft_clip;
+        peq->old_crossfeed = peq->crossfeed;
+        peq->old_gain_l = peq->gain_l;
+        peq->old_gain_r = peq->gain_r;
+        peq->old_xfeed_alpha = peq->xfeed_alpha;
+        peq->old_xfeed_mix = peq->xfeed_mix;
+        peq->old_xfeed_norm = peq->xfeed_norm;
+        peq->old_xfeed_lp[0] = peq->xfeed_lp[0];
+        peq->old_xfeed_lp[1] = peq->xfeed_lp[1];
+        memcpy(peq->old_bq, peq->bq, sizeof(peq->old_bq));
+    }
+    /* Immediately load staged targets onto the new bank (starts at crossfade weight 0.0!) */
+    peq_snap_staged_targets(peq);
+    peq->swap_total = swap_samples_for_fs(peq->sample_rate_hz);
+    peq->swap_rem = peq->swap_total;
+    peq->swap_phase = 1u;
+}
+
+/* Precomputed 32-point log-spaced frequencies (20 Hz..20 kHz) for zero-pow() incremental Auto-Headroom */
+static const float k_hr_freqs[32] = {
+       20.0f,    25.0f,    31.2f,    39.0f,    48.8f,    61.0f,    76.2f,    95.3f,
+      119.1f,   148.9f,   186.1f,   232.6f,   290.8f,   363.5f,   454.4f,   568.0f,
+      710.0f,   887.5f,  1109.4f,  1386.7f,  1733.4f,  2166.8f,  2708.5f,  3385.6f,
+     4232.0f,  5290.0f,  6612.5f,  8265.6f, 10332.0f, 12915.0f, 16144.0f, 20000.0f
+};
+
+static void update_xfeed_coeffs(peq_engine_t *peq) {
+    static const double k_mix[4] = { 0.0, 0.25, 0.40, 0.55 };
+    uint8_t lvl = (peq->crossfeed <= 3u) ? peq->crossfeed : 0u;
+    double mix = k_mix[lvl];
+    peq->xfeed_mix = mix;
+    peq->xfeed_norm = 1.0 / (1.0 + mix);
+    double fc = 700.0;
+    double fs = (peq->sample_rate_hz > 0u) ? (double)peq->sample_rate_hz : 48000.0;
+    peq->xfeed_alpha = 1.0 - exp(-2.0 * M_PI * fc / fs);
+}
+
+static void update_gains(peq_engine_t *peq, uint8_t mode) {
+    double eff_pre = (double)peq->preamp_db;
+    if (peq->auto_headroom && peq->auto_trim_db < (float)eff_pre) {
+        eff_pre = (double)peq->auto_trim_db;
+    }
+    double base = pow(10.0, eff_pre / 20.0);
+    double bal = (double)peq->balance_db;
+    /* Full L/R balance (-30..+30 dB): >=29.5 dB hard-mutes opposite channel for pure L-only or R-only! */
+    double gl = (bal >= 29.5) ? 0.0 : ((bal > 0.0) ? base * pow(10.0, -bal / 20.0) : base);
+    double gr = (bal <= -29.5) ? 0.0 : ((bal < 0.0) ? base * pow(10.0, bal / 20.0) : base);
+    peq->tgain_l = gl;
+    peq->tgain_r = gr;
+    if (mode == 2u) {
+        return; /* Staged only: snapped at swap midpoint */
+    }
+    if (mode == 0u) {
+        peq->gain_l = gl;
+        peq->gain_r = gr;
+        peq->gain_smooth_rem = 0u;
+    } else {
+        uint32_t n = smooth_samples_for_fs(peq->sample_rate_hz);
+        double inv_n = 1.0 / (double)n;
+        peq->dgain_l = (gl - peq->gain_l) * inv_n;
+        peq->dgain_r = (gr - peq->gain_r) * inv_n;
+        peq->gain_smooth_rem = n;
+    }
+}
+
+static void recompute_all(peq_engine_t *peq) {
+    for (uint8_t i = 0; i < PEQ_NUM_BANDS; ++i) {
+        compute_biquad(&peq->bq[i], &peq->cfg[i], peq->sample_rate_hz, 0u);
+    }
+    update_xfeed_coeffs(peq);
+    peq->auto_hr_step = 32u;
+    peq->auto_headroom_dirty = peq->auto_headroom;
+    update_gains(peq, 0u);
+}
+
+void peq_reset_state(peq_engine_t *peq) {
+    peq->swap_phase = 0u;
+    peq->swap_rem = 0u;
+    peq_snap_staged_targets(peq);
+}
+
+void peq_init(peq_engine_t *peq, uint32_t sample_rate_hz) {
+    memset(peq, 0, sizeof(*peq));
+    peq->sample_rate_hz = (sample_rate_hz > 0u) ? sample_rate_hz : 48000u;
+    peq->soft_clip = true;
+    peq_load_preset_kz_pr2(peq);
+}
+
+void peq_load_preset_flat(peq_engine_t *peq) {
+    static const float default_freqs[PEQ_NUM_BANDS] = {
+        32.0f, 64.0f, 125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 12000.0f
+    };
+    peq->enabled = true;
+    peq->pending_enabled = true;
+    peq->preamp_db = 0.0f;
+    peq->balance_db = 0.0f;
+    for (uint8_t i = 0; i < PEQ_NUM_BANDS; ++i) {
+        peq->cfg[i] = (peq_band_cfg_t){ PEQ_BAND_PEAK, default_freqs[i], 0.0f, 1.41f };
+    }
+    peq_reset_state(peq);
+    recompute_all(peq);
+}
+
+void peq_load_preset_kz_pr2(peq_engine_t *peq) {
+    peq_load_preset_flat(peq);
+    peq->enabled = true;
+    peq->pending_enabled = true;
+    peq->preamp_db = -3.0f;
+    peq->cfg[0] = (peq_band_cfg_t){ PEQ_BAND_LOWSHELF,  65.0f,   2.5f, 0.71f };
+    peq->cfg[5] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    2200.0f,   1.5f, 1.40f };
+    peq->cfg[8] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    8000.0f,  -4.5f, 2.80f };
+    peq->cfg[9] = (peq_band_cfg_t){ PEQ_BAND_PEAK,   10500.0f,  -2.5f, 3.50f };
+    peq_reset_state(peq);
+    recompute_all(peq);
+}
+
+void peq_set_sample_rate(peq_engine_t *peq, uint32_t sample_rate_hz) {
+    if (sample_rate_hz == 0u || sample_rate_hz == peq->sample_rate_hz) return;
+    peq->sample_rate_hz = sample_rate_hz;
+    peq_reset_state(peq);
+    recompute_all(peq);
+}
+
+void peq_set_band(peq_engine_t *peq, uint8_t idx, peq_band_cfg_t cfg) {
+    if (idx >= PEQ_NUM_BANDS) return;
+    peq_band_cfg_t prev = peq->cfg[idx];
+    peq->cfg[idx] = cfg;
+
+    /* Type change (e.g. Peak <-> LowShelf) or big frequency jump (>20%) uses clean micro-fade swap instead of pole sweep! */
+    bool type_changed = (prev.type != cfg.type) && (peq->bq[idx].active || fabs((double)cfg.gain_db) >= 1e-4);
+    float f_lo = (prev.freq_hz < cfg.freq_hz) ? prev.freq_hz : cfg.freq_hz;
+    float f_hi = (prev.freq_hz > cfg.freq_hz) ? prev.freq_hz : cfg.freq_hz;
+    bool big_freq_jump = peq->bq[idx].active && (f_lo > 1.0f) && ((f_hi / f_lo) > 1.25f);
+
+    if (peq->swap_phase == 1u || type_changed || big_freq_jump) {
+        compute_biquad(&peq->bq[idx], &peq->cfg[idx], peq->sample_rate_hz, 2u);
+        peq_trigger_swap(peq);
+    } else {
+        compute_biquad(&peq->bq[idx], &peq->cfg[idx], peq->sample_rate_hz, 1u);
+    }
+    if (peq->auto_headroom) {
+        /* Defer Auto-Headroom scan out of USB HID callback -> 0 dropped microframes! */
+        peq->auto_headroom_dirty = true;
+    }
+}
+
+void peq_set_preamp(peq_engine_t *peq, float preamp_db, bool enabled) {
+    bool toggle_changed = (enabled != peq->pending_enabled);
+    peq->preamp_db = preamp_db;
+    peq->pending_enabled = enabled;
+    if (toggle_changed) {
+        update_gains(peq, 2u);
+        peq_trigger_swap(peq);
+    } else {
+        update_gains(peq, (peq->swap_phase == 1u) ? 2u : 1u);
+    }
+}
+
+void peq_set_balance_and_limiter(peq_engine_t *peq, float balance_db, bool soft_clip) {
+    if (balance_db < -30.0f) balance_db = -30.0f;
+    if (balance_db > 30.0f) balance_db = 30.0f;
+    peq->balance_db = balance_db;
+    peq->soft_clip = soft_clip;
+    update_gains(peq, (peq->swap_phase == 1u) ? 2u : 1u);
+}
+
+void peq_set_extras(peq_engine_t *peq, bool auto_headroom, uint8_t crossfeed) {
+    peq->auto_headroom = auto_headroom;
+    peq->crossfeed = (crossfeed <= 3u) ? crossfeed : 0u;
+    update_xfeed_coeffs(peq);
+    if (auto_headroom) {
+        peq->auto_headroom_dirty = true;
+    } else {
+        peq->auto_headroom_dirty = false;
+        peq->auto_hr_step = 32u;
+        peq->auto_trim_db = 0.0f;
+        update_gains(peq, (peq->swap_phase == 1u) ? 2u : 1u);
+    }
+}
+
+void peq_stage_slot_swap(
+    peq_engine_t *peq,
+    const peq_band_cfg_t bands[PEQ_NUM_BANDS],
+    float preamp_db,
+    bool enabled,
+    float balance_db,
+    bool soft_clip,
+    bool auto_headroom,
+    uint8_t crossfeed
+) {
+    if (balance_db < -30.0f) balance_db = -30.0f;
+    if (balance_db > 30.0f) balance_db = 30.0f;
+    peq->preamp_db = preamp_db;
+    peq->pending_enabled = enabled;
+    peq->balance_db = balance_db;
+    peq->soft_clip = soft_clip;
+    peq->auto_headroom = auto_headroom;
+    peq->crossfeed = (crossfeed <= 3u) ? crossfeed : 0u;
+    update_xfeed_coeffs(peq);
+    for (uint8_t i = 0; i < PEQ_NUM_BANDS; ++i) {
+        peq->cfg[i] = bands[i];
+        compute_biquad(&peq->bq[i], &peq->cfg[i], peq->sample_rate_hz, 2u);
+    }
+    if (auto_headroom) {
+        peq->auto_headroom_dirty = true;
+    } else {
+        peq->auto_headroom_dirty = false;
+        peq->auto_hr_step = 32u;
+        peq->auto_trim_db = 0.0f;
+    }
+    update_gains(peq, 2u);
+    peq_trigger_swap(peq);
+}
+
+void peq_auto_headroom_step(peq_engine_t *peq) {
+    if (!peq || !peq->auto_headroom) return;
+    if (peq->auto_headroom_dirty) {
+        peq->auto_headroom_dirty = false;
+        peq->auto_hr_step = 0u;
+        peq->auto_hr_max_m2 = 1.0f;
+    }
+    if (peq->auto_hr_step >= 32u) return;
+
+    const float fs = (peq->sample_rate_hz > 0u) ? (float)peq->sample_rate_hz : 48000.0f;
+    /* Evaluate only 2 frequency points per main-loop tick (~3 us total -> 0 USB drops!) */
+    for (int k = 0; k < 2 && peq->auto_hr_step < 32u; ++k) {
+        float f = k_hr_freqs[peq->auto_hr_step++];
+        if (f >= 0.48f * fs) {
+            peq->auto_hr_step = 32u;
+            break;
+        }
+        float w = (float)(2.0 * M_PI) * f / fs;
+        float c1 = cosf(w), s1 = sinf(w);
+        float c2 = 2.0f * c1 * c1 - 1.0f;
+        float s2 = 2.0f * s1 * c1;
+        float prod_m2 = 1.0f;
+        for (uint8_t b = 0; b < PEQ_NUM_BANDS; ++b) {
+            const peq_biquad_t *q = &peq->bq[b];
+            float nr = (float)q->tb0 + (float)q->tb1 * c1 + (float)q->tb2 * c2;
+            float ni = -((float)q->tb1 * s1 + (float)q->tb2 * s2);
+            float dr = 1.0f + (float)q->ta1 * c1 + (float)q->ta2 * c2;
+            float di = -((float)q->ta1 * s1 + (float)q->ta2 * s2);
+            prod_m2 *= (nr * nr + ni * ni) / (dr * dr + di * di + 1e-18f);
+        }
+        if (prod_m2 > peq->auto_hr_max_m2) {
+            peq->auto_hr_max_m2 = prod_m2;
+        }
+    }
+
+    if (peq->auto_hr_step >= 32u) {
+        float trim = (peq->auto_hr_max_m2 > 1.012f)
+                         ? (-10.0f * log10f(peq->auto_hr_max_m2))
+                         : 0.0f;
+        peq->auto_trim_db = trim;
+        update_gains(peq, (peq->swap_phase == 1u) ? 2u : 1u);
+    }
+}
+
+static inline float soft_limit_f32(float x) {
+    const float knee = 0.95f;
+    float ax = (x < 0.0f) ? -x : x;
+    if (ax <= knee) return x;
+    float e = (ax - knee) * (1.0f / (1.0f - knee));
+    /* C1-continuous asymptotic limiter: 4 cycles (vs ~1500 cycles for libm tanh()) -> 0 USB drops! */
+    float limited = knee + (1.0f - knee) * (e / (1.0f + e));
+    return (x < 0.0f) ? -limited : limited;
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
+static void peq_process_chunk(peq_engine_t *peq, float *interleaved, size_t frames) {
+    const bool do_peq = peq->enabled;
+    const bool do_xf = (peq->crossfeed != 0u && peq->xfeed_mix > 0.0);
+
+    if (do_peq) {
+        /* 1. Preamp + L/R Balance (register-resident, steady or 10 ms glide) */
+        if (peq->gain_smooth_rem == 0u) {
+            const float gl = (float)peq->gain_l;
+            const float gr = (float)peq->gain_r;
+            for (size_t n = 0; n < frames; ++n) {
+                interleaved[n * 2u]      *= gl;
+                interleaved[n * 2u + 1u] *= gr;
+            }
+        } else {
+            double gl = peq->gain_l, gr = peq->gain_r;
+            const double dgl = peq->dgain_l, dgr = peq->dgain_r;
+            const double tgl = peq->tgain_l, tgr = peq->tgain_r;
+            uint32_t rem = peq->gain_smooth_rem;
+            for (size_t n = 0; n < frames; ++n) {
+                if (rem > 0u) {
+                    if (--rem == 0u) { gl = tgl; gr = tgr; }
+                    else { gl += dgl; gr += dgr; }
+                }
+                interleaved[n * 2u]      = (float)((double)interleaved[n * 2u] * gl);
+                interleaved[n * 2u + 1u] = (float)((double)interleaved[n * 2u + 1u] * gr);
+            }
+            peq->gain_l = gl; peq->gain_r = gr;
+            peq->gain_smooth_rem = rem;
+        }
+
+        /* 2. 10-Band Biquads (register-resident block-per-band; native f32 fast path + f64 for LF @ >=176kHz) */
+        for (uint8_t b = 0; b < PEQ_NUM_BANDS; ++b) {
+            peq_biquad_t *q = &peq->bq[b];
+            if (!q->active) continue;
+            if (q->smooth_rem == 0u) {
+                if (!q->use_f64) {
+                    const float b0 = (float)q->b0, b1 = (float)q->b1, b2 = (float)q->b2;
+                    const float a1 = (float)q->a1, a2 = (float)q->a2;
+                    float z1l = (float)q->z1[0], z2l = (float)q->z2[0];
+                    float z1r = (float)q->z1[1], z2r = (float)q->z2[1];
+                    for (size_t n = 0; n < frames; ++n) {
+                        float xl = interleaved[n * 2u];
+                        float yl = b0 * xl + z1l;
+                        z1l = b1 * xl - a1 * yl + z2l;
+                        z2l = b2 * xl - a2 * yl;
+                        interleaved[n * 2u] = yl;
+
+                        float xr = interleaved[n * 2u + 1u];
+                        float yr = b0 * xr + z1r;
+                        z1r = b1 * xr - a1 * yr + z2r;
+                        z2r = b2 * xr - a2 * yr;
+                        interleaved[n * 2u + 1u] = yr;
+                    }
+                    q->z1[0] = (double)z1l; q->z2[0] = (double)z2l;
+                    q->z1[1] = (double)z1r; q->z2[1] = (double)z2r;
+                } else {
+                    double z1l = q->z1[0], z2l = q->z2[0];
+                    double z1r = q->z1[1], z2r = q->z2[1];
+                    const double b0 = q->b0, b1 = q->b1, b2 = q->b2, a1 = q->a1, a2 = q->a2;
+                    for (size_t n = 0; n < frames; ++n) {
+                        double xl = (double)interleaved[n * 2u];
+                        double yl = b0 * xl + z1l;
+                        z1l = b1 * xl - a1 * yl + z2l;
+                        z2l = b2 * xl - a2 * yl;
+                        interleaved[n * 2u] = (float)yl;
+
+                        double xr = (double)interleaved[n * 2u + 1u];
+                        double yr = b0 * xr + z1r;
+                        z1r = b1 * xr - a1 * yr + z2r;
+                        z2r = b2 * xr - a2 * yr;
+                        interleaved[n * 2u + 1u] = (float)yr;
+                    }
+                    q->z1[0] = z1l; q->z2[0] = z2l;
+                    q->z1[1] = z1r; q->z2[1] = z2r;
+                }
+            } else {
+                double z1l = q->z1[0], z2l = q->z2[0];
+                double z1r = q->z1[1], z2r = q->z2[1];
+                double b0 = q->b0, b1 = q->b1, b2 = q->b2, a1 = q->a1, a2 = q->a2;
+                const double db0 = q->db0, db1 = q->db1, db2 = q->db2, da1 = q->da1, da2 = q->da2;
+                uint32_t rem = q->smooth_rem;
+                for (size_t n = 0; n < frames; ++n) {
+                    if (rem > 0u) {
+                        if (--rem == 0u) {
+                            b0 = q->tb0; b1 = q->tb1; b2 = q->tb2; a1 = q->ta1; a2 = q->ta2;
+                        } else {
+                            b0 += db0; b1 += db1; b2 += db2; a1 += da1; a2 += da2;
+                        }
+                    }
+                    double xl = (double)interleaved[n * 2u];
+                    double yl = b0 * xl + z1l;
+                    z1l = b1 * xl - a1 * yl + z2l;
+                    z2l = b2 * xl - a2 * yl;
+                    interleaved[n * 2u] = (float)yl;
+
+                    double xr = (double)interleaved[n * 2u + 1u];
+                    double yr = b0 * xr + z1r;
+                    z1r = b1 * xr - a1 * yr + z2r;
+                    z2r = b2 * xr - a2 * yr;
+                    interleaved[n * 2u + 1u] = (float)yr;
+                }
+                q->b0 = b0; q->b1 = b1; q->b2 = b2; q->a1 = a1; q->a2 = a2;
+                q->smooth_rem = rem;
+                if (rem == 0u && q->target_unity) {
+                    q->active = false;
+                }
+                q->z1[0] = z1l; q->z2[0] = z2l;
+                q->z1[1] = z1r; q->z2[1] = z2r;
+            }
+        }
+    }
+
+    /* 3. Optional Crossfeed (register-resident) */
+    if (do_xf) {
+        const double alpha = peq->xfeed_alpha;
+        const double mix = peq->xfeed_mix;
+        const double norm = peq->xfeed_norm;
+        double lp_l = peq->xfeed_lp[0], lp_r = peq->xfeed_lp[1];
+        for (size_t n = 0; n < frames; ++n) {
+            double l = (double)interleaved[n * 2u];
+            double r = (double)interleaved[n * 2u + 1u];
+            lp_l += alpha * (l - lp_l);
+            lp_r += alpha * (r - lp_r);
+            interleaved[n * 2u]      = (float)((l + mix * lp_r) * norm);
+            interleaved[n * 2u + 1u] = (float)((r + mix * lp_l) * norm);
+        }
+        peq->xfeed_lp[0] = lp_l;
+        peq->xfeed_lp[1] = lp_r;
+    }
+
+    /* 4. Output Soft-Clip Limiter / Clamp */
+    if (peq->soft_clip && do_peq) {
+        for (size_t i = 0; i < frames * 2u; ++i) {
+            float v = interleaved[i];
+            if (v > 0.95f || v < -0.95f) {
+                interleaved[i] = soft_limit_f32(v);
+            }
+        }
+    } else if (do_peq || do_xf) {
+        for (size_t i = 0; i < frames * 2u; ++i) {
+            float v = interleaved[i];
+            if (v > 1.0f) interleaved[i] = 1.0f;
+            else if (v < -1.0f) interleaved[i] = -1.0f;
+        }
+    }
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
+static void peq_process_old_chunk(peq_engine_t *peq, float *interleaved, size_t frames) {
+    const bool do_peq = peq->old_enabled;
+    const bool do_xf = (peq->old_crossfeed != 0u && peq->old_xfeed_mix > 0.0);
+    if (!do_peq && !do_xf) return;
+
+    if (do_peq) {
+        const float gl = (float)peq->old_gain_l;
+        const float gr = (float)peq->old_gain_r;
+        for (size_t n = 0; n < frames; ++n) {
+            interleaved[n * 2u]      *= gl;
+            interleaved[n * 2u + 1u] *= gr;
+        }
+        for (uint8_t b = 0; b < PEQ_NUM_BANDS; ++b) {
+            peq_biquad_t *q = &peq->old_bq[b];
+            if (!q->active) continue;
+            if (!q->use_f64) {
+                const float b0 = (float)q->b0, b1 = (float)q->b1, b2 = (float)q->b2;
+                const float a1 = (float)q->a1, a2 = (float)q->a2;
+                float z1l = (float)q->z1[0], z2l = (float)q->z2[0];
+                float z1r = (float)q->z1[1], z2r = (float)q->z2[1];
+                for (size_t n = 0; n < frames; ++n) {
+                    float xl = interleaved[n * 2u];
+                    float yl = b0 * xl + z1l;
+                    z1l = b1 * xl - a1 * yl + z2l;
+                    z2l = b2 * xl - a2 * yl;
+                    interleaved[n * 2u] = yl;
+
+                    float xr = interleaved[n * 2u + 1u];
+                    float yr = b0 * xr + z1r;
+                    z1r = b1 * xr - a1 * yr + z2r;
+                    z2r = b2 * xr - a2 * yr;
+                    interleaved[n * 2u + 1u] = yr;
+                }
+                q->z1[0] = (double)z1l; q->z2[0] = (double)z2l;
+                q->z1[1] = (double)z1r; q->z2[1] = (double)z2r;
+            } else {
+                double z1l = q->z1[0], z2l = q->z2[0];
+                double z1r = q->z1[1], z2r = q->z2[1];
+                const double b0 = q->b0, b1 = q->b1, b2 = q->b2, a1 = q->a1, a2 = q->a2;
+                for (size_t n = 0; n < frames; ++n) {
+                    double xl = (double)interleaved[n * 2u];
+                    double yl = b0 * xl + z1l;
+                    z1l = b1 * xl - a1 * yl + z2l;
+                    z2l = b2 * xl - a2 * yl;
+                    interleaved[n * 2u] = (float)yl;
+
+                    double xr = (double)interleaved[n * 2u + 1u];
+                    double yr = b0 * xr + z1r;
+                    z1r = b1 * xr - a1 * yr + z2r;
+                    z2r = b2 * xr - a2 * yr;
+                    interleaved[n * 2u + 1u] = (float)yr;
+                }
+                q->z1[0] = z1l; q->z2[0] = z2l;
+                q->z1[1] = z1r; q->z2[1] = z2r;
+            }
+        }
+    }
+
+    if (do_xf) {
+        const double alpha = peq->old_xfeed_alpha;
+        const double mix = peq->old_xfeed_mix;
+        const double norm = peq->old_xfeed_norm;
+        double lp_l = peq->old_xfeed_lp[0], lp_r = peq->old_xfeed_lp[1];
+        for (size_t n = 0; n < frames; ++n) {
+            double l = (double)interleaved[n * 2u];
+            double r = (double)interleaved[n * 2u + 1u];
+            lp_l += alpha * (l - lp_l);
+            lp_r += alpha * (r - lp_r);
+            interleaved[n * 2u]      = (float)((l + mix * lp_r) * norm);
+            interleaved[n * 2u + 1u] = (float)((r + mix * lp_l) * norm);
+        }
+        peq->old_xfeed_lp[0] = lp_l;
+        peq->old_xfeed_lp[1] = lp_r;
+    }
+
+    if (peq->old_soft_clip && do_peq) {
+        for (size_t i = 0; i < frames * 2u; ++i) {
+            float v = interleaved[i];
+            if (v > 0.95f || v < -0.95f) {
+                interleaved[i] = soft_limit_f32(v);
+            }
+        }
+    } else {
+        for (size_t i = 0; i < frames * 2u; ++i) {
+            float v = interleaved[i];
+            if (v > 1.0f) interleaved[i] = 1.0f;
+            else if (v < -1.0f) interleaved[i] = -1.0f;
+        }
+    }
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
+void peq_process_stereo_f32(peq_engine_t *peq, float *interleaved, size_t frames) {
+    if (!peq || !interleaved || peq->dsd_bypass) return;
+    if (peq->swap_phase == 0u) {
+        if (!peq->enabled && peq->crossfeed == 0u) return;
+        peq_process_chunk(peq, interleaved, frames);
+        return;
+    }
+
+    /* True parallel linear smoothstep crossfade (old -> new): 0 dip, 0 chirp, unity loudness! */
+#ifndef OPENKS01_HOST_TEST
+    __attribute__((section(".dtcm_bss"), aligned(32)))
+#endif
+    static float s_old_buf[192 * 2];
+    size_t pos = 0u;
+    while (pos < frames) {
+        if (peq->swap_phase == 0u) {
+            if (peq->enabled || peq->crossfeed != 0u) {
+                peq_process_chunk(peq, &interleaved[pos * 2u], frames - pos);
+            }
+            break;
+        }
+        size_t chunk = frames - pos;
+        if (chunk > 192u) chunk = 192u;
+        if (peq->swap_rem > 0u && (size_t)peq->swap_rem < chunk) {
+            chunk = (size_t)peq->swap_rem;
+        }
+
+        float *cur = &interleaved[pos * 2u];
+        memcpy(s_old_buf, cur, chunk * 2u * sizeof(float));
+        peq_process_old_chunk(peq, s_old_buf, chunk);
+        if (peq->enabled || peq->crossfeed != 0u) {
+            peq_process_chunk(peq, cur, chunk);
+        }
+
+        const float inv_tot = (peq->swap_total > 0u) ? (1.0f / (float)peq->swap_total) : 1.0f;
+        uint32_t rem = peq->swap_rem;
+        for (size_t n = 0; n < chunk; ++n) {
+            rem = (rem > 0u) ? (rem - 1u) : 0u;
+            float t = 1.0f - (float)rem * inv_tot;
+            float w = t * t * (3.0f - 2.0f * t); /* 0.0 (old) -> 1.0 (new) */
+            float w_old = 1.0f - w;
+            cur[n * 2u]      = s_old_buf[n * 2u]      * w_old + cur[n * 2u]      * w;
+            cur[n * 2u + 1u] = s_old_buf[n * 2u + 1u] * w_old + cur[n * 2u + 1u] * w;
+        }
+        peq->swap_rem = rem;
+        pos += chunk;
+        if (peq->swap_rem == 0u) {
+            peq->swap_phase = 0u;
+        }
+    }
+}

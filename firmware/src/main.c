@@ -1,0 +1,854 @@
+#include "audio_clock_dma.h"
+#include "bsp_ks01.h"
+#include "es9038q2m.h"
+#include "flexio2_audio.h"
+#include "flexspi_nor.h"
+#include "hid_protocol.h"
+#include "lpi2c3_rt1052.h"
+#include "oled_ssd1306.h"
+#include "safety_boot.h"
+#include "usb_ks01.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+/* Last 4 KB sector of P25Q21H (256 KB NOR Flash) reserved for persistent user config */
+#define KS01_CFG_FLASH_ADDR  (KS01_NOR_TOTAL_SIZE - KS01_NOR_SECTOR_SIZE)
+
+/* Place audio/DSP hot-path buffers in 600 MHz 0-wait-state uncached DTCM (unused in Bootloader Mode) */
+#define DTCM_BSS __attribute__((section(".dtcm_bss"), aligned(32)))
+DTCM_BSS static audio_dma_engine_t g_audio_dma;
+DTCM_BSS static ks01_device_state_t g_dev;
+DTCM_BSS static flexio2_audio_state_t g_audio;
+static uint8_t g_nor_sector_buf[KS01_NOR_SECTOR_SIZE];
+
+/* Precomputed 64-pt spectrum LUTs + 128-pt log frequency table (0 pow() at runtime!) */
+DTCM_BSS static float g_hann64[64];
+DTCM_BSS static float g_cos64[64];
+DTCM_BSS static float g_sin64[64];
+DTCM_BSS static float g_eq_freqs[OLED_WIDTH];
+
+static void init_spectrum_luts(void) {
+    for (int n = 0; n < 64; ++n) {
+        g_hann64[n] = 0.5f - 0.5f * cosf((float)(2.0 * M_PI * n / 63.0));
+        float a = (float)(2.0 * M_PI * n / 64.0);
+        g_cos64[n] = cosf(a);
+        g_sin64[n] = sinf(a);
+    }
+    const float f_min = log10f(20.0f);
+    const float f_max = log10f(20000.0f);
+    for (int x = 0; x < (int)OLED_WIDTH; ++x) {
+        g_eq_freqs[x] = powf(10.0f, f_min + ((float)x / (float)(OLED_WIDTH - 1u)) * (f_max - f_min));
+    }
+}
+
+static uint8_t lin_to_vu_pct(float pk) {
+    if (pk < 1e-4f) return 0u;
+    float db = 20.0f * log10f(pk);
+    /* Map -48 dB..0 dB -> 0..100 */
+    float pct = (db + 48.0f) * (100.0f / 48.0f);
+    if (pct < 0.0f) return 0u;
+    if (pct > 100.0f) return 100u;
+    return (uint8_t)pct;
+}
+
+static void update_oled_visuals(ks01_device_state_t *dev) {
+    uint8_t target_l = lin_to_vu_pct(dev->live_peak_l);
+    uint8_t target_r = lin_to_vu_pct(dev->live_peak_r);
+    dev->live_peak_l *= 0.25f;
+    dev->live_peak_r *= 0.25f;
+
+    /* Fast attack, smooth ballistic decay for L/R VU bars */
+    dev->vis.vu_l = (target_l >= dev->vis.vu_l)
+                        ? target_l
+                        : ((dev->vis.vu_l > 5u) ? (uint8_t)(dev->vis.vu_l - 5u) : 0u);
+    dev->vis.vu_r = (target_r >= dev->vis.vu_r)
+                        ? target_r
+                        : ((dev->vis.vu_r > 5u) ? (uint8_t)(dev->vis.vu_r - 5u) : 0u);
+
+    /* Peak-hold markers: hold stationary for ~600 ms (12 ticks @ 20 FPS), then glide smoothly down */
+    static uint8_t s_hold_l = 0u;
+    static uint8_t s_hold_r = 0u;
+    if (dev->vis.vu_l >= dev->vis.peak_l) {
+        dev->vis.peak_l = dev->vis.vu_l;
+        s_hold_l = 12u;
+    } else if (s_hold_l > 0u) {
+        s_hold_l--;
+    } else if (dev->vis.peak_l > 0u) {
+        dev->vis.peak_l--;
+    }
+    if (dev->vis.vu_r >= dev->vis.peak_r) {
+        dev->vis.peak_r = dev->vis.vu_r;
+        s_hold_r = 12u;
+    } else if (s_hold_r > 0u) {
+        s_hold_r--;
+    } else if (dev->vis.peak_r > 0u) {
+        dev->vis.peak_r--;
+    }
+
+    /* 16-band real-time log-spaced spectrum analyzer (LUT-accelerated 64-pt DFT: ~8 us total!) */
+    if (dev->cfg.oled_mode == OLED_MODE_SPECTRUM) {
+        if (dev->spec_ready) {
+            static const uint8_t k_bins[OLED_SPEC_BINS] = {
+                1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 18, 22, 25, 28, 31
+            };
+            float x[64];
+            for (int n = 0; n < 64; ++n) {
+                x[n] = dev->spec_buf[n] * g_hann64[n];
+            }
+            dev->spec_ready = 0u;
+            for (int b = 0; b < (int)OLED_SPEC_BINS; ++b) {
+                uint32_t k = k_bins[b];
+                float re = 0.0f, im = 0.0f;
+                for (uint32_t n = 0; n < 64u; ++n) {
+                    uint32_t idx = (k * n) & 63u;
+                    re += x[n] * g_cos64[idx];
+                    im -= x[n] * g_sin64[idx];
+                }
+                float mag = sqrtf(re * re + im * im) * (1.0f / 8.0f);
+                uint8_t h = 0u;
+                if (mag > 1e-4f) {
+                    float db = 20.0f * log10f(mag) + (float)b * 0.7f + 6.0f;
+                    float norm = (db + 42.0f) * (22.0f / 42.0f);
+                    if (norm > 22.0f) norm = 22.0f;
+                    if (norm > 0.0f) h = (uint8_t)norm;
+                }
+                dev->vis.spec[b] = (h >= dev->vis.spec[b])
+                                       ? h
+                                       : ((dev->vis.spec[b] > 2u) ? (uint8_t)(dev->vis.spec[b] - 2u) : 0u);
+                dev->vis.spec_peak[b] = (dev->vis.spec[b] >= dev->vis.spec_peak[b])
+                                            ? dev->vis.spec[b]
+                                            : ((dev->vis.spec_peak[b] > 1u) ? (uint8_t)(dev->vis.spec_peak[b] - 1u) : 0u);
+            }
+        } else {
+            for (int b = 0; b < (int)OLED_SPEC_BINS; ++b) {
+                if (dev->vis.spec[b] > 1u) dev->vis.spec[b]--;
+                if (dev->vis.spec_peak[b] > 0u) dev->vis.spec_peak[b]--;
+            }
+        }
+    } else if (dev->cfg.oled_mode == OLED_MODE_SCOPE) {
+        if (dev->spec_ready) {
+            /* Zero-crossing rising-edge trigger in first 16 samples so waveform locks cleanly */
+            int trig = 0;
+            for (int i = 1; i < 16; ++i) {
+                if (dev->spec_buf[i - 1] <= 0.0f && dev->spec_buf[i] > 0.0f) {
+                    trig = i;
+                    break;
+                }
+            }
+            for (int i = 0; i < 64; ++i) {
+                int idx = (trig + i) & 63;
+                int py = (int)lrintf(dev->spec_buf[idx] * 26.0f);
+                if (py < -10) py = -10;
+                if (py > 10)  py = 10;
+                dev->vis.scope[i] = (int8_t)py;
+            }
+            dev->spec_ready = 0u;
+        } else {
+            for (int i = 0; i < 64; ++i) {
+                dev->vis.scope[i] = (int8_t)(dev->vis.scope[i] / 2);
+            }
+        }
+    } else {
+        dev->spec_ready = 0u;
+    }
+}
+
+/* Compute 1 column of 128-pt EQ curve preview (~10 us, single log10f -> 0 USB drops!) */
+static void compute_eq_curve_col(ks01_device_state_t *dev, int x) {
+    const float fs = (float)(dev->sample_rate_hz ? dev->sample_rate_hz : 48000u);
+    float total_db = dev->peq.enabled ? dev->peq.preamp_db : 0.0f;
+    if (dev->peq.enabled && !dev->peq.dsd_bypass) {
+        float w = (float)(2.0 * M_PI) * g_eq_freqs[x] / fs;
+        float c1 = cosf(w), s1 = sinf(w);
+        float c2 = 2.0f * c1 * c1 - 1.0f;
+        float s2 = 2.0f * s1 * c1;
+        float prod_m2 = 1.0f;
+        for (uint8_t b = 0; b < PEQ_NUM_BANDS; ++b) {
+            const peq_biquad_t *q = &dev->peq.bq[b];
+            float nr = (float)q->tb0 + (float)q->tb1 * c1 + (float)q->tb2 * c2;
+            float ni = -((float)q->tb1 * s1 + (float)q->tb2 * s2);
+            float dr = 1.0f + (float)q->ta1 * c1 + (float)q->ta2 * c2;
+            float di = -((float)q->ta1 * s1 + (float)q->ta2 * s2);
+            prod_m2 *= (nr * nr + ni * ni) / (dr * dr + di * di + 1e-18f);
+        }
+        total_db += 10.0f * log10f(prod_m2 + 1e-18f);
+    }
+    int px = (int)lrintf(total_db * (11.0f / 12.0f));
+    if (px < -11) px = -11;
+    if (px > 11)  px = 11;
+    dev->vis.eq_curve[x] = (int8_t)px;
+}
+
+static void recompute_eq_curve_preview(ks01_device_state_t *dev) {
+    for (int x = 0; x < (int)OLED_WIDTH; ++x) {
+        compute_eq_curve_col(dev, x);
+    }
+}
+
+static void load_saved_config_from_nor(ks01_device_state_t *dev) {
+    if (flexspi_nor_init() != 0) return;
+    ks01_flash_config_t saved;
+    if (flexspi_nor_read(KS01_CFG_FLASH_ADDR, (uint8_t *)&saved, (uint32_t)sizeof(saved)) == 0 &&
+        ks01_cfg_validate(&saved)) {
+        dev->cfg = saved;
+        dev->current_vol_pct = dev->cfg.startup_vol_pct;
+    }
+}
+
+static void save_config_to_nor(const ks01_flash_config_t *cfg) {
+    if (flexspi_nor_init() != 0) return;
+    memset(g_nor_sector_buf, 0xFF, sizeof(g_nor_sector_buf));
+    memcpy(g_nor_sector_buf, cfg, sizeof(*cfg));
+    if (flexspi_nor_erase_sector_4k(KS01_CFG_FLASH_ADDR) == 0) {
+        (void)flexspi_nor_write_4k(KS01_CFG_FLASH_ADDR, g_nor_sector_buf, KS01_NOR_SECTOR_SIZE);
+    }
+}
+
+static void show_toast(ks01_device_state_t *dev, uint32_t now, const char *title, const char *detail) {
+    strncpy(dev->toast_title, title ? title : "", sizeof(dev->toast_title) - 1u);
+    dev->toast_title[sizeof(dev->toast_title) - 1u] = '\0';
+    strncpy(dev->toast_detail, detail ? detail : "", sizeof(dev->toast_detail) - 1u);
+    dev->toast_detail[sizeof(dev->toast_detail) - 1u] = '\0';
+    dev->toast_until_ms = now + 1150u;
+    dev->vol_overlay_until_ms = now;
+    dev->oled_dirty = true;
+}
+
+static void execute_btn_action(
+    ks01_device_state_t *dev,
+    const ks01_i2c_ops_t *i2c,
+    uint8_t action,
+    uint32_t now,
+    bool *media_key_down
+) {
+    if (action == BTN_ACT_NONE) return;
+
+    if (action == BTN_ACT_OLED_TOGGLE) {
+        if (dev->oled_sleeping || !dev->cfg.oled_enabled) {
+            dev->cfg.oled_enabled = 1u;
+            dev->oled_sleeping = false;
+            dev->last_ui_activity_ms = now;
+            dev->oled_cfg_dirty = true;
+            dev->oled_dirty = true;
+        } else {
+            dev->oled_sleeping = true;
+            (void)oled_set_power(&dev->oled, i2c, false);
+        }
+        return;
+    }
+
+    dev->last_ui_activity_ms = now;
+    if (dev->oled_sleeping && dev->cfg.oled_enabled) {
+        dev->oled_dirty = true;
+    }
+
+    switch (action) {
+    case BTN_ACT_VOL_UP:
+    case BTN_ACT_VOL_DOWN:
+        if (dev->cfg.vol_mode == 0u) {
+            if (usb_ks01_send_media_key((action == BTN_ACT_VOL_UP) ? 0x00E9u : 0x00EAu)) {
+                *media_key_down = true;
+            }
+        } else {
+            dev->hw_muted = false;
+            if (action == BTN_ACT_VOL_UP) {
+                if (dev->current_vol_pct < dev->cfg.max_vol_pct) dev->current_vol_pct++;
+            } else {
+                if (dev->current_vol_pct > 0u) dev->current_vol_pct--;
+            }
+            dev->target_atten = ks01_pct_to_atten(dev->current_vol_pct);
+            dev->toast_until_ms = now;
+            dev->vol_overlay_until_ms = now + 1400u;
+            dev->oled_dirty = true;
+        }
+        break;
+
+    case BTN_ACT_PLAY_PAUSE:
+        if (usb_ks01_send_media_key(0x00CDu)) *media_key_down = true;
+        show_toast(dev, now, "MEDIA", "PLAY/PAUSE");
+        break;
+
+    case BTN_ACT_NEXT_TRACK:
+        if (usb_ks01_send_media_key(0x00B5u)) *media_key_down = true;
+        show_toast(dev, now, "MEDIA", "NEXT >>");
+        break;
+
+    case BTN_ACT_PREV_TRACK:
+        if (usb_ks01_send_media_key(0x00B6u)) *media_key_down = true;
+        show_toast(dev, now, "MEDIA", "<< PREV");
+        break;
+
+    case BTN_ACT_CYCLE_PRESET: {
+        uint8_t next_slot = (uint8_t)((dev->cfg.active_slot + 1u) % KS01_PRESET_SLOTS);
+        uint8_t req[KS01_HID_PAYLOAD_LEN] = { HID_CMD_SWITCH_PRESET_SLOT, next_slot };
+        uint8_t resp[KS01_HID_PAYLOAD_LEN];
+        (void)ks01_hid_handle_packet(dev, req, resp);
+        char hdr[20];
+        snprintf(hdr, sizeof(hdr), "EQ PRESET %u", (unsigned)(next_slot + 1u));
+        show_toast(dev, now, hdr, dev->cfg.slots[next_slot].name);
+        break;
+    }
+
+    case BTN_ACT_MUTE_TOGGLE:
+        if (dev->cfg.vol_mode == 0u) {
+            if (usb_ks01_send_media_key(0x00E2u)) *media_key_down = true;
+            show_toast(dev, now, "AUDIO", "MUTE");
+        } else {
+            dev->hw_muted = !dev->hw_muted;
+            dev->target_atten = dev->hw_muted
+                                    ? 0xFFu
+                                    : ks01_pct_to_atten(dev->current_vol_pct);
+            dev->toast_until_ms = now;
+            dev->vol_overlay_until_ms = now + 1400u;
+            dev->oled_dirty = true;
+        }
+        break;
+
+    case BTN_ACT_CYCLE_OLED_MODE: {
+        static const char *const k_modes[OLED_MODE_COUNT] = {
+            "DASHBOARD", "VU METER", "SPECTRUM", "EQ CURVE", "SCOPE", "MINIMAL"
+        };
+        dev->cfg.oled_mode = (uint8_t)((dev->cfg.oled_mode + 1u) % OLED_MODE_COUNT);
+        dev->oled_cfg_dirty = true;
+        dev->flash_dirty = true;
+        show_toast(dev, now, "OLED MODE", k_modes[dev->cfg.oled_mode]);
+        break;
+    }
+
+    case BTN_ACT_TOGGLE_PEQ:
+        dev->cfg.peq_enabled = dev->cfg.peq_enabled ? 0u : 1u;
+        peq_set_preamp(
+            &dev->peq,
+            dev->cfg.slots[dev->cfg.active_slot].preamp_db,
+            dev->cfg.peq_enabled != 0u
+        );
+        dev->eq_curve_dirty = true;
+        dev->flash_dirty = true;
+        show_toast(dev, now, "PARAM EQ", dev->cfg.peq_enabled ? "ENABLED" : "BYPASSED");
+        break;
+
+    case BTN_ACT_CYCLE_DAC_FILTER: {
+        static const char *const k_filts[7] = {
+            "APODIZE", "FAST LIN", "SLOW LIN", "FAST MIN", "SLOW MIN", "HYBRID", "BRICKWALL"
+        };
+        dev->cfg.dac_filter = (uint8_t)((dev->cfg.dac_filter + 1u) % 7u);
+        dev->dac_cfg_dirty = true;
+        dev->flash_dirty = true;
+        show_toast(dev, now, "DAC FILTER", k_filts[dev->cfg.dac_filter]);
+        break;
+    }
+
+    case BTN_ACT_FLIP_OLED:
+        dev->cfg.oled_flip_180 = dev->cfg.oled_flip_180 ? 0u : 1u;
+        dev->oled_cfg_dirty = true;
+        dev->flash_dirty = true;
+        show_toast(dev, now, "OLED", "ROTATED");
+        break;
+
+    case BTN_ACT_TOGGLE_VOL_MODE:
+        dev->cfg.vol_mode = dev->cfg.vol_mode ? 0u : 1u;
+        dev->flash_dirty = true;
+        show_toast(dev, now, "VOL MODE", dev->cfg.vol_mode ? "MEMORY HW" : "SYNC HOST");
+        break;
+
+    default:
+        break;
+    }
+}
+
+__attribute__((noreturn, noinline))
+static void run_bootloader_loop(void) {
+    usb_ks01_init(NULL, NULL, NULL, true);
+    for (;;) {
+        usb_ks01_task();
+    }
+}
+
+__attribute__((noreturn))
+static void enter_bootloader_on_ocram_stack(void) {
+    /* Switch MSP to top of OCRAM (0x20240000) so DTCM (0x20000000) is 100% free for SDP flashloader */
+    __asm volatile(
+        "msr msp, %0\n"
+        "dsb\n"
+        "isb\n"
+        "bx %1\n"
+        :: "r"(0x20240000u), "r"(run_bootloader_loop) : "memory"
+    );
+    for (;;) {}
+}
+
+int main(void) {
+    ks01_bsp_init_pins();
+
+    ks01_boot_reason_t reason = ks01_safety_check_boot();
+    if (reason != KS01_BOOT_NORMAL) {
+        lpi2c3_rt1052_init(100000u);
+        ks01_i2c_ops_t i2c_boot = lpi2c3_rt1052_ops();
+        (void)oled_init(&g_dev.oled, &i2c_boot);
+        oled_clear(&g_dev.oled);
+        oled_draw_text(&g_dev.oled, 0u, 10u, "BOOTLOADER MODE");
+        oled_draw_text(&g_dev.oled, 2u, 10u, "NXP SDP 1FC9:0130");
+        oled_draw_text(&g_dev.oled, 3u, 10u, "READY FOR UPDATE");
+        (void)oled_flush_burst(&g_dev.oled, &i2c_boot);
+        enter_bootloader_on_ocram_stack();
+    }
+
+    ks01_bsp_set_amp_mute(true);
+    ks01_bsp_set_dac_reset(false);
+
+    /*
+     * Start Audio PLL4 + eDMA + FLEXIO2 MCLK/BCLK/LRCLK FIRST:
+     * Arm eDMA BEFORE flexio2_audio_start() so dma_buf[0] (LEFT) loads Slot 0 cleanly!
+     * ESS ES9038Q2M's internal I2C state machine requires MCLK running to ACK 0x48!
+     */
+    audio_dma_init(&g_audio_dma, 48000u);
+    (void)flexio2_audio_configure(&g_audio, 48000u, false);
+    audio_dma_start(&g_audio_dma);
+    flexio2_audio_start(&g_audio);
+
+    /* Exact V25 ES9038Q2M hardware reset pulse (0x0ab86..0x0abb4) with MCLK running */
+    for (volatile uint32_t d = 0; d < 1000000u; ++d) { __asm volatile("nop"); }
+    ks01_bsp_set_dac_reset(true);
+    for (volatile uint32_t d = 0; d < 200000u; ++d) { __asm volatile("nop"); }
+    ks01_bsp_set_dac_reset(false);
+    for (volatile uint32_t d = 0; d < 1000000u; ++d) { __asm volatile("nop"); }
+    ks01_bsp_set_dac_reset(true);
+    /* Wait ~60 ms for ES9038Q2M + SSD1306 OLED power-on reset */
+    for (volatile uint32_t d = 0; d < 6000000u; ++d) { __asm volatile("nop"); }
+    lpi2c3_rt1052_init(200000u);
+
+    ks01_i2c_ops_t i2c = lpi2c3_rt1052_ops();
+    uint8_t chip_id = 0u;
+    int probe_rc = es9038_probe(&i2c, &chip_id);
+    int dac_rc = es9038_init_default(&i2c);
+
+    ks01_device_init_state(&g_dev, &i2c);
+    g_dev.dma_eng = &g_audio_dma;
+    g_dev.dac_chip_id = (probe_rc == 0) ? chip_id : 0xEEu;
+    g_dev.dac_init_rc = (int8_t)dac_rc;
+    g_dev.oled_init_rc = (int8_t)oled_init(&g_dev.oled, &i2c);
+
+    /* Bring up USB1 + PLL3 (480 MHz) first so FlexSPI root clock is active on cold boot */
+    usb_ks01_init(&g_dev, &g_audio, &g_audio_dma, false);
+
+    /* Load saved user config from SPI NOR Flash safely after PLL3/USB1 are running */
+    load_saved_config_from_nor(&g_dev);
+    ks01_device_apply_config(&g_dev);
+    init_spectrum_luts();
+    recompute_eq_curve_preview(&g_dev);
+
+    /* Show sleek full-pixel boot splash banner AFTER apply_config (respects saved rotate/brightness) */
+    if (g_dev.cfg.oled_enabled) {
+        oled_render_splash(&g_dev.oled);
+        (void)oled_flush_burst(&g_dev.oled, &i2c);
+    }
+
+    /* Pump USB High-Speed ISO audio continuously during every I2C wait -> 0 dropped packets! */
+    lpi2c3_set_yield_cb(usb_ks01_task);
+
+    /* Unmute headphone amp only after DAC, PLL4, FLEXIO2, eDMA, and USB are active */
+    ks01_bsp_set_amp_mute(false);
+
+    /* Enable Cortex-M7 FPU Flush-to-Zero + Default-NaN so biquad denormals never stall DSP */
+    {
+        uint32_t fpscr;
+        __asm volatile("vmrs %0, fpscr" : "=r"(fpscr));
+        fpscr |= (1u << 24) | (1u << 25);
+        __asm volatile("vmsr fpscr, %0" : : "r"(fpscr));
+    }
+
+    /* Boot reached healthy operational state -> clear SNVS crash counter */
+    ks01_bsp_tempmon_init();
+    ks01_safety_mark_healthy();
+    uint32_t boot_ms = ks01_millis();
+    g_dev.last_ui_activity_ms = boot_ms;
+
+    uint32_t last_poll_ms = boot_ms;
+    uint32_t last_vol_ms  = boot_ms;
+    uint32_t last_dac_poll_ms = boot_ms;
+    uint32_t last_oled_ms = boot_ms;
+    uint32_t splash_until_ms = boot_ms + 2200u;
+    uint8_t  oled_flush_idx = OLED_PAGES;
+
+    /* 8-gesture button state machine: Single / Double / Long on Vol+ & Vol-, plus Both Short / Long */
+    enum { BTN_ST_IDLE = 0, BTN_ST_DOWN, BTN_ST_WAIT_DBL, BTN_ST_COMBO, BTN_ST_WAIT_ALL_UP };
+    uint8_t  btn_state = BTN_ST_IDLE;
+    uint8_t  btn_active = 0u;
+    uint32_t btn_ts_ms = boot_ms;
+    uint32_t btn_rep_ms = boot_ms;
+    bool     btn_long_fired = false;
+
+    for (;;) {
+        usb_ks01_task();
+        peq_auto_headroom_step(&g_dev.peq);
+
+        uint32_t now = ks01_millis();
+
+        /* Apply deferred ES9038Q2M sample-rate clock divider update + brief mute guard until DPLL relocks */
+        if (g_dev.rate_changed_dirty) {
+            g_dev.rate_changed_dirty = false;
+            g_dev.last_atten = 0xFFu;
+            g_dev.rate_unmute_at_ms = now + 50u;
+            (void)es9038_set_volume_attenuation(&i2c, 0xFFu);
+            (void)es9038_set_sample_rate(&i2c, g_dev.sample_rate_hz);
+        }
+
+        /* Auto-rate-sync guard: if Windows audiodg.exe streams 2x/0.5x after rapid live rate switch,
+         * snap clock/DMA/DAC to the real incoming stream rate after 2 consecutive 250 ms checks (~500 ms). */
+        static uint32_t s_rs_ms = 0u;
+        static uint32_t s_rs_rx = 0u;
+        static uint32_t s_rs_cand = 0u;
+        static uint8_t  s_rs_hits = 0u;
+        if ((now - s_rs_ms) >= 250u) {
+            uint32_t dt = now - s_rs_ms;
+            uint32_t d_rx = g_dev.usb_rx_frames - s_rs_rx;
+            s_rs_ms = now;
+            s_rs_rx = g_dev.usb_rx_frames;
+            if (dt > 0u && dt < 2000u && !g_dev.is_dsd && ((int32_t)(g_dev.rate_unmute_at_ms - now) <= 0)) {
+                uint32_t meas = (uint32_t)(((uint64_t)d_rx * 1000u) / dt);
+                uint32_t cur = g_dev.sample_rate_hz;
+                uint32_t diff = (meas > cur) ? (meas - cur) : (cur - meas);
+                if (meas >= 38000u && diff > (cur / 4u)) {
+                    static const uint32_t k_valid_fs[10] = {
+                        44100u, 48000u, 88200u, 96000u, 176400u, 192000u, 352800u, 384000u, 705600u, 768000u
+                    };
+                    uint32_t best = 0u;
+                    uint32_t best_err = 0xFFFFFFFFu;
+                    for (int k = 0; k < 10; ++k) {
+                        uint32_t r = k_valid_fs[k];
+                        uint32_t e = (meas > r) ? (meas - r) : (r - meas);
+                        if (e < best_err && e < (r / 20u)) {
+                            best_err = e;
+                            best = r;
+                        }
+                    }
+                    if (best != 0u && best != cur) {
+                        if (best == s_rs_cand) {
+                            if (++s_rs_hits >= 2u) {
+                                s_rs_hits = 0u;
+                                s_rs_cand = 0u;
+                                usb_ks01_force_sample_rate(best);
+                                s_rs_rx = g_dev.usb_rx_frames;
+                            }
+                        } else {
+                            s_rs_cand = best;
+                            s_rs_hits = 1u;
+                        }
+                    } else {
+                        s_rs_hits = 0u;
+                    }
+                } else {
+                    s_rs_hits = 0u;
+                }
+            }
+        }
+
+        /* Apply deferred DAC register updates cleanly outside USB callbacks */
+        if (g_dev.dac_cfg_dirty) {
+            g_dev.dac_cfg_dirty = false;
+            (void)es9038_set_filter(&i2c, (es9038_filter_t)g_dev.cfg.dac_filter);
+            (void)es9038_set_thd_comp(&i2c, g_dev.cfg.thd_c2, g_dev.cfg.thd_c3);
+            (void)es9038_set_dpll_bandwidth(&i2c, g_dev.cfg.dpll_bandwidth);
+            (void)es9038_set_anti_standby(&i2c, g_dev.cfg.anti_standby != 0u);
+        }
+
+        /* Incremental 2-columns-per-tick EQ curve recompute (only when Mode 3 active -> 0 USB drops!) */
+        static uint8_t s_eq_col = OLED_WIDTH;
+        if (g_dev.eq_curve_dirty && g_dev.cfg.oled_mode == OLED_MODE_EQ_CURVE) {
+            g_dev.eq_curve_dirty = false;
+            s_eq_col = 0u;
+        }
+        if (s_eq_col < OLED_WIDTH) {
+            compute_eq_curve_col(&g_dev, (int)s_eq_col++);
+            if (s_eq_col < OLED_WIDTH) compute_eq_curve_col(&g_dev, (int)s_eq_col++);
+            if (s_eq_col == OLED_WIDTH) g_dev.oled_dirty = true;
+        }
+
+        /* Poll MIMXRT1052 die temp once per second (avoid unneeded I2C traffic on DAC bus once probed) */
+        if ((now - last_dac_poll_ms) >= 1000u) {
+            last_dac_poll_ms = now;
+            if (g_dev.dac_chip_id == 0u) {
+                uint8_t live_id = 0u;
+                if (es9038_probe(&i2c, &live_id) == 0) {
+                    g_dev.dac_chip_id = live_id;
+                }
+            }
+            (void)ks01_bsp_tempmon_poll_c(&g_dev.mcu_temp_c);
+        }
+
+        /* Silky 0.5 dB / 6 ms analog-feel volume glide (hold mute while DAC DPLL relocks after sample-rate switch) */
+        bool rate_hold = ((int32_t)(g_dev.rate_unmute_at_ms - now) > 0);
+        if (!rate_hold && g_dev.last_atten != g_dev.target_atten && (now - last_vol_ms) >= 6u) {
+            last_vol_ms = now;
+            if (g_dev.target_atten == 0xFFu) {
+                g_dev.last_atten = (g_dev.last_atten < 110u) ? (uint8_t)(g_dev.last_atten + 2u) : 0xFFu;
+            } else if (g_dev.last_atten == 0xFFu) {
+                g_dev.last_atten = (g_dev.target_atten < 100u) ? 100u : g_dev.target_atten;
+            } else if (g_dev.last_atten < g_dev.target_atten) {
+                g_dev.last_atten++;
+            } else {
+                g_dev.last_atten--;
+            }
+            (void)es9038_set_volume_attenuation(&i2c, g_dev.last_atten);
+        }
+
+        /* Apply deferred OLED settings (only send I2C for fields that actually changed -> 0 flicker!) */
+        static uint8_t s_prev_fb[OLED_PAGES][OLED_WIDTH];
+        static bool    s_prev_valid = false;
+        static uint8_t s_last_overlay_kind = 0u;
+        static uint8_t s_last_power = 0xFFu;
+        static uint8_t s_last_bright = 0xFFu;
+        static uint8_t s_last_flip = 0xFFu;
+        static uint8_t s_last_mode = 0xFFu;
+        if (g_dev.oled_cfg_dirty) {
+            g_dev.oled_cfg_dirty = false;
+            bool woke = g_dev.oled_sleeping;
+            g_dev.oled_sleeping = false;
+            if (woke || g_dev.cfg.oled_enabled != s_last_power) {
+                s_last_power = g_dev.cfg.oled_enabled;
+                (void)oled_set_power(&g_dev.oled, &i2c, g_dev.cfg.oled_enabled != 0u);
+            }
+            if (g_dev.cfg.oled_brightness != s_last_bright) {
+                s_last_bright = g_dev.cfg.oled_brightness;
+                (void)oled_set_brightness(&g_dev.oled, &i2c, g_dev.cfg.oled_brightness);
+            }
+            if (g_dev.cfg.oled_flip_180 != s_last_flip) {
+                s_last_flip = g_dev.cfg.oled_flip_180;
+                (void)oled_set_flip_180(&g_dev.oled, &i2c, g_dev.cfg.oled_flip_180 != 0u);
+                s_prev_valid = false;
+                oled_flush_idx = 0u; /* SSD1306 0xA0/0xA1 only applies to NEW GDDRAM writes -> repaint pages 0..3 */
+            }
+            if (g_dev.cfg.oled_mode != s_last_mode) {
+                s_last_mode = g_dev.cfg.oled_mode;
+                if (g_dev.cfg.oled_mode == OLED_MODE_EQ_CURVE) {
+                    g_dev.eq_curve_dirty = true;
+                }
+                s_prev_valid = false;
+                oled_flush_idx = OLED_PAGES;
+                last_oled_ms = now - 60u;
+                g_dev.oled_dirty = true;
+            }
+        }
+
+        /* Non-blocking page-by-page ~20 FPS OLED animator with page-diffing (0 flicker, 0 audio drop!) */
+        bool anim_mode = (g_dev.cfg.oled_mode != OLED_MODE_EQ_CURVE);
+        bool in_splash = ((int32_t)(splash_until_ms - now) > 0);
+        bool in_vol_overlay = ((int32_t)(g_dev.vol_overlay_until_ms - now) > 0);
+        bool in_toast = !in_vol_overlay && ((int32_t)(g_dev.toast_until_ms - now) > 0);
+        uint8_t overlay_kind = in_vol_overlay ? 1u : (in_toast ? 2u : 0u);
+        static bool s_flush_err = false;
+        if (oled_flush_idx < OLED_PAGES) {
+            uint8_t pg = oled_flush_idx++;
+            if (!s_prev_valid || memcmp(g_dev.oled.fb[pg], s_prev_fb[pg], OLED_WIDTH) != 0) {
+                if (oled_flush_page(&g_dev.oled, &i2c, pg) == 0) {
+                    memcpy(s_prev_fb[pg], g_dev.oled.fb[pg], OLED_WIDTH);
+                } else {
+                    s_flush_err = true;
+                }
+            }
+            if (oled_flush_idx == OLED_PAGES) {
+                if (s_flush_err) {
+                    s_flush_err = false;
+                    s_prev_valid = false;
+                    g_dev.oled_dirty = true;
+                } else {
+                    s_prev_valid = true;
+                }
+            }
+        } else if (!in_splash && g_dev.cfg.oled_enabled && !g_dev.oled_sleeping) {
+            bool overlay_edge = (overlay_kind != s_last_overlay_kind);
+            bool tick_anim = (overlay_kind == 0u) && anim_mode && ((now - last_oled_ms) >= 50u);
+            bool tick_dirty = (g_dev.oled_dirty || overlay_edge) && ((now - last_oled_ms) >= 35u);
+            if (tick_anim || tick_dirty) {
+                g_dev.oled_dirty = false;
+                s_last_overlay_kind = overlay_kind;
+                last_oled_ms = now;
+                if (overlay_kind == 1u) {
+                    oled_render_vol_overlay(&g_dev.oled, g_dev.current_vol_pct, g_dev.target_atten == 0xFFu);
+                } else if (overlay_kind == 2u) {
+                    oled_render_toast(&g_dev.oled, g_dev.toast_title, g_dev.toast_detail);
+                } else {
+                    update_oled_visuals(&g_dev);
+                    g_dev.vis.now_playing = g_dev.now_playing;
+                    g_dev.vis.temp_c = g_dev.mcu_temp_c;
+                    static uint8_t s_mq_div = 0u;
+                    uint8_t mspd = g_dev.cfg.oled_marquee_speed;
+                    if (mspd == 0u) {
+                        g_dev.marquee_px = 0u;
+                    } else if (mspd == 1u) {
+                        if (++s_mq_div >= 4u) { s_mq_div = 0u; g_dev.marquee_px++; }
+                    } else if (mspd == 2u) {
+                        if (++s_mq_div >= 2u) { s_mq_div = 0u; g_dev.marquee_px++; }
+                    } else if (mspd == 3u) {
+                        g_dev.marquee_px++;
+                    } else {
+                        g_dev.marquee_px = (uint16_t)(g_dev.marquee_px + 2u);
+                    }
+                    g_dev.vis.marquee_px = g_dev.marquee_px;
+                    usb_ks01_task();
+                    oled_render_mode(
+                        &g_dev.oled,
+                        (oled_display_mode_t)g_dev.cfg.oled_mode,
+                        g_dev.sample_rate_hz,
+                        g_dev.is_dsd,
+                        g_dev.current_vol_pct,
+                        g_dev.cfg.slots[g_dev.cfg.active_slot].name,
+                        g_dev.cfg.dac_filter,
+                        &g_dev.vis
+                    );
+                    usb_ks01_task();
+                }
+                oled_flush_idx = 0u;
+            }
+        } else if (!in_splash && g_dev.oled_dirty && g_dev.cfg.oled_enabled && g_dev.oled_sleeping) {
+            g_dev.oled_sleeping = false;
+            s_prev_valid = false;
+            (void)oled_set_power(&g_dev.oled, &i2c, true);
+        }
+
+        if ((now - last_poll_ms) >= 20u) {
+            last_poll_ms = now;
+
+            /* 1. OLED idle timeout */
+            if (g_dev.cfg.oled_enabled && g_dev.cfg.oled_timeout_sec > 0u && !g_dev.oled_sleeping) {
+                if ((now - g_dev.last_ui_activity_ms) >= (uint32_t)g_dev.cfg.oled_timeout_sec * 1000u) {
+                    g_dev.oled_sleeping = true;
+                    (void)oled_set_power(&g_dev.oled, &i2c, false);
+                }
+            }
+
+            /* 2. Physical Vol+ / Vol- customizable 8-gesture engine */
+            static bool    s_media_key_down = false;
+            static uint8_t s_media_hold_ticks = 0u;
+            if (s_media_key_down) {
+                if (s_media_hold_ticks < 2u) {
+                    s_media_hold_ticks++; /* Hold ~60 ms so Android/Poweramp never drops Next/Prev */
+                } else if (usb_ks01_send_media_key(0x0000u)) {
+                    s_media_key_down = false;
+                    s_media_hold_ticks = 0u;
+                }
+            }
+            uint8_t btns = ks01_bsp_read_buttons();
+            const ks01_button_map_t *bm = &g_dev.cfg.buttons;
+
+            switch (btn_state) {
+            case BTN_ST_IDLE:
+                if (btns == 0x3u) {
+                    btn_state = BTN_ST_COMBO;
+                    btn_ts_ms = now;
+                    btn_long_fired = false;
+                } else if (btns == 0x1u || btns == 0x2u) {
+                    btn_state = BTN_ST_DOWN;
+                    btn_active = (btns == 0x1u) ? 0u : 1u;
+                    btn_ts_ms = now;
+                    btn_rep_ms = now;
+                    btn_long_fired = false;
+                }
+                break;
+
+            case BTN_ST_DOWN: {
+                uint8_t s_act = (btn_active == 0u) ? bm->vol_up_single : bm->vol_dn_single;
+                uint8_t d_act = (btn_active == 0u) ? bm->vol_up_double : bm->vol_dn_double;
+                uint8_t l_act = (btn_active == 0u) ? bm->vol_up_long   : bm->vol_dn_long;
+                uint8_t mask = (uint8_t)(1u << btn_active);
+
+                if (btns == 0x3u && !btn_long_fired) {
+                    btn_state = BTN_ST_COMBO;
+                    btn_ts_ms = now;
+                    btn_long_fired = false;
+                } else if ((btns & mask) == 0u) {
+                    if (btn_long_fired) {
+                        btn_state = (btns == 0u) ? BTN_ST_IDLE : BTN_ST_WAIT_ALL_UP;
+                    } else if (d_act == BTN_ACT_NONE) {
+                        execute_btn_action(&g_dev, &i2c, s_act, now, &s_media_key_down);
+                        btn_state = (btns == 0u) ? BTN_ST_IDLE : BTN_ST_WAIT_ALL_UP;
+                    } else {
+                        btn_state = BTN_ST_WAIT_DBL;
+                        btn_ts_ms = now;
+                    }
+                } else if (l_act == BTN_ACT_VOL_UP || l_act == BTN_ACT_VOL_DOWN) {
+                    if (!btn_long_fired && (now - btn_ts_ms) >= 340u) {
+                        btn_long_fired = true;
+                        btn_rep_ms = now;
+                        execute_btn_action(&g_dev, &i2c, l_act, now, &s_media_key_down);
+                    } else if (btn_long_fired && (now - btn_rep_ms) >= 70u) {
+                        btn_rep_ms = now;
+                        execute_btn_action(&g_dev, &i2c, l_act, now, &s_media_key_down);
+                    }
+                } else if (l_act != BTN_ACT_NONE && !btn_long_fired && (now - btn_ts_ms) >= 480u) {
+                    btn_long_fired = true;
+                    execute_btn_action(&g_dev, &i2c, l_act, now, &s_media_key_down);
+                }
+                break;
+            }
+
+            case BTN_ST_WAIT_DBL: {
+                uint8_t s_act = (btn_active == 0u) ? bm->vol_up_single : bm->vol_dn_single;
+                uint8_t d_act = (btn_active == 0u) ? bm->vol_up_double : bm->vol_dn_double;
+                uint8_t mask = (uint8_t)(1u << btn_active);
+
+                if (btns == 0x3u) {
+                    btn_state = BTN_ST_COMBO;
+                    btn_ts_ms = now;
+                    btn_long_fired = false;
+                } else if ((btns & mask) != 0u) {
+                    execute_btn_action(&g_dev, &i2c, d_act, now, &s_media_key_down);
+                    btn_state = BTN_ST_WAIT_ALL_UP;
+                } else if (btns != 0u) {
+                    execute_btn_action(&g_dev, &i2c, s_act, now, &s_media_key_down);
+                    btn_state = BTN_ST_DOWN;
+                    btn_active = (btns == 0x1u) ? 0u : 1u;
+                    btn_ts_ms = now;
+                    btn_rep_ms = now;
+                    btn_long_fired = false;
+                } else if ((now - btn_ts_ms) >= 250u) {
+                    execute_btn_action(&g_dev, &i2c, s_act, now, &s_media_key_down);
+                    btn_state = BTN_ST_IDLE;
+                }
+                break;
+            }
+
+            case BTN_ST_COMBO:
+                if (btns != 0x3u) {
+                    if (!btn_long_fired) {
+                        execute_btn_action(&g_dev, &i2c, bm->both_short, now, &s_media_key_down);
+                    }
+                    btn_state = (btns == 0u) ? BTN_ST_IDLE : BTN_ST_WAIT_ALL_UP;
+                } else if (!btn_long_fired && (now - btn_ts_ms) >= 650u) {
+                    btn_long_fired = true;
+                    execute_btn_action(&g_dev, &i2c, bm->both_long, now, &s_media_key_down);
+                }
+                break;
+
+            case BTN_ST_WAIT_ALL_UP:
+                if (btns == 0u) btn_state = BTN_ST_IDLE;
+                break;
+            }
+        }
+
+        if (g_dev.save_flash_requested) {
+            g_dev.save_flash_requested = false;
+            save_config_to_nor(&g_dev.cfg);
+            g_dev.oled_dirty = true;
+        }
+
+        if (g_dev.reboot_requested) {
+            lpi2c3_set_yield_cb(0);
+            ks01_bsp_set_amp_mute(true);
+            audio_dma_stop(&g_audio_dma);
+            flexio2_audio_stop_clean(&g_audio);
+            oled_clear(&g_dev.oled);
+            oled_draw_text(&g_dev.oled, 0u, 10u, "BOOTLOADER MODE");
+            oled_draw_text(&g_dev.oled, 2u, 10u, "NXP SDP 1FC9:0130");
+            oled_draw_text(&g_dev.oled, 3u, 10u, "READY FOR UPDATE");
+            (void)oled_set_power(&g_dev.oled, &i2c, true);
+            (void)oled_flush_burst(&g_dev.oled, &i2c);
+            enter_bootloader_on_ocram_stack();
+        }
+    }
+}

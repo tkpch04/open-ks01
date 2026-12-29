@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- OpenKS01 HiFi DSD (1209:4B53) -->
+    <usb-device vendor-id="4617" product-id="19283" />
+    <!-- Stock KS01 VID/PID (20B1:0008) -->
+    <usb-device vendor-id="8369" product-id="8" />
+</resources>

@@ -1,0 +1,315 @@
+#include "audio_clock_dma.h"
+#include "es9038q2m.h"
+#include "flash_config.h"
+#include "flexio2_audio.h"
+#include "flexspi_nor.h"
+#include "hid_protocol.h"
+#include "oled_ssd1306.h"
+#include "peq_dsp.h"
+#include "safety_boot.h"
+#include "sdp_recovery.h"
+#include "usb_descriptors.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+typedef struct {
+    uint8_t last_addr;
+    uint8_t regs[256];
+    int     write_count;
+    int     burst_count;
+} mock_i2c_t;
+
+static int mock_write_reg(uint8_t addr7, uint8_t reg, uint8_t val, void *ctx) {
+    mock_i2c_t *m = (mock_i2c_t *)ctx;
+    m->last_addr = addr7;
+    m->regs[reg] = val;
+    m->write_count++;
+    return 0;
+}
+
+static int mock_read_reg(uint8_t addr7, uint8_t reg, uint8_t *val, void *ctx) {
+    mock_i2c_t *m = (mock_i2c_t *)ctx;
+    (void)addr7;
+    *val = m->regs[reg];
+    return 0;
+}
+
+static int mock_write_burst(uint8_t addr7, uint8_t ctrl, const uint8_t *data, uint16_t len, void *ctx) {
+    mock_i2c_t *m = (mock_i2c_t *)ctx;
+    (void)ctrl; (void)data; (void)len;
+    m->last_addr = addr7;
+    m->burst_count++;
+    return 0;
+}
+
+static double measure_sine_gain_db(peq_engine_t *peq, double freq_hz, int ch) {
+    const size_t frames = 4096;
+    float buf[4096 * 2];
+    const double fs = (double)peq->sample_rate_hz;
+    for (size_t i = 0; i < frames; ++i) {
+        float s = (float)(0.25 * sin(2.0 * M_PI * freq_hz * (double)i / fs));
+        buf[i * 2] = s;
+        buf[i * 2 + 1] = s;
+    }
+    peq_reset_state(peq);
+    peq_process_stereo_f32(peq, buf, frames);
+
+    double sum_sq = 0.0;
+    for (size_t i = frames / 2; i < frames; ++i) {
+        double v = (double)buf[i * 2 + (size_t)ch];
+        sum_sq += v * v;
+    }
+    double out_rms = sqrt(sum_sq / (double)(frames / 2));
+    double in_rms = 0.25 / sqrt(2.0);
+    return 20.0 * log10(out_rms / in_rms);
+}
+
+static void test_peq_dsp_and_limiter(void) {
+    peq_engine_t peq;
+    peq_init(&peq, 48000u);
+    peq_load_preset_flat(&peq);
+
+    /* Peak -6.0 dB at 8000 Hz, Q=2.5 */
+    peq_set_band(&peq, 8, (peq_band_cfg_t){ PEQ_BAND_PEAK, 8000.0f, -6.0f, 2.5f });
+    double g_1k = measure_sine_gain_db(&peq, 1000.0, 0);
+    double g_8k = measure_sine_gain_db(&peq, 8000.0, 0);
+    printf("PEQ test: 1kHz=%.2f dB, 8kHz=%.2f dB\n", g_1k, g_8k);
+    assert(fabs(g_1k) < 0.25);
+    assert(fabs(g_8k - (-6.0)) < 0.25);
+
+    /* Channel balance +3.0 dB attenuates Left by 3 dB, leaves Right untouched */
+    peq_load_preset_flat(&peq);
+    peq_set_balance_and_limiter(&peq, 3.0f, true);
+    double gl = measure_sine_gain_db(&peq, 1000.0, 0);
+    double gr = measure_sine_gain_db(&peq, 1000.0, 1);
+    assert(fabs(gl - (-3.0)) < 0.15 && fabs(gr) < 0.15);
+
+    /* Soft-clip limiter smoothly compresses overdrive without exceeding 1.0 */
+    peq_set_balance_and_limiter(&peq, 0.0f, true);
+    peq_set_preamp(&peq, 3.0f, true);
+    peq_reset_state(&peq);
+    float hot[4] = { 0.72f, -0.72f, 0.95f, -0.95f };
+    peq_process_stereo_f32(&peq, hot, 2);
+    assert(hot[0] > 0.96f && hot[0] < 1.0f);
+    assert(hot[1] < -0.96f && hot[1] > -1.0f);
+    assert(hot[2] <= 1.0f && hot[3] >= -1.0f);
+
+    /* DSD bypass leaves samples bit-exact */
+    peq.dsd_bypass = true;
+    float s[4] = { 0.5f, -0.5f, 0.25f, -0.25f };
+    peq_process_stereo_f32(&peq, s, 2);
+    assert(s[0] == 0.5f && s[1] == -0.5f);
+}
+
+static void test_dac_oled_and_config(void) {
+    mock_i2c_t mock = {0};
+    mock.regs[0x40] = 0x90u;
+    ks01_i2c_ops_t ops = { mock_write_reg, mock_read_reg, mock_write_burst, &mock };
+
+    uint8_t id = 0;
+    assert(es9038_probe(&ops, &id) == 0 && id == 0x90u);
+    assert(es9038_init_default(&ops) == 0);
+    assert(mock.regs[0x01] == 0x80u && mock.regs[0x02] == 0x34u && (mock.regs[0x0E] & 0x80u) != 0u);
+
+    assert(es9038_set_filter(&ops, ES9038_FILTER_SLOW_LINEAR) == 0);
+    assert(mock.regs[0x07] == 0x20u);
+    assert(es9038_set_dpll_bandwidth(&ops, 7u) == 0 && mock.regs[0x0C] == 0x77u);
+    assert(es9038_set_anti_standby(&ops, true) == 0 && mock.regs[0x04] == 0x00u);
+    assert(es9038_soft_ramp_volume(&ops, 0x40u, 0x20u) == 0 && mock.regs[0x0F] == 0x20u);
+
+    oled_state_t oled;
+    assert(oled_init(&oled, &ops) == 0);
+    assert(oled_set_flip_180(&oled, &ops, true) == 0 && oled.flip_180);
+    oled_render_status(&oled, 192000u, false, 35u, "KZ PR2", 1u);
+    int non_zero = 0;
+    for (size_t p = 0; p < OLED_PAGES; ++p)
+        for (size_t x = 0; x < OLED_WIDTH; ++x)
+            if (oled.fb[p][x] != 0) non_zero++;
+    assert(non_zero > 50);
+
+    ks01_flash_config_t cfg;
+    ks01_cfg_load_defaults(&cfg);
+    assert(ks01_cfg_validate(&cfg));
+    cfg.max_vol_pct ^= 0xFFu;
+    assert(!ks01_cfg_validate(&cfg));
+}
+
+static void test_safety_boot_and_hid(void) {
+    /* 3 consecutive crashes trigger automatic recovery boot mode */
+    ks01_safety_mark_healthy();
+    ks01_safety_record_fault();
+    ks01_safety_record_fault();
+    ks01_safety_record_fault();
+    assert(ks01_safety_check_boot() == KS01_BOOT_RECOVERY_FAULT_LOOP);
+    assert(ks01_safety_check_boot() == KS01_BOOT_NORMAL);
+
+    mock_i2c_t mock = {0};
+    ks01_i2c_ops_t ops = { mock_write_reg, mock_read_reg, mock_write_burst, &mock };
+    ks01_device_state_t dev;
+    ks01_device_init_state(&dev, &ops);
+
+    uint8_t req[KS01_HID_PAYLOAD_LEN] = {0};
+    uint8_t resp[KS01_HID_PAYLOAD_LEN] = {0};
+
+    /* Switch to Preset Slot 1 (KZ PR2 Warm) */
+    req[0] = HID_CMD_SWITCH_PRESET_SLOT;
+    req[1] = 1u;
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0 && dev.cfg.active_slot == 1u);
+
+    /* Custom button map (all 8 gestures) */
+    memset(req, 0, sizeof(req));
+    req[0] = HID_CMD_SET_BUTTON_MAP;
+    req[1] = BTN_ACT_VOL_UP; req[2] = BTN_ACT_CYCLE_PRESET; req[3] = BTN_ACT_MUTE_TOGGLE;
+    req[4] = BTN_ACT_VOL_DOWN; req[5] = BTN_ACT_PREV_TRACK; req[6] = BTN_ACT_OLED_TOGGLE;
+    req[7] = BTN_ACT_CYCLE_OLED_MODE; req[8] = BTN_ACT_TOGGLE_PEQ;
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0);
+    assert(dev.cfg.buttons.vol_up_double == BTN_ACT_CYCLE_PRESET);
+    assert(dev.cfg.buttons.both_short == BTN_ACT_CYCLE_OLED_MODE);
+    assert(dev.cfg.buttons.both_long == BTN_ACT_TOGGLE_PEQ);
+
+    /* Save to flash seals valid CRC32 */
+    memset(req, 0, sizeof(req));
+    req[0] = HID_CMD_SAVE_TO_FLASH;
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0 && ks01_cfg_validate(&dev.cfg));
+
+    /* REBOOT_BOOTLOADER sets SNVS host flag */
+    memset(req, 0, sizeof(req));
+    req[0] = HID_CMD_REBOOT_BOOTLOADER;
+    req[1] = 0xDE; req[2] = 0xAD; req[3] = 0xBE; req[4] = 0xEF;
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0 && dev.reboot_requested);
+    assert(ks01_safety_check_boot() == KS01_BOOT_RECOVERY_HOST_CMD);
+    assert(g_openks01_dev_desc[0] == 18 && g_openks01_hid_report_desc[0] == 0x06);
+}
+
+static void test_audio_pll_and_dma(void) {
+    audio_pll4_params_t p44 = audio_calc_pll4(44100u);
+    audio_pll4_params_t p96 = audio_calc_pll4(96000u);
+    audio_pll4_params_t p192 = audio_calc_pll4(192000u);
+    audio_pll4_params_t p384 = audio_calc_pll4(384000u);
+    assert(p44.flexio2_root_hz == 22579200u);
+    assert(p96.flexio2_root_hz == 24576000u);
+    assert(p192.flexio2_root_hz == 49152000u);
+    assert(p384.flexio2_root_hz == 98304000u);
+
+    audio_dma_engine_t eng;
+    audio_dma_init(&eng, 48000u);
+    int32_t stereo[8] = { 100, -100, 200, -200, 300, -300, 400, -400 };
+    assert(audio_dma_push_stereo_i32(&eng, stereo, 4u) == 4u);
+    assert(audio_dma_buffered_frames(&eng) == 4u);
+
+    /* While priming (< prime_frames), DMA outputs clean silence without draining ring */
+    audio_dma_fill_half(&eng, 0u);
+    assert(eng.priming == 1u);
+    assert(eng.dma_buf[0] == 0 && eng.dma_buf[1] == 0);
+    assert(audio_dma_buffered_frames(&eng) == 4u);
+
+    /* Once primed, first 4 stereo pairs match and remaining pairs are clean zero underrun + re-prime */
+    eng.priming = 0u;
+    audio_dma_fill_half(&eng, 0u);
+    assert(eng.dma_buf[0] == 100 && eng.dma_buf[1] == -100);
+    assert(eng.dma_buf[6] == 400 && eng.dma_buf[7] == -400);
+    assert(eng.dma_buf[8] == 0 && eng.dma_buf[9] == 0);
+    assert(eng.underrun_count == (AUDIO_DMA_HALF - 4u));
+    assert(eng.priming == 1u);
+}
+
+static void test_sdp_recovery_protocol(void) {
+    static uint8_t mock_ram[4096];
+    memset(mock_ram, 0, sizeof(mock_ram));
+
+    sdp_state_t sdp;
+    sdp_init(&sdp);
+    sdp.host_ram_override = mock_ram;
+    sdp.host_ram_base = SDP_DTCM_START;
+    sdp.host_ram_size = sizeof(mock_ram);
+
+    sdp_reply_t rep;
+    uint8_t cmd[16] = {0};
+
+    /* 1. ERROR_STATUS (0x0505) returns HAB_OPEN + 0xF0F0F0F0 */
+    cmd[0] = 0x05; cmd[1] = 0x05;
+    assert(sdp_handle_hid_report(&sdp, 1u, cmd, 16u, &rep) == 0);
+    assert(rep.send_rep3 && rep.send_rep4);
+    assert(rep.rep3[0] == 0x56 && rep.rep3[1] == 0x78 && rep.rep3[2] == 0x78 && rep.rep3[3] == 0x56);
+    assert(rep.rep4[0] == 0xF0 && rep.rep4[1] == 0xF0 && rep.rep4[2] == 0xF0 && rep.rep4[3] == 0xF0);
+
+    /* 2. WRITE_FILE (0x0404) 32-byte NXP IVT to 0x20000400 */
+    memset(cmd, 0, sizeof(cmd));
+    cmd[0] = 0x04; cmd[1] = 0x04;
+    cmd[2] = 0x20; cmd[3] = 0x00; cmd[4] = 0x04; cmd[5] = 0x00; /* addr = 0x20000400 */
+    cmd[10] = 32; /* count = 32 bytes */
+    assert(sdp_handle_hid_report(&sdp, 1u, cmd, 16u, &rep) == 0 && sdp.rx_file_active);
+
+    uint8_t ivt[32] = {0};
+    ivt[0] = 0xD1; ivt[1] = 0x00; ivt[2] = 0x20; ivt[3] = 0x40; /* IVT header 0x402000D1 */
+    ivt[4] = 0x01; ivt[5] = 0x08; ivt[6] = 0x00; ivt[7] = 0x20; /* entry = 0x20000801 */
+    assert(sdp_handle_hid_report(&sdp, 2u, ivt, 32u, &rep) == 0);
+    assert(!sdp.rx_file_active && rep.send_rep4 && rep.rep4[0] == 0x88);
+
+    /* 3. JUMP_ADDRESS (0x0B0B) validates IVT and queues jump to 0x20000801 */
+    memset(cmd, 0, sizeof(cmd));
+    cmd[0] = 0x0B; cmd[1] = 0x0B;
+    cmd[2] = 0x20; cmd[3] = 0x00; cmd[4] = 0x04; cmd[5] = 0x00;
+    assert(sdp_handle_hid_report(&sdp, 1u, cmd, 16u, &rep) == 0);
+    assert(sdp.jump_pending && sdp.jump_entry_addr == 0x20000801u);
+
+    /* 4. Rejects JUMP_ADDRESS to invalid IVT */
+    cmd[4] = 0x00; /* 0x20000000 has zeroed IVT */
+    assert(sdp_handle_hid_report(&sdp, 1u, cmd, 16u, &rep) != 0);
+
+    /* 5. Official USBADC_UpdateTool.exe FlexSPI NOR sequence (0x15A0/A2/A3/A5/A6/0C0C) */
+    flexspi_nor_mock_reset();
+    memset(cmd, 0, sizeof(cmd));
+    cmd[0] = 0xA0; cmd[1] = 0x15; /* 0x15A0 Init + Flash ID */
+    assert(sdp_handle_hid_report(&sdp, 1u, cmd, 16u, &rep) == 0);
+    assert(rep.send_rep3 && rep.send_rep4 && rep.rep4[4] == 0xEF && rep.rep4[5] == 0x11);
+
+    memset(cmd, 0, sizeof(cmd));
+    cmd[0] = 0xA3; cmd[1] = 0x15; /* 0x15A3 Erase sector 0x2000 */
+    cmd[4] = 0x20; cmd[5] = 0x00;
+    assert(sdp_handle_hid_report(&sdp, 1u, cmd, 16u, &rep) == 0 && rep.rep4[0] == 0);
+
+    memset(cmd, 0, sizeof(cmd));
+    cmd[0] = 0xA5; cmd[1] = 0x15; /* 0x15A5 Write 4096 bytes at 0x2000 */
+    cmd[4] = 0x20; cmd[5] = 0x00;
+    cmd[9] = 0x10; cmd[10] = 0x00;
+    assert(sdp_handle_hid_report(&sdp, 1u, cmd, 16u, &rep) == 0 && sdp.rx_to_nor);
+    uint8_t page1k[1024];
+    for (int p = 0; p < 4; ++p) {
+        memset(page1k, (uint8_t)(0x40 + p), sizeof(page1k));
+        assert(sdp_handle_hid_report(&sdp, 2u, page1k, 1024u, &rep) == 0);
+    }
+    assert(!sdp.rx_file_active && rep.send_rep3 && rep.send_rep4 && rep.rep4[0] == 0);
+
+    memset(cmd, 0, sizeof(cmd));
+    cmd[0] = 0xA6; cmd[1] = 0x15; /* 0x15A6 Read 128 bytes back from 0x2000 */
+    cmd[4] = 0x20; cmd[5] = 0x00;
+    cmd[10] = 128;
+    assert(sdp_handle_hid_report(&sdp, 1u, cmd, 16u, &rep) == 0 && rep.stream_nor_rep4);
+    uint8_t rd64[64];
+    assert(sdp_next_nor_chunk(&sdp, rd64) && rd64[0] == 0x40 && rd64[63] == 0x40);
+    assert(sdp_next_nor_chunk(&sdp, rd64) && rd64[0] == 0x40);
+    assert(!sdp_next_nor_chunk(&sdp, rd64));
+
+    memset(cmd, 0, sizeof(cmd));
+    cmd[0] = 0x0C; cmd[1] = 0x0C; /* 0x0C0C SKIP_DCD_HEADER -> 0x900DD009 */
+    assert(sdp_handle_hid_report(&sdp, 1u, cmd, 16u, &rep) == 0 && !sdp.reset_pending);
+    assert(rep.rep4[0] == 0x09 && rep.rep4[1] == 0xD0 && rep.rep4[2] == 0x0D && rep.rep4[3] == 0x90);
+}
+
+int main(void) {
+    test_peq_dsp_and_limiter();
+    test_dac_oled_and_config();
+    test_safety_boot_and_hid();
+    test_audio_pll_and_dma();
+    test_sdp_recovery_protocol();
+    printf("All OpenKS01 advanced firmware host tests PASSED.\n");
+    return 0;
+}

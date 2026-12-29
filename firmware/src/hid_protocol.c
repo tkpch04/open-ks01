@@ -1,0 +1,371 @@
+#include "hid_protocol.h"
+#include "safety_boot.h"
+#include <string.h>
+
+static uint16_t rd_u16(const uint8_t *p) { return (uint16_t)(p[0] | ((uint16_t)p[1] << 8)); }
+static int16_t  rd_i16(const uint8_t *p) { return (int16_t)rd_u16(p); }
+static void wr_u16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v & 0xFFu); p[1] = (uint8_t)(v >> 8); }
+static void wr_i16(uint8_t *p, int16_t v)  { wr_u16(p, (uint16_t)v); }
+static void wr_u32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void load_active_slot_into_peq(ks01_device_state_t *dev, bool reset_state) {
+    uint8_t slot_idx = (dev->cfg.active_slot < KS01_PRESET_SLOTS) ? dev->cfg.active_slot : 0u;
+    const ks01_preset_slot_t *slot = &dev->cfg.slots[slot_idx];
+    if (reset_state) {
+        peq_set_preamp(&dev->peq, slot->preamp_db, dev->cfg.peq_enabled != 0u);
+        peq_set_balance_and_limiter(&dev->peq, slot->balance_db, slot->soft_clip != 0u);
+        peq_set_extras(&dev->peq, slot->auto_headroom != 0u, slot->crossfeed);
+        for (uint8_t i = 0; i < PEQ_NUM_BANDS; ++i) {
+            peq_set_band(&dev->peq, i, slot->bands[i]);
+        }
+        peq_reset_state(&dev->peq);
+    } else {
+        /* 5 ms smoothstep fade-out -> atomic snap -> 5 ms fade-in: zero pole-sweep "zeepp", zero click */
+        peq_stage_slot_swap(
+            &dev->peq,
+            slot->bands,
+            slot->preamp_db,
+            dev->cfg.peq_enabled != 0u,
+            slot->balance_db,
+            slot->soft_clip != 0u,
+            slot->auto_headroom != 0u,
+            slot->crossfeed
+        );
+    }
+}
+
+/* Exact Windows CoreAudio -50..0 dB perceptual taper (0.5 dB per step) */
+static const uint8_t k_atten_to_win_pct[101] = {
+    100, 97, 93, 90, 87, 84, 81, 78, 75, 73,
+     70, 68, 65, 63, 61, 59, 57, 55, 53, 51,
+     49, 47, 46, 44, 43, 41, 40, 38, 37, 35,
+     34, 33, 32, 31, 29, 28, 27, 26, 25, 24,
+     23, 22, 22, 21, 20, 19, 18, 18, 17, 16,
+     16, 15, 14, 14, 13, 13, 12, 12, 11, 11,
+     10, 10,  9,  9,  8,  8,  8,  7,  7,  7,
+      6,  6,  6,  5,  5,  5,  4,  4,  4,  4,
+      3,  3,  3,  3,  2,  2,  2,  2,  2,  1,
+      1,  1,  1,  1,  1,  1,  0,  0,  0,  0, 0
+};
+
+uint8_t ks01_atten_to_pct(uint8_t atten) {
+    return (atten <= 100u) ? k_atten_to_win_pct[atten] : 0u;
+}
+
+uint8_t ks01_pct_to_atten(uint8_t pct) {
+    if (pct == 0u) return 0xFFu;
+    if (pct >= 100u) return 0u;
+    for (uint8_t a = 0u; a <= 100u; ++a) {
+        if (k_atten_to_win_pct[a] <= pct) return a;
+    }
+    return 100u;
+}
+
+void ks01_device_apply_config(ks01_device_state_t *dev) {
+    load_active_slot_into_peq(dev, true);
+    if (dev->current_vol_pct > dev->cfg.max_vol_pct) {
+        dev->current_vol_pct = dev->cfg.max_vol_pct;
+    }
+    dev->oled_sleeping = false;
+    dev->last_ui_activity_ms = ks01_millis();
+    dev->target_atten = ks01_pct_to_atten(dev->current_vol_pct);
+    dev->last_atten = dev->target_atten;
+    if (dev->i2c) {
+        es9038_set_filter(dev->i2c, (es9038_filter_t)dev->cfg.dac_filter);
+        es9038_set_thd_comp(dev->i2c, dev->cfg.thd_c2, dev->cfg.thd_c3);
+        es9038_set_dpll_bandwidth(dev->i2c, dev->cfg.dpll_bandwidth);
+        es9038_set_anti_standby(dev->i2c, dev->cfg.anti_standby != 0u);
+        es9038_set_volume_attenuation(dev->i2c, dev->last_atten);
+        oled_set_power(&dev->oled, dev->i2c, dev->cfg.oled_enabled != 0u);
+        oled_set_brightness(&dev->oled, dev->i2c, dev->cfg.oled_brightness);
+        oled_set_flip_180(&dev->oled, dev->i2c, dev->cfg.oled_flip_180 != 0u);
+    } else {
+        dev->oled.power_on = dev->cfg.oled_enabled != 0u;
+        dev->oled.brightness = dev->cfg.oled_brightness;
+        dev->oled.flip_180 = dev->cfg.oled_flip_180 != 0u;
+    }
+    oled_render_status(
+        &dev->oled,
+        dev->sample_rate_hz,
+        dev->is_dsd,
+        dev->current_vol_pct,
+        dev->cfg.slots[dev->cfg.active_slot].name,
+        dev->cfg.dac_filter
+    );
+    if (dev->i2c) {
+        oled_flush_burst(&dev->oled, dev->i2c);
+    }
+}
+
+void ks01_device_init_state(ks01_device_state_t *dev, const ks01_i2c_ops_t *i2c) {
+    memset(dev, 0, sizeof(*dev));
+    dev->i2c = i2c;
+    dev->sample_rate_hz = 48000u;
+    ks01_cfg_load_defaults(&dev->cfg);
+    dev->current_vol_pct = dev->cfg.startup_vol_pct;
+    peq_init(&dev->peq, dev->sample_rate_hz);
+    ks01_device_apply_config(dev);
+}
+
+int ks01_hid_handle_packet(
+    ks01_device_state_t *dev,
+    const uint8_t req[KS01_HID_PAYLOAD_LEN],
+    uint8_t resp[KS01_HID_PAYLOAD_LEN]
+) {
+    memset(resp, 0, KS01_HID_PAYLOAD_LEN);
+    uint8_t cmd = req[0];
+    resp[0] = cmd;
+    resp[1] = 0u; /* status OK */
+
+    uint8_t slot_idx = (dev->cfg.active_slot < KS01_PRESET_SLOTS) ? dev->cfg.active_slot : 0u;
+    ks01_preset_slot_t *slot = &dev->cfg.slots[slot_idx];
+
+    switch (cmd) {
+    case HID_CMD_GET_STATUS:
+        wr_u32(&resp[2], dev->sample_rate_hz);
+        resp[6] = dev->cfg.peq_enabled;
+        wr_i16(&resp[7], (int16_t)(slot->preamp_db * 10.0f));
+        resp[9] = dev->cfg.dac_filter;
+        resp[10] = dev->cfg.vol_mode;
+        resp[11] = dev->cfg.max_vol_pct;
+        resp[12] = dev->cfg.startup_vol_pct;
+        resp[13] = dev->cfg.oled_enabled;
+        resp[14] = dev->cfg.oled_timeout_sec;
+        resp[15] = dev->cfg.oled_brightness;
+        resp[16] = dev->cfg.oled_flip_180;
+        resp[17] = dev->cfg.active_slot;
+        resp[18] = dev->cfg.dpll_bandwidth;
+        resp[19] = dev->cfg.anti_standby;
+        wr_i16(&resp[20], (int16_t)(slot->balance_db * 10.0f));
+        resp[22] = slot->soft_clip;
+        resp[23] = dev->cfg.soft_ramp;
+        resp[24] = dev->dac_chip_id;
+        resp[25] = (uint8_t)dev->dac_init_rc;
+        resp[26] = (uint8_t)dev->mcu_temp_c;
+        resp[27] = dev->current_vol_pct;
+        wr_u32(&resp[28], dev->usb_rx_frames);
+        wr_u32(&resp[32], dev->dma_eng ? dev->dma_eng->dma_irq_count : 0u);
+        wr_u32(&resp[36], dev->usb_audio_peak);
+        resp[40] = dev->last_atten;
+        wr_u32(&resp[41], dev->dma_eng ? dev->dma_eng->overrun_count : 0u);
+        wr_u32(&resp[45], dev->dma_eng ? dev->dma_eng->underrun_count : 0u);
+        wr_u16(&resp[49], dev->dma_eng ? (uint16_t)audio_dma_buffered_frames(dev->dma_eng) : 0u);
+        resp[51] = (uint8_t)((dev->cfg.oled_mode & 0x0Fu) | ((dev->cfg.oled_marquee_speed & 0x07u) << 4));
+        resp[52] = dev->cfg.buttons.vol_up_single;
+        resp[53] = dev->cfg.buttons.vol_up_double;
+        resp[54] = dev->cfg.buttons.vol_up_long;
+        resp[55] = dev->cfg.buttons.vol_dn_single;
+        resp[56] = dev->cfg.buttons.vol_dn_double;
+        resp[57] = dev->cfg.buttons.vol_dn_long;
+        resp[58] = dev->cfg.buttons.both_short;
+        resp[59] = dev->cfg.buttons.both_long;
+        resp[60] = slot->auto_headroom;
+        resp[61] = (uint8_t)((slot->crossfeed & 0x03u) |
+                             ((dev->hw_muted || dev->target_atten == 0xFFu) ? 0x40u : 0u) |
+                             (dev->is_dsd ? 0x80u : 0u));
+        resp[62] = (uint8_t)((dev->peq.auto_trim_db < 0.0f) ? (int)(-dev->peq.auto_trim_db * 10.0f) : 0);
+        return 0;
+
+    case HID_CMD_SET_PEQ_BAND: {
+        uint8_t band = req[1];
+        if (band >= PEQ_NUM_BANDS || req[2] > PEQ_BAND_HIGHPASS) {
+            resp[1] = 1u;
+            return -1;
+        }
+        peq_band_cfg_t cfg = {
+            .type = (peq_band_type_t)req[2],
+            .freq_hz = (float)rd_u16(&req[3]),
+            .gain_db = (float)rd_i16(&req[5]) / 10.0f,
+            .q = (float)rd_u16(&req[7]) / 100.0f
+        };
+        slot->bands[band] = cfg;
+        peq_set_band(&dev->peq, band, cfg);
+        dev->flash_dirty = true;
+        dev->eq_curve_dirty = true;
+        resp[2] = band;
+        return 0;
+    }
+
+    case HID_CMD_GET_PEQ_BAND: {
+        uint8_t band = req[1];
+        if (band >= PEQ_NUM_BANDS) {
+            resp[1] = 1u;
+            return -1;
+        }
+        const peq_band_cfg_t *c = &slot->bands[band];
+        resp[2] = band;
+        resp[3] = (uint8_t)c->type;
+        wr_u16(&resp[4], (uint16_t)c->freq_hz);
+        wr_i16(&resp[6], (int16_t)(c->gain_db * 10.0f));
+        wr_u16(&resp[8], (uint16_t)(c->q * 100.0f));
+        return 0;
+    }
+
+    case HID_CMD_SET_PREAMP_DSP: {
+        slot->preamp_db = (float)rd_i16(&req[1]) / 10.0f;
+        dev->cfg.peq_enabled = req[3] ? 1u : 0u;
+        slot->balance_db = (float)rd_i16(&req[4]) / 10.0f;
+        slot->soft_clip = req[6] ? 1u : 0u;
+        slot->auto_headroom = req[7] ? 1u : 0u;
+        slot->crossfeed = (req[8] <= 3u) ? req[8] : 0u;
+        peq_set_preamp(&dev->peq, slot->preamp_db, dev->cfg.peq_enabled != 0u);
+        peq_set_balance_and_limiter(&dev->peq, slot->balance_db, slot->soft_clip != 0u);
+        peq_set_extras(&dev->peq, slot->auto_headroom != 0u, slot->crossfeed);
+        dev->flash_dirty = true;
+        dev->eq_curve_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_SET_DAC_ADVANCED: {
+        uint8_t filt = req[1];
+        if (filt >= 7u) {
+            resp[1] = 1u;
+            return -1;
+        }
+        dev->cfg.dac_filter = filt;
+        dev->cfg.thd_c2 = rd_i16(&req[2]);
+        dev->cfg.thd_c3 = rd_i16(&req[4]);
+        dev->cfg.dpll_bandwidth = (req[6] > 15u) ? 15u : req[6];
+        dev->cfg.anti_standby = req[7] ? 1u : 0u;
+        dev->flash_dirty = true;
+        dev->dac_cfg_dirty = true;
+        dev->oled_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_SET_VOLUME_CFG: {
+        dev->cfg.vol_mode = req[1] ? 1u : 0u;
+        dev->cfg.max_vol_pct = (req[2] < 10u) ? 10u : ((req[2] > 100u) ? 100u : req[2]);
+        dev->cfg.startup_vol_pct = (req[3] > dev->cfg.max_vol_pct) ? dev->cfg.max_vol_pct : req[3];
+        dev->cfg.soft_ramp = req[4] ? 1u : 0u;
+        if (dev->current_vol_pct > dev->cfg.max_vol_pct) {
+            dev->current_vol_pct = dev->cfg.max_vol_pct;
+            dev->target_atten = ks01_pct_to_atten(dev->current_vol_pct);
+            dev->oled_dirty = true;
+        }
+        dev->flash_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_SET_OLED_CFG: {
+        /* Never touch DAC or reset PEQ state when changing OLED brightness/timeout/flip/power/mode! */
+        dev->cfg.oled_enabled = req[1] ? 1u : 0u;
+        dev->cfg.oled_timeout_sec = req[2];
+        dev->cfg.oled_brightness = req[3];
+        dev->cfg.oled_flip_180 = req[4] ? 1u : 0u;
+        if (req[5] < OLED_MODE_COUNT) {
+            dev->cfg.oled_mode = req[5];
+        }
+        if (req[6] <= 4u) {
+            dev->cfg.oled_marquee_speed = req[6];
+        }
+        dev->flash_dirty = true;
+        dev->last_ui_activity_ms = ks01_millis();
+        dev->oled_cfg_dirty = true;
+        dev->oled_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_SAVE_TO_FLASH:
+        ks01_cfg_seal(&dev->cfg);
+        dev->flash_dirty = false;
+        dev->save_flash_requested = true;
+        wr_u32(&resp[2], dev->cfg.crc32);
+        return 0;
+
+    case HID_CMD_SWITCH_PRESET_SLOT: {
+        if (req[1] >= KS01_PRESET_SLOTS) {
+            resp[1] = 1u;
+            return -1;
+        }
+        dev->cfg.active_slot = req[1];
+        dev->flash_dirty = true;
+        /* Smooth preset switch: update biquad coefficients without wiping state or touching DAC DPLL */
+        load_active_slot_into_peq(dev, false);
+        dev->eq_curve_dirty = true;
+        dev->oled_dirty = true;
+        resp[2] = dev->cfg.active_slot;
+        return 0;
+    }
+
+    case HID_CMD_SET_BUTTON_MAP: {
+        dev->cfg.buttons.vol_up_single = (req[1] < BTN_ACT_COUNT) ? req[1] : BTN_ACT_NONE;
+        dev->cfg.buttons.vol_up_double = (req[2] < BTN_ACT_COUNT) ? req[2] : BTN_ACT_NONE;
+        dev->cfg.buttons.vol_up_long   = (req[3] < BTN_ACT_COUNT) ? req[3] : BTN_ACT_NONE;
+        dev->cfg.buttons.vol_dn_single = (req[4] < BTN_ACT_COUNT) ? req[4] : BTN_ACT_NONE;
+        dev->cfg.buttons.vol_dn_double = (req[5] < BTN_ACT_COUNT) ? req[5] : BTN_ACT_NONE;
+        dev->cfg.buttons.vol_dn_long   = (req[6] < BTN_ACT_COUNT) ? req[6] : BTN_ACT_NONE;
+        dev->cfg.buttons.both_short    = (req[7] < BTN_ACT_COUNT) ? req[7] : BTN_ACT_NONE;
+        dev->cfg.buttons.both_long     = (req[8] < BTN_ACT_COUNT) ? req[8] : BTN_ACT_NONE;
+        dev->flash_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_FACTORY_RESET:
+        ks01_cfg_load_defaults(&dev->cfg);
+        dev->current_vol_pct = dev->cfg.startup_vol_pct;
+        dev->target_atten = ks01_pct_to_atten(dev->current_vol_pct);
+        load_active_slot_into_peq(dev, false);
+        dev->flash_dirty = true;
+        dev->dac_cfg_dirty = true;
+        dev->oled_cfg_dirty = true;
+        dev->oled_dirty = true;
+        return 0;
+
+    case HID_CMD_SET_NOW_PLAYING: {
+        char tmp[62];
+        size_t len = 0u;
+        for (size_t i = 0u; i < 61u && req[1u + i] != 0u; ++i) {
+            uint8_t ch = req[1u + i];
+            tmp[len++] = (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : ' ';
+        }
+        tmp[len] = '\0';
+        if (strcmp(dev->now_playing, tmp) != 0) {
+            memcpy(dev->now_playing, tmp, len + 1u);
+            dev->marquee_px = 0u;
+            dev->oled_dirty = true;
+        }
+        return 0;
+    }
+
+    case HID_CMD_SET_HW_VOLUME: {
+        uint8_t pct = req[1];
+        uint8_t mute_arg = req[2]; /* 0=unmute, 1=mute, 2=keep */
+        if (pct <= 100u) {
+            if (pct > dev->cfg.max_vol_pct) pct = dev->cfg.max_vol_pct;
+            dev->current_vol_pct = pct;
+        }
+        if (mute_arg == 0u) dev->hw_muted = false;
+        else if (mute_arg == 1u) dev->hw_muted = true;
+        dev->target_atten = (dev->hw_muted || dev->current_vol_pct == 0u)
+                                ? 0xFFu
+                                : ks01_pct_to_atten(dev->current_vol_pct);
+        uint32_t now = ks01_millis();
+        dev->last_ui_activity_ms = now;
+        dev->toast_until_ms = now;
+        dev->vol_overlay_until_ms = now + 1400u;
+        dev->oled_dirty = true;
+        resp[2] = dev->current_vol_pct;
+        resp[3] = dev->hw_muted ? 1u : 0u;
+        return 0;
+    }
+
+    case HID_CMD_REBOOT_BOOTLOADER:
+        if (req[1] == 0xDEu && req[2] == 0xADu && req[3] == 0xBEu && req[4] == 0xEFu) {
+            ks01_safety_request_bootloader_reboot();
+            dev->reboot_requested = true;
+            return 0;
+        }
+        resp[1] = 2u;
+        return -1;
+
+    default:
+        resp[1] = 0xFFu;
+        return -1;
+    }
+}

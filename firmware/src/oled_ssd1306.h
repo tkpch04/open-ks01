@@ -1,0 +1,74 @@
+#ifndef OLED_SSD1306_H
+#define OLED_SSD1306_H
+
+#include "bsp_ks01.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+#define OLED_WIDTH   128u
+#define OLED_HEIGHT  32u
+#define OLED_PAGES   (OLED_HEIGHT / 8u)
+#define OLED_SPEC_BINS 16u
+
+typedef enum {
+    OLED_MODE_DASHBOARD = 0,
+    OLED_MODE_VU_METER  = 1,
+    OLED_MODE_SPECTRUM  = 2,
+    OLED_MODE_EQ_CURVE  = 3,
+    OLED_MODE_SCOPE     = 4,
+    OLED_MODE_MINIMAL   = 5,
+    OLED_MODE_COUNT     = 6
+} oled_display_mode_t;
+
+typedef struct {
+    uint8_t vu_l;                      /* 0..100 */
+    uint8_t vu_r;                      /* 0..100 */
+    uint8_t peak_l;                    /* 0..100 */
+    uint8_t peak_r;                    /* 0..100 */
+    uint8_t spec[OLED_SPEC_BINS];      /* 0..22 px height */
+    uint8_t spec_peak[OLED_SPEC_BINS]; /* 0..22 px peak cap */
+    int8_t  scope[64];                 /* -10..+10 px live oscilloscope trace */
+    int8_t  eq_curve[OLED_WIDTH];      /* -11..+11 px offset for EQ curve preview */
+    const char *now_playing;           /* Optional Windows/Apple Music track string */
+    uint16_t marquee_px;               /* Smooth 1px horizontal scroll offset */
+    int8_t   temp_c;                   /* MIMXRT1052 die temperature in Celsius (0 = n/a) */
+} oled_visual_t;
+
+typedef struct {
+    uint8_t fb[OLED_PAGES][OLED_WIDTH];
+    bool    power_on;
+    bool    flip_180;
+    uint8_t brightness;
+} oled_state_t;
+
+int  oled_init(oled_state_t *st, const ks01_i2c_ops_t *i2c);
+int  oled_set_power(oled_state_t *st, const ks01_i2c_ops_t *i2c, bool on);
+int  oled_set_brightness(oled_state_t *st, const ks01_i2c_ops_t *i2c, uint8_t contrast);
+int  oled_set_flip_180(oled_state_t *st, const ks01_i2c_ops_t *i2c, bool flip);
+void oled_clear(oled_state_t *st);
+void oled_draw_text(oled_state_t *st, uint8_t page, uint8_t x, const char *text);
+void oled_render_splash(oled_state_t *st);
+void oled_render_vol_overlay(oled_state_t *st, uint8_t vol_pct, bool muted);
+void oled_render_toast(oled_state_t *st, const char *title, const char *detail);
+void oled_render_status(
+    oled_state_t *st,
+    uint32_t sample_rate_hz,
+    bool is_dsd,
+    uint8_t vol_pct,
+    const char *preset_name,
+    uint8_t filter_idx
+);
+void oled_render_mode(
+    oled_state_t *st,
+    oled_display_mode_t mode,
+    uint32_t sample_rate_hz,
+    bool is_dsd,
+    uint8_t vol_pct,
+    const char *preset_name,
+    uint8_t filter_idx,
+    const oled_visual_t *vis
+);
+int  oled_flush_page(const oled_state_t *st, const ks01_i2c_ops_t *i2c, uint8_t page);
+int  oled_flush_burst(const oled_state_t *st, const ks01_i2c_ops_t *i2c);
+
+#endif

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle inner DAC dial track -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#28313E"
+        android:strokeWidth="4.2"
+        android:pathData="M54,23 A31,31 0 1,1 53.99,23 Z" />
+    <!-- Active 270-deg precision arc -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#5AAFE1"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:pathData="M32.1,75.9 A31,31 0 1,1 75.9,75.9" />
+    <!-- 5 OLED DSP spectrum bars -->
+    <path android:fillColor="#5AAFE1" android:pathData="M36,49 A2,2 0 0,1 40,49 L40,59 A2,2 0 0,1 36,59 Z" />
+    <path android:fillColor="#8BC8EE" android:pathData="M44,42 A2,2 0 0,1 48,42 L48,66 A2,2 0 0,1 44,66 Z" />
+    <path android:fillColor="#E6E9EE" android:pathData="M52,35 A2,2 0 0,1 56,35 L56,73 A2,2 0 0,1 52,73 Z" />
+    <path android:fillColor="#8BC8EE" android:pathData="M60,42 A2,2 0 0,1 64,42 L64,66 A2,2 0 0,1 60,66 Z" />
+    <path android:fillColor="#5AAFE1" android:pathData="M68,49 A2,2 0 0,1 72,49 L72,59 A2,2 0 0,1 68,59 Z" />
+    <!-- Bottom DAC indicator dot -->
+    <path
+        android:fillColor="#58C98A"
+        android:pathData="M54,82.7 A2.3,2.3 0 1,1 53.99,82.7 Z" />
+</vector>

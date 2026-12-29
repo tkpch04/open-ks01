@@ -1,0 +1,33 @@
+# Build outputs
+target/
+app/target/
+tools/ekf-tool/target/
+firmware/build/
+firmware/build-arm/
+firmware/build_host/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+**/__pycache__/
+
+# Built binaries & release artifacts (attach to GitHub Releases instead)
+dist/
+*.exe
+*.apk
+*.ekf
+*.bin
+*.elf
+*.map
+*.o
+*.obj
+
+# Proprietary stock backups / vendor tools & local machine configs
+backups/
+updater_v25/
+webui/
+presets/
+**/.cargo/config.toml
+nomani.spec
+kz_pr2_*.txt
+openks01_*.txt

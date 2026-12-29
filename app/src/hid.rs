@@ -1,0 +1,377 @@
+use crate::peq::PeqBand;
+use hidapi::{HidApi, HidDevice};
+use std::ffi::CString;
+
+pub const HID_REPORT_ID: u8 = 0x01;
+
+pub const CMD_GET_STATUS: u8 = 0x01;
+pub const CMD_SET_PEQ_BAND: u8 = 0x02;
+pub const CMD_SET_PREAMP_DSP: u8 = 0x04;
+pub const CMD_SET_DAC_ADVANCED: u8 = 0x05;
+pub const CMD_SET_VOLUME_CFG: u8 = 0x06;
+pub const CMD_SET_OLED_CFG: u8 = 0x07;
+pub const CMD_SAVE_TO_FLASH: u8 = 0x08;
+pub const CMD_SWITCH_PRESET_SLOT: u8 = 0x09;
+pub const CMD_SET_BUTTON_MAP: u8 = 0x0A;
+pub const CMD_FACTORY_RESET: u8 = 0x0B;
+pub const CMD_SET_NOW_PLAYING: u8 = 0x0C;
+pub const CMD_REBOOT_BOOTLOADER: u8 = 0x7F;
+
+#[derive(Debug, Clone)]
+pub struct DeviceStatus {
+    pub sample_rate_hz: u32,
+    pub is_dsd: bool,
+    pub peq_enabled: bool,
+    pub dac_filter: u8,
+    pub vol_mode: u8,
+    pub max_vol_pct: u8,
+    pub startup_vol_pct: u8,
+    pub oled_enabled: bool,
+    pub oled_timeout_sec: u8,
+    pub oled_brightness: u8,
+    pub oled_flip_180: bool,
+    pub active_slot: usize,
+    pub dpll_bw: u8,
+    pub anti_standby: bool,
+    pub soft_ramp: bool,
+    pub dac_chip_id: u8,
+    pub last_atten: u8,
+    pub overrun_count: u32,
+    pub underrun_count: u32,
+    pub oled_mode: u8,
+    pub oled_marquee_speed: u8,
+    pub btn_map: [u8; 8],
+    pub auto_headroom: bool,
+    pub crossfeed: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct HidEntry {
+    pub path: CString,
+    pub vid: u16,
+    pub pid: u16,
+    pub manufacturer: String,
+    pub product: String,
+    pub usage_page: u16,
+    pub is_ks01_candidate: bool,
+    pub is_nxp_sdp: bool,
+}
+
+pub struct Ks01HidClient {
+    api: Option<HidApi>,
+    device: Option<HidDevice>,
+    pub connected_label: Option<String>,
+    pub scanned_devices: Vec<HidEntry>,
+    pub last_status: String,
+}
+
+impl Ks01HidClient {
+    pub fn new() -> Self {
+        let mut client = Self {
+            api: HidApi::new().ok(),
+            device: None,
+            connected_label: None,
+            scanned_devices: Vec::new(),
+            last_status: "Demo Mode (no OpenKS01 HID device open)".to_string(),
+        };
+        client.scan_devices();
+        // Auto-connect to OpenKS01 Vendor Control HID (1209:4B53 UsagePage 0xFF00) if present
+        if let Some(d) = client
+            .scanned_devices
+            .iter()
+            .find(|d| d.vid == 0x1209 && d.pid == 0x4B53 && d.usage_page == 0xFF00)
+            .cloned()
+        {
+            client.connect_entry(&d);
+        }
+        client
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.device.is_some()
+    }
+
+    pub fn scan_devices(&mut self) {
+        self.scanned_devices.clear();
+        let Some(api) = &mut self.api else {
+            self.last_status = "HID subsystem unavailable".to_string();
+            return;
+        };
+        let _ = api.refresh_devices();
+        for info in api.device_list() {
+            let mfg = info.manufacturer_string().unwrap_or("").to_string();
+            let prod = info.product_string().unwrap_or("").to_string();
+            let hay = format!("{mfg} {prod}").to_ascii_lowercase();
+            let is_nxp_sdp = info.vendor_id() == 0x1FC9
+                && matches!(info.product_id(), 0x0130 | 0x0135);
+            let is_ks01_vid = info.vendor_id() == 0x20B1 && info.product_id() == 0x0008;
+            let is_openks01 = (is_ks01_vid || (info.vendor_id() == 0x1209 && info.product_id() == 0x4B53))
+                && info.usage_page() == 0xFF00;
+            let is_ks01 = is_nxp_sdp
+                || is_ks01_vid
+                || is_openks01
+                || hay.contains("ks01")
+                || hay.contains("openks01")
+                || hay.contains("hifi dsd")
+                || hay.contains("xmos")
+                || hay.contains("faudio")
+                || hay.contains("eros");
+            self.scanned_devices.push(HidEntry {
+                path: info.path().to_owned(),
+                vid: info.vendor_id(),
+                pid: info.product_id(),
+                manufacturer: mfg,
+                product: prod,
+                usage_page: info.usage_page(),
+                is_ks01_candidate: is_ks01,
+                is_nxp_sdp,
+            });
+        }
+        self.scanned_devices
+            .sort_by_key(|d| (!(d.is_ks01_candidate && d.usage_page == 0xFF00), !d.is_ks01_candidate, d.vid, d.pid));
+    }
+
+    pub fn connect_entry(&mut self, entry: &HidEntry) {
+        let Some(api) = &self.api else { return };
+        let label = if entry.product.is_empty() { "HID" } else { &entry.product };
+        match api.open_path(&entry.path) {
+            Ok(dev) => {
+                self.device = Some(dev);
+                self.connected_label = Some(format!(
+                    "{label} ({:04X}:{:04X} 0x{:04X})",
+                    entry.vid, entry.pid, entry.usage_page
+                ));
+                self.last_status = format!(
+                    "Connected to {label} ({:04X}:{:04X} UsagePg 0x{:04X})",
+                    entry.vid, entry.pid, entry.usage_page
+                );
+            }
+            Err(e) => {
+                self.last_status = format!("Open failed ({:04X}:{:04X}): {e}", entry.vid, entry.pid);
+            }
+        }
+    }
+
+    pub fn try_auto_reconnect(&mut self) -> bool {
+        if self.device.is_some() {
+            return false;
+        }
+        self.scan_devices();
+        if let Some(d) = self
+            .scanned_devices
+            .iter()
+            .find(|d| d.vid == 0x1209 && d.pid == 0x4B53 && d.usage_page == 0xFF00)
+            .cloned()
+        {
+            self.connect_entry(&d);
+            return self.device.is_some();
+        }
+        false
+    }
+
+    pub fn disconnect(&mut self) {
+        self.device = None;
+        self.connected_label = None;
+        self.last_status = "Disconnected (waiting for KS01...)".to_string();
+    }
+
+    fn send_packet(&mut self, payload: &[u8; 63]) {
+        let mut failed = false;
+        if let Some(dev) = &self.device {
+            let mut pkt = [0u8; 64];
+            pkt[0] = HID_REPORT_ID;
+            pkt[1..].copy_from_slice(payload);
+            match dev.write(&pkt) {
+                Ok(_) => self.last_status = format!("TX cmd 0x{:02X} OK", payload[0]),
+                Err(e) => {
+                    self.last_status = format!("Disconnected (TX 0x{:02X} err: {e})", payload[0]);
+                    failed = true;
+                }
+            }
+        }
+        if failed {
+            self.device = None;
+            self.connected_label = None;
+        }
+    }
+
+    pub fn set_peq_band(&mut self, idx: usize, band: PeqBand) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_PEQ_BAND;
+        p[1] = idx as u8;
+        p[2] = band.kind as u8;
+        p[3..5].copy_from_slice(&(band.freq_hz.round() as u16).to_le_bytes());
+        p[5..7].copy_from_slice(&((band.gain_db * 10.0).round() as i16).to_le_bytes());
+        p[7..9].copy_from_slice(&((band.q * 100.0).round() as u16).to_le_bytes());
+        self.send_packet(&p);
+    }
+
+    pub fn set_preamp_dsp(
+        &mut self,
+        preamp_db: f32,
+        enabled: bool,
+        balance_db: f32,
+        soft_clip: bool,
+        auto_headroom: bool,
+        crossfeed: u8,
+    ) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_PREAMP_DSP;
+        p[1..3].copy_from_slice(&((preamp_db * 10.0).round() as i16).to_le_bytes());
+        p[3] = u8::from(enabled);
+        p[4..6].copy_from_slice(&((balance_db * 10.0).round() as i16).to_le_bytes());
+        p[6] = u8::from(soft_clip);
+        p[7] = u8::from(auto_headroom);
+        p[8] = crossfeed.min(3);
+        self.send_packet(&p);
+    }
+
+    pub fn set_dac_advanced(&mut self, filter_idx: u8, thd_c2: i16, thd_c3: i16, dpll_bw: u8, anti_standby: bool) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_DAC_ADVANCED;
+        p[1] = filter_idx;
+        p[2..4].copy_from_slice(&thd_c2.to_le_bytes());
+        p[4..6].copy_from_slice(&thd_c3.to_le_bytes());
+        p[6] = dpll_bw.min(15);
+        p[7] = u8::from(anti_standby);
+        self.send_packet(&p);
+    }
+
+    pub fn set_volume_cfg(&mut self, vol_mode: u8, max_vol_pct: u8, startup_vol_pct: u8, soft_ramp: bool) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_VOLUME_CFG;
+        p[1] = vol_mode;
+        p[2] = max_vol_pct;
+        p[3] = startup_vol_pct;
+        p[4] = u8::from(soft_ramp);
+        self.send_packet(&p);
+    }
+
+    pub fn set_oled_cfg(
+        &mut self,
+        enabled: bool,
+        timeout_sec: u8,
+        brightness: u8,
+        flip_180: bool,
+        mode: u8,
+        marquee_speed: u8,
+    ) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_OLED_CFG;
+        p[1] = u8::from(enabled);
+        p[2] = timeout_sec;
+        p[3] = brightness;
+        p[4] = u8::from(flip_180);
+        p[5] = mode.min(5);
+        p[6] = marquee_speed.min(4);
+        self.send_packet(&p);
+    }
+
+    pub fn switch_preset_slot(&mut self, slot: usize) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SWITCH_PRESET_SLOT;
+        p[1] = slot as u8;
+        self.send_packet(&p);
+    }
+
+    pub fn get_status(&mut self) -> Option<DeviceStatus> {
+        let mut pkt = [0u8; 64];
+        pkt[0] = HID_REPORT_ID;
+        pkt[1] = CMD_GET_STATUS;
+        let write_ok = self.device.as_ref().map(|d| d.write(&pkt).is_ok()).unwrap_or(false);
+        if !write_ok {
+            self.device = None;
+            self.connected_label = None;
+            return None;
+        }
+        let mut resp = [0u8; 64];
+        let n = self.device.as_ref()?.read_timeout(&mut resp, 250).ok()?;
+        if n < 52 {
+            return None;
+        }
+        let off = if resp[0] == HID_REPORT_ID { 1 } else { 0 };
+        if n < off + 52 || resp[off] != CMD_GET_STATUS || resp[off + 1] != 0 {
+            return None;
+        }
+        let r = &resp[off..];
+        let mut btn_map = [1, 4, 6, 2, 5, 3, 9, 10];
+        if n >= off + 60 {
+            btn_map.copy_from_slice(&r[52..60]);
+        }
+        let (auto_headroom, crossfeed, is_dsd) = if n >= off + 62 {
+            (r[60] != 0, (r[61] & 0x03).min(3), (r[61] & 0x80) != 0)
+        } else {
+            (false, 0, false)
+        };
+        Some(DeviceStatus {
+            sample_rate_hz: u32::from_le_bytes([r[2], r[3], r[4], r[5]]),
+            is_dsd,
+            peq_enabled: r[6] != 0,
+            dac_filter: r[9].min(6),
+            vol_mode: u8::from(r[10] != 0),
+            max_vol_pct: r[11].clamp(10, 100),
+            startup_vol_pct: r[12].min(100),
+            oled_enabled: r[13] != 0,
+            oled_timeout_sec: r[14].min(120),
+            oled_brightness: r[15].max(10),
+            oled_flip_180: r[16] != 0,
+            active_slot: (r[17] as usize).min(3),
+            dpll_bw: r[18].min(15),
+            anti_standby: r[19] != 0,
+            soft_ramp: r[23] != 0,
+            dac_chip_id: r[24],
+            last_atten: r[40],
+            overrun_count: u32::from_le_bytes([r[41], r[42], r[43], r[44]]),
+            underrun_count: u32::from_le_bytes([r[45], r[46], r[47], r[48]]),
+            oled_mode: (r[51] & 0x0F).min(5),
+            oled_marquee_speed: ((r[51] >> 4) & 0x07).min(4),
+            btn_map,
+            auto_headroom,
+            crossfeed,
+        })
+    }
+
+    pub fn set_button_map(&mut self, map: [u8; 8]) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_BUTTON_MAP;
+        p[1..9].copy_from_slice(&map);
+        self.send_packet(&p);
+    }
+
+    pub fn save_to_flash(&mut self) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SAVE_TO_FLASH;
+        self.send_packet(&p);
+        if self.device.is_none() {
+            self.last_status = "Saved in Demo Mode (connect OpenKS01 HID to seal & write flash)".to_string();
+        }
+    }
+
+    pub fn factory_reset(&mut self) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_FACTORY_RESET;
+        self.send_packet(&p);
+        if self.device.is_none() {
+            self.last_status = "Factory defaults restored (Demo Mode)".to_string();
+        }
+    }
+
+    pub fn set_now_playing(&mut self, text: &str) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_NOW_PLAYING;
+        let bytes = text.as_bytes();
+        let n = bytes.len().min(61);
+        p[1..1 + n].copy_from_slice(&bytes[..n]);
+        self.send_packet(&p);
+    }
+
+    pub fn reboot_bootloader(&mut self) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_REBOOT_BOOTLOADER;
+        p[1..5].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        self.send_packet(&p);
+        if self.device.is_none() {
+            self.last_status = "Bootloader command queued (Demo Mode)".to_string();
+        }
+    }
+}
