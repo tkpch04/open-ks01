@@ -49,7 +49,7 @@ open-ks01/
 │   ├── tests/          # Host unit tests (PEQ, DMA ring/priming, Flash CRC32, HID protocol)
 │   └── third_party/    # TinyUSB submodule
 ├── app/                # Windows Rust desktop app (egui)
-│   └── src/            # app, hid, peq, ekf, sdp, wasapi, smtc, theme, ui/{eq_tab, eq_graph, dac_tab, oled_tab, firmware_tab}
+│   └── src/            # app, audio_win, ekf, flasher, hid, media_win, peq, theme, ui/{eq_tab, eq_graph, hardware_tab, oled_tab, firmware_tab, knobs}
 ├── android/            # Native Kotlin Android companion
 │   └── app/src/main/java/org/openks01/companion/
 │                       # MainActivity, EqTab, DacOledTab, ButtonsTab, EqCurveView, OledPreviewTile, UiKit, Ks01Service, Ks01UsbHid, MediaBridgeService
@@ -57,8 +57,6 @@ open-ks01/
 │   ├── ekf-tool/       # Rust .ekf CLI
 │   └── recover_ks01.py # NXP SDP recovery script
 ├── assets/             # Project icon & branding
-├── HARDWARE_MAP.md     # Pinout & register reference
-├── SAFETY.md           # Flashing safety & recovery guarantees
 └── LICENSE             # MIT License
 ```
 
@@ -83,5 +81,9 @@ gradle assembleRelease --no-daemon
 ```
 Configure a local PKCS12 keystore via `android/signing.properties` (gitignored) or `OPENKS01_KEYSTORE`/`OPENKS01_KS_PASS`/`OPENKS01_KEY_PASS` env vars for release signing, or run `gradle assembleDebug --no-daemon` for local debug builds.
 
-## Disclaimer & License
-Flashing custom firmware carries hardware risk. Read [SAFETY.md](SAFETY.md) before flashing; OpenKS01 preserves NXP SDP recovery (`1FC9:0130`) via the left (`Vol-`) button on plug-in. Licensed under the [MIT License](LICENSE).
+## Safety, Recovery & License
+- **Button Recovery**: Hold the left (`Vol-`) button while plugging in USB-C to enter NXP SDP bootloader (`1FC9:0130`).
+- **3-Strike Crash Guard**: 3 consecutive faults before healthy boot automatically drop into USB SDP recovery via `SNVS LPGPR`.
+- **Emergency Hardware Recovery**: Short SPI NOR Pin 4 (`GND`) to Pin 2 (`DO`) while plugging in USB-C and boot a firmware image via `python tools/recover_ks01.py <firmware.ekf>`.
+
+Flashing custom firmware carries hardware risk; use at your own discretion. Licensed under the [MIT License](LICENSE).
