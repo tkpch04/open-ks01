@@ -1,13 +1,12 @@
 """
-OpenKS01 Emergency USB Recovery Tool (NXP MIMXRT1052 Mask ROM SDP -> RAM Boot V25).
+OpenKS01 Emergency USB Recovery Tool (NXP MIMXRT1052 Mask ROM SDP -> RAM Boot).
 
-Usage (once KS01 is in NXP Mask ROM 1FC9:0130 via Pin 4 GND <-> Pin 2 DO):
-    python recover_ks01.py
+Usage (once KS01 is in NXP Mask ROM 1FC9:0130 via Pin 4 GND <-> Pin 2 DO or Vol- hold):
+    python recover_ks01.py <firmware.ekf | firmware.bin>
 
-Uploads official CORE_V25_sync.bin directly to ITCM (0x00002000) and a 32-byte
-unsigned IVT to OCRAM (0x20200000), then issues SDP JUMP_ADDRESS (0x0B0B).
-KS01 immediately boots stock V25 live in RAM so USBADC_UpdateTool_EN.exe can
-permanently re-flash SPI NOR Flash.
+Uploads a firmware binary directly to ITCM (0x00002000) and a 48-byte unsigned
+IVT + BootData header to ITCM (0x00001000), then issues SDP JUMP_ADDRESS (0x0B0B).
+KS01 immediately boots the image live in RAM without touching SPI NOR Flash.
 """
 
 import ctypes
@@ -16,9 +15,6 @@ import os
 import struct
 import sys
 import zlib
-
-CORE_BIN_DEFAULT = ""
-EKF_V25_FALLBACK = r"D:\open-ks01\dist\FAUDIO_KS01_V25 (Memory Volume).ekf"
 
 setupapi = ctypes.windll.setupapi
 hid = ctypes.windll.hid
@@ -78,19 +74,13 @@ def find_nxp_sdp_path():
     return found
 
 
-def load_core_bin(custom_path=None):
-    if custom_path:
-        with open(custom_path, "rb") as f:
-            return f.read(), os.path.basename(custom_path)
-    if os.path.exists(CORE_BIN_DEFAULT):
-        with open(CORE_BIN_DEFAULT, "rb") as f:
-            return f.read(), "CORE_V25_sync.bin"
-    with open(EKF_V25_FALLBACK, "rb") as f:
-        ekf = f.read()
-    pos = ekf.find(b"CZip1.00")
-    if pos < 0:
-        raise RuntimeError("CZip1.00 marker not found in V25 EKF")
-    return zlib.decompress(ekf[pos + 12 :], -15), "FAUDIO_KS01_V25"
+def load_core_bin(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    pos = data.find(b"CZip1.00")
+    if pos >= 0:
+        return zlib.decompress(data[pos + 12 :], -15), os.path.basename(path)
+    return data, os.path.basename(path)
 
 
 def write_report(h, report_id, payload, total_len):
@@ -136,14 +126,17 @@ def sdp_jump(h, ivt_addr):
 
 
 def main():
-    path = find_nxp_sdp_path()
-    if not path:
-        print("ERROR: NXP Mask ROM (1FC9:0130) not found. Short Pin 4 (GND) <-> Pin 2 (DO) while plugging USB-C.")
+    if len(sys.argv) < 2:
+        print("Usage: python recover_ks01.py <firmware.ekf | firmware.bin>")
         return 1
 
-    custom_path = sys.argv[1] if len(sys.argv) > 1 else None
+    path = find_nxp_sdp_path()
+    if not path:
+        print("ERROR: NXP Mask ROM (1FC9:0130) not found. Hold Vol- (or short Pin 4 GND <-> Pin 2 DO) while plugging USB-C.")
+        return 1
+
     print("Found NXP SDP device:", path)
-    core, label = load_core_bin(custom_path)
+    core, label = load_core_bin(sys.argv[1])
     sp, reset_vec = struct.unpack_from("<2I", core, 0)
     print(f"Loaded {label}: {len(core)} bytes (SP=0x{sp:08x}, Reset_Handler=0x{reset_vec:08x})")
 

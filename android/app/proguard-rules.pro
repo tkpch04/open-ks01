@@ -1,0 +1,4 @@
+-keep class org.openks01.companion.Ks01Service { *; }
+-keep class org.openks01.companion.MediaBridgeService { *; }
+-keep class org.openks01.companion.MainActivity { *; }
+-dontwarn android.hardware.usb.**

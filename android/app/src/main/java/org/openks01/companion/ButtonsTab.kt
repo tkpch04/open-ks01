@@ -1,0 +1,126 @@
+package org.openks01.companion
+
+import android.graphics.Typeface
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.widget.LinearLayout
+import android.widget.TextView
+
+internal fun MainActivity.renderButtonsTab() {
+    tabContent.addView(makeSectionLabel("Quick Presets"))
+    tabContent.addView(makeHairline())
+
+    val presets = listOf(
+        "Default" to intArrayOf(1, 4, 6, 2, 5, 3, 9, 10),
+        "Media" to intArrayOf(1, 4, 1, 2, 5, 2, 3, 7),
+        "Pure Audio" to intArrayOf(1, 6, 8, 2, 11, 12, 9, 13)
+    )
+    val pRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    presets.forEachIndexed { idx, (name, map) ->
+        val matched = btnMap.contentEquals(map)
+        val tv = TextView(this).apply {
+            text = name
+            textSize = 13f
+            applyTabular(bold = matched)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setBackgroundColor(if (matched) Palette.SURFACE else Palette.BG)
+            setTextColor(if (matched) Palette.ACCENT else Palette.TEXT)
+            setOnClickListener {
+                map.copyInto(btnMap)
+                markDirty()
+                val snap = btnMap.copyOf()
+                Ks01Service.usbExec.execute { hid.setButtonMap(snap) }
+                renderCurrentTab()
+            }
+        }
+        pRow.addView(tv, LinearLayout.LayoutParams(0, dp(48), 1f))
+        if (idx < presets.lastIndex) pRow.addView(makeHairline(vertical = true))
+    }
+    tabContent.addView(pRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
+    tabContent.addView(makeHairline())
+
+    // Gesture Matrix: Columns = RIGHT | LEFT | BOTH, Rows = SINGLE | DOUBLE | LONG
+    tabContent.addView(makeSectionLabel("Gesture Matrix"))
+    tabContent.addView(makeHairline())
+
+    val colHeader = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setBackgroundColor(Palette.SURFACE)
+    }
+    val headers = arrayOf("", "RIGHT", "LEFT", "BOTH")
+    val weights = floatArrayOf(0.75f, 1f, 1f, 1f)
+    headers.forEachIndexed { c, h ->
+        colHeader.addView(TextView(this).apply {
+            text = h
+            textSize = 10.5f
+            letterSpacing = 0.08f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Palette.SECONDARY)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(38)
+        }, LinearLayout.LayoutParams(0, dp(38), weights[c]))
+        if (c < 3) colHeader.addView(makeHairline(vertical = true))
+    }
+    tabContent.addView(colHeader, LinearLayout.LayoutParams(MATCH_PARENT, dp(38)))
+    tabContent.addView(makeHairline())
+
+    val matrix = arrayOf(
+        "SINGLE" to intArrayOf(0, 3, 6),
+        "DOUBLE" to intArrayOf(1, 4, -1),
+        "LONG"   to intArrayOf(2, 5, 7)
+    )
+    val colNames = arrayOf("Right", "Left", "Both")
+
+    for ((gesture, indices) in matrix) {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(TextView(this).apply {
+            text = gesture
+            textSize = 10.5f
+            letterSpacing = 0.07f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Palette.SECONDARY)
+            gravity = Gravity.CENTER
+            setBackgroundColor(Palette.SURFACE)
+        }, LinearLayout.LayoutParams(0, dp(58), weights[0]))
+        row.addView(makeHairline(vertical = true))
+
+        for (c in 0..2) {
+            val mapIdx = indices[c]
+            val cell = TextView(this).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                if (mapIdx < 0) {
+                    text = "--"
+                    textSize = 12f
+                    setTextColor(Palette.MUTED_DIM)
+                    setBackgroundColor(Palette.BG)
+                } else {
+                    val act = btnMap[mapIdx].coerceIn(0, btnActions.lastIndex)
+                    text = btnActions[act]
+                    textSize = 12f
+                    applyTabular()
+                    setTextColor(if (act == 0) Palette.SECONDARY else Palette.TEXT)
+                    setBackgroundColor(Palette.BG)
+                    setOnClickListener {
+                        val title = "${colNames[c]} ${gesture.lowercase().replaceFirstChar { it.uppercase() }}"
+                        showChoiceSheet(title, btnActions, btnMap[mapIdx]) { pos ->
+                            btnMap[mapIdx] = pos
+                            markDirty()
+                            val snap = btnMap.copyOf()
+                            Ks01Service.usbExec.execute { hid.setButtonMap(snap) }
+                            renderCurrentTab()
+                        }
+                    }
+                }
+            }
+            row.addView(cell, LinearLayout.LayoutParams(0, dp(58), weights[c + 1]))
+            if (c < 2) row.addView(makeHairline(vertical = true))
+        }
+        tabContent.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, dp(58)))
+        tabContent.addView(makeHairline())
+    }
+}

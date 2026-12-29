@@ -27,6 +27,10 @@ backups/
 updater_v25/
 webui/
 presets/
+# Signing keys & local machine configs
+*.jks
+*.keystore
+android/signing.properties
 **/.cargo/config.toml
 nomani.spec
 kz_pr2_*.txt

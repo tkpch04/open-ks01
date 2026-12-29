@@ -1,3 +1,4 @@
+pub mod eq_graph;
 pub mod eq_tab;
 pub mod firmware_tab;
 pub mod hardware_tab;

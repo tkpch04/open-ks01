@@ -6,6 +6,7 @@ pub const EKF_HEADER_SIZE: usize = 0x13C;
 pub const EKF_DATA_OFFSET: usize = EKF_HEADER_SIZE + 32 + 16;
 const CZIP_MAGIC: &[u8; 8] = b"CZip1.00";
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct EkfInfo {
     pub total_size: usize,
