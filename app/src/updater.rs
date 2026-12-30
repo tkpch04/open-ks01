@@ -22,6 +22,9 @@ pub struct ReleaseInfo {
 pub struct AppPrefs {
     pub hide_welcome: bool,
     pub visible_bands: usize,
+    pub theme_mode: u8,
+    pub theme_accent: u8,
+    pub high_contrast: bool,
 }
 
 impl Default for AppPrefs {
@@ -29,6 +32,9 @@ impl Default for AppPrefs {
         Self {
             hide_welcome: false,
             visible_bands: 10,
+            theme_mode: 0,
+            theme_accent: 0,
+            high_contrast: false,
         }
     }
 }
@@ -54,11 +60,22 @@ impl AppPrefs {
                 "hide_welcome" => p.hide_welcome = v.trim() == "1" || v.trim() == "true",
                 "visible_bands" => {
                     if let Ok(n) = v.trim().parse::<usize>() {
-                        if matches!(n, 3 | 5 | 7 | 10) {
+                        if matches!(n, 3 | 5 | 7 | 10 | 16) {
                             p.visible_bands = n;
                         }
                     }
                 }
+                "theme_mode" => {
+                    if let Ok(n) = v.trim().parse::<u8>() {
+                        p.theme_mode = n.min(3);
+                    }
+                }
+                "theme_accent" => {
+                    if let Ok(n) = v.trim().parse::<u8>() {
+                        p.theme_accent = n.min(5);
+                    }
+                }
+                "high_contrast" => p.high_contrast = v.trim() == "1" || v.trim() == "true",
                 _ => {}
             }
         }
@@ -67,9 +84,12 @@ impl AppPrefs {
 
     pub fn save(&self) {
         let content = format!(
-            "hide_welcome={}\nvisible_bands={}\n",
+            "hide_welcome={}\nvisible_bands={}\ntheme_mode={}\ntheme_accent={}\nhigh_contrast={}\n",
             if self.hide_welcome { 1 } else { 0 },
-            self.visible_bands
+            self.visible_bands,
+            self.theme_mode,
+            self.theme_accent,
+            if self.high_contrast { 1 } else { 0 }
         );
         let _ = std::fs::write(Self::path(), content);
     }

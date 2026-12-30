@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenKS01 WebHID Control</title>
+<style>
+:root{--bg:#000;--surf:#141414;--line:#2a2a2a;--txt:#ededed;--dim:#8e8e8e;--acc:#ffb000;--err:#d94a4a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:13px/1.4 system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--surf);flex-wrap:wrap}
+header h1{margin:0;font-size:15px;font-weight:700;letter-spacing:.3px}
+.stat{color:var(--dim);font-size:12px;margin-right:auto}
+.stat.ok{color:#5bd182}
+.stat.warn{color:var(--err)}
+main{max-width:1180px;margin:0 auto;padding:14px 16px;display:grid;gap:14px}
+section{border:1px solid var(--line);background:var(--surf);border-radius:4px;padding:12px}
+h2{margin:0 0 10px;font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim);font-weight:600}
+button,select,input,textarea{background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:3px;padding:5px 8px;font:inherit}
+button{cursor:pointer}
+button:hover{border-color:#555}
+button.primary,button.active{border-color:var(--acc);color:var(--acc);background:rgba(255,176,0,.09)}
+button:disabled{opacity:.45;cursor:not-allowed}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+.field{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.field label{color:var(--dim);font-size:12px}
+.slots{display:flex;gap:6px;flex-wrap:wrap}
+svg{width:100%;height:220px;background:#070707;border:1px solid var(--line);border-radius:3px;display:block}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left}
+th{color:var(--dim);font-weight:600}
+td input[type=number]{width:70px}
+td select{padding:3px 4px}
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:4px}
+.hide{display:none}
+textarea{width:100%;min-height:80px;font-family:ui-monospace,Consolas,monospace;font-size:11px}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.badge{color:var(--acc);font-weight:600}
+</style>
+</head>
+<body>
+<header>
+  <h1>OpenKS01 WebHID</h1>
+  <span id="status" class="stat">Disconnected - Chrome/Edge desktop required</span>
+  <select id="uiMode" title="Theme"><option value="0">OLED Black</option><option value="1">Charcoal</option><option value="2">Slate</option><option value="3">Paper Light</option></select>
+  <select id="uiAccent" title="Accent"><option value="#ffb000">Amber</option><option value="#38bdf8">Cyan</option><option value="#34d399">Emerald</option><option value="#f87171">Coral</option><option value="#a78bfa">Violet</option><option value="#d4d4d8">Silver</option></select>
+  <label style="font-size:12px;color:var(--dim)"><input id="uiContrast" type="checkbox"> HC</label>
+  <button id="btnConnect" class="primary">Connect KS01</button>
+  <button id="btnSave" disabled>Save Flash</button>
+  <button id="btnReset" disabled>Factory Reset</button>
+</header>
+
+<main>
+  <div class="tabs">
+    <button class="tab active" data-tab="eq">Parametric EQ</button>
+    <button class="tab" data-tab="dac">DAC & Profiles</button>
+    <button class="tab" data-tab="oled">OLED & Buttons</button>
+    <button class="tab" data-tab="apo">Squiglink / APO</button>
+  </div>
+
+  <div id="tab-eq">
+    <section>
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <div class="slots" id="slotBar"></div>
+        <div class="row">
+          <input id="slotName" maxlength="15" style="width:140px" placeholder="Slot name">
+          <button id="btnRename" disabled>Rename</button>
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <label><input id="peqEn" type="checkbox" checked> PEQ On</label>
+        <label>Preamp <input id="preamp" type="number" step="0.1" min="-15" max="6" value="0" style="width:68px"> dB</label>
+        <label>Bal <input id="balance" type="number" step="0.5" min="-30" max="30" value="0" style="width:68px"> dB</label>
+        <label><input id="softClip" type="checkbox" checked> Soft-Clip</label>
+        <label><input id="autoHr" type="checkbox"> Auto-HR</label>
+        <label>XFeed <select id="xfeed"><option value="0">Off</option><option value="1">Low 25%</option><option value="2">Med 40%</option><option value="3">High 55%</option></select></label>
+        <label>Width <input id="widthPct" type="number" step="5" min="0" max="200" value="100" style="width:64px">%</label>
+        <label>Loudness <input id="loudPct" type="number" step="5" min="0" max="100" value="0" style="width:64px">%</label>
+        <label>Bands <select id="bandCount"><option>3</option><option>5</option><option>7</option><option>10</option><option selected>16</option></select></label>
+        <button id="btnFlat">Flatten</button>
+      </div>
+      <svg id="eqSvg" viewBox="0 0 900 220" preserveAspectRatio="none"></svg>
+    </section>
+
+    <section>
+      <h2>Bands (Independent Both / L / R)</h2>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>#</th><th>Channel</th><th>Type</th><th>Freq (Hz)</th><th>Gain (dB)</th><th>Q</th></tr></thead>
+          <tbody id="bandRows"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div id="tab-dac" class="hide">
+    <section>
+      <h2>ES9038Q2M DAC & Volume</h2>
+      <div class="grid">
+        <div class="field"><label>Digital Filter</label><select id="dacFilt"></select></div>
+        <div class="field"><label>DPLL BW (0-15)</label><input id="dpll" type="number" min="0" max="15" value="5" style="width:72px"></div>
+        <div class="field"><label>THD C2</label><input id="thdC2" type="number" min="-32768" max="32767" value="0" style="width:86px"></div>
+        <div class="field"><label>THD C3</label><input id="thdC3" type="number" min="-32768" max="32767" value="0" style="width:86px"></div>
+        <div class="field"><label>Anti-Standby</label><input id="antiStby" type="checkbox" checked></div>
+        <div class="field"><label>Volume Mode</label><select id="volMode"><option value="0">Sync to Host</option><option value="1">Independent HW</option></select></div>
+        <div class="field"><label>Max Vol (%)</label><input id="maxVol" type="number" min="10" max="100" value="100" style="width:72px"></div>
+        <div class="field"><label>Startup Vol (%)</label><input id="startVol" type="number" min="0" max="100" value="25" style="width:72px"></div>
+        <div class="field"><label>Soft Ramp</label><input id="softRamp" type="checkbox" checked></div>
+      </div>
+    </section>
+    <section>
+      <h2>Sample-Rate Auto-Profile</h2>
+      <div class="row" style="margin-bottom:8px">
+        <label><input id="profEn" type="checkbox"> Enable automatic Filter & DPLL switching per sample-rate tier</label>
+      </div>
+      <div class="grid">
+        <div class="field"><label>&lt;= 48 kHz Filter / DPLL</label><span class="row"><select id="pf0"></select><input id="pd0" type="number" min="0" max="15" value="5" style="width:58px"></span></div>
+        <div class="field"><label>88.2-192 kHz Filter / DPLL</label><span class="row"><select id="pf1"></select><input id="pd1" type="number" min="0" max="15" value="4" style="width:58px"></span></div>
+        <div class="field"><label>&gt;= 352.8 kHz Filter / DPLL</label><span class="row"><select id="pf2"></select><input id="pd2" type="number" min="0" max="15" value="3" style="width:58px"></span></div>
+      </div>
+    </section>
+  </div>
+
+  <div id="tab-oled" class="hide">
+    <section>
+      <h2>OLED Display (SSD1306 128x32)</h2>
+      <div class="grid">
+        <div class="field"><label>Enabled</label><input id="oledEn" type="checkbox" checked></div>
+        <div class="field"><label>Mode</label><select id="oledMode"><option value="0">Dashboard</option><option value="1">VU Meter</option><option value="2">16-Band Spectrum</option><option value="3">EQ Curve</option><option value="4">Oscilloscope</option><option value="5">Minimal</option></select></div>
+        <div class="field"><label>Brightness (10-255)</label><input id="oledBr" type="number" min="10" max="255" value="128" style="width:72px"></div>
+        <div class="field"><label>Timeout (sec, 0=off)</label><input id="oledTo" type="number" min="0" max="120" value="15" style="width:72px"></div>
+        <div class="field"><label>Scroll Speed</label><select id="oledMq"><option value="0">Static</option><option value="1">Very Slow</option><option value="2">Slow</option><option value="3">Normal</option><option value="4">Fast</option></select></div>
+        <div class="field"><label>Rotate 180</label><input id="oledFlip" type="checkbox"></div>
+      </div>
+    </section>
+    <section>
+      <h2>Hardware Button Map (8 Gestures)</h2>
+      <div class="grid" id="btnGrid"></div>
+    </section>
+  </div>
+
+  <div id="tab-apo" class="hide">
+    <section>
+      <h2>Import Squiglink / AutoEQ (Equalizer APO)</h2>
+      <textarea id="apoText" placeholder="Preamp: -4.2 dB&#10;Filter 1: ON LSC Fc 105 Hz Gain 3.5 dB Q 0.71&#10;Filter 2: ON PK Fc 250 Hz Gain -1.2 dB Q 1.40"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="btnImportApo" class="primary">Apply to Active Slot</button>
+        <button id="btnExportApo">Export Active Slot to Box</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="mono" style="color:var(--dim)" id="logLine">Ready.</div>
+</main>
+
+<script>
+const REPORT_ID = 0x01;
+const FILTERS = ["0: Apodizing Fast","1: Fast Linear","2: Slow Linear","3: Fast Min","4: Slow Min","5: Corrected Min","6: Brick Wall"];
+const TYPES = ["Bypass","Peak","LowShelf","HighShelf","LowPass","HighPass"];
+const CHS = ["Both","L","R"];
+const ACTIONS = ["None","Vol Up","Vol Down","Play/Pause","Next Track","Prev Track","Cycle Preset","Mute Toggle","OLED Power","Cycle OLED Mode","Toggle PEQ","Cycle DAC Filter","Rotate OLED","Toggle Vol Mode","Open Menu"];
+const BTN_LABELS = ["Vol+ Single","Vol+ Double","Vol+ Long","Vol- Single","Vol- Double","Vol- Long","Both Short","Both Long"];
+const DEF_FREQS = [32,50,80,125,200,315,500,800,1250,2000,3150,5000,7000,9000,12000,16000];
+
+let dev = null, slotCount = 8, bandCount = 16, activeSlot = 0, fwVer = 0;
+let bands = DEF_FREQS.map(f => ({type:1,ch:0,freq:f,gain:0,q:1.41}));
+let btnMap = [1,4,6,2,5,3,9,14];
+let pending = new Map();
+
+const $ = id => document.getElementById(id);
+const log = msg => { $("logLine").textContent = msg; };
+
+function fillSelect(el, items) {
+  el.innerHTML = items.map((t,i)=>`<option value="${i}">${t}</option>`).join("");
+}
+["dacFilt","pf0","pf1","pf2"].forEach(id => fillSelect($(id), FILTERS));
+$("btnGrid").innerHTML = BTN_LABELS.map((l,i)=>
+  `<div class="field"><label>${l}</label><select id="bm${i}">${ACTIONS.map((a,j)=>`<option value="${j}">${a}</option>`).join("")}</select></div>`
+).join("");
+
+function renderSlots() {
+  $("slotBar").innerHTML = Array.from({length:slotCount},(_,i)=>
+    `<button class="${i===activeSlot?'active':''}" data-slot="${i}">Slot ${i+1}</button>`
+  ).join("");
+  $("slotBar").querySelectorAll("button").forEach(b=>b.onclick=()=>switchSlot(+b.dataset.slot));
+}
+
+function renderBands() {
+  const show = +$("bandCount").value;
+  $("bandRows").innerHTML = bands.slice(0, show).map((b,i)=>`
+    <tr>
+      <td>B${i+1}</td>
+      <td><select data-i="${i}" data-k="ch">${CHS.map((c,j)=>`<option value="${j}" ${b.ch===j?'selected':''}>${c}</option>`).join("")}</select></td>
+      <td><select data-i="${i}" data-k="type">${TYPES.map((t,j)=>`<option value="${j}" ${b.type===j?'selected':''}>${t}</option>`).join("")}</select></td>
+      <td><input data-i="${i}" data-k="freq" type="number" min="20" max="20000" step="1" value="${b.freq}"></td>
+      <td><input data-i="${i}" data-k="gain" type="number" min="-15" max="15" step="0.1" value="${b.gain.toFixed(1)}"></td>
+      <td><input data-i="${i}" data-k="q" type="number" min="0.2" max="12" step="0.05" value="${b.q.toFixed(2)}"></td>
+    </tr>`).join("");
+  $("bandRows").querySelectorAll("input,select").forEach(el=>{
+    el.onchange = () => {
+      const i = +el.dataset.i, k = el.dataset.k;
+      bands[i][k] = +el.value;
+      drawCurve();
+      sendBand(i);
+    };
+  });
+}
+
+function bqDb(b, f, fs=48000) {
+  if (b.type === 0 || (b.type<=3 && Math.abs(b.gain)<0.01) || b.freq >= 0.49*fs) return 0;
+  const A = Math.pow(10, b.gain/40), w0 = 2*Math.PI*b.freq/fs, c=Math.cos(w0), s=Math.sin(w0), al=s/(2*Math.max(b.q,0.1));
+  let b0,b1,b2,a0,a1,a2;
+  if (b.type===1){b0=1+al*A;b1=-2*c;b2=1-al*A;a0=1+al/A;a1=-2*c;a2=1-al/A;}
+  else if (b.type===2){const t=2*Math.sqrt(A)*al;b0=A*((A+1)-(A-1)*c+t);b1=2*A*((A-1)-(A+1)*c);b2=A*((A+1)-(A-1)*c-t);a0=(A+1)+(A-1)*c+t;a1=-2*((A-1)+(A+1)*c);a2=(A+1)+(A-1)*c-t;}
+  else if (b.type===3){const t=2*Math.sqrt(A)*al;b0=A*((A+1)+(A-1)*c+t);b1=-2*A*((A-1)+(A+1)*c);b2=A*((A+1)+(A-1)*c-t);a0=(A+1)-(A-1)*c+t;a1=2*((A-1)-(A+1)*c);a2=(A+1)-(A-1)*c-t;}
+  else if (b.type===4){b0=(1-c)/2;b1=1-c;b2=(1-c)/2;a0=1+al;a1=-2*c;a2=1-al;}
+  else {b0=(1+c)/2;b1=-(1+c);b2=(1+c)/2;a0=1+al;a1=-2*c;a2=1-al;}
+  const w=2*Math.PI*f/fs, c1=Math.cos(w), s1=Math.sin(w), c2=Math.cos(2*w), s2=Math.sin(2*w);
+  const nr=(b0+b1*c1+b2*c2)/a0, ni=-(b1*s1+b2*s2)/a0, dr=1+(a1*c1+a2*c2)/a0, di=-(a1*s1+a2*s2)/a0;
+  return 10*Math.log10(Math.max(1e-18,(nr*nr+ni*ni)/(dr*dr+di*di+1e-18)));
+}
+
+function drawCurve() {
+  const svg = $("eqSvg"), W=900, H=220, pre=+$("preamp").value, en=$("peqEn").checked;
+  let grid = "";
+  [20,50,100,200,500,1000,2000,5000,10000,20000].forEach(f=>{
+    const x = Math.log(f/20)/Math.log(1000)*W;
+    grid += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="#1f1f1f"/><text x="${x+3}" y="${H-5}" fill="#666" font-size="10">${f>=1000?(f/1000)+'k':f}</text>`;
+  });
+  [-12,-6,0,6,12].forEach(db=>{
+    const y = H/2 - (db/15)*(H/2-12);
+    grid += `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="${db===0?'#3a3a3a':'#1f1f1f'}"/>`;
+  });
+  const pts = (chFilter) => {
+    const out = [];
+    for (let i=0;i<=180;i++){
+      const f = 20*Math.pow(1000,i/180);
+      let db = en ? pre : 0;
+      if (en) for (const b of bands) if (b.ch===0 || b.ch===chFilter) db += bqDb(b, f);
+      out.push(`${(i/180*W).toFixed(1)},${(H/2 - (Math.max(-15,Math.min(15,db))/15)*(H/2-12)).toFixed(1)}`);
+    }
+    return out.join(" ");
+  };
+  const hasLR = bands.some(b=>b.ch!==0 && b.type!==0 && Math.abs(b.gain)>=0.05);
+  svg.innerHTML = grid + (hasLR
+    ? `<polyline fill="none" stroke="#5ca8ff" stroke-width="1.8" points="${pts(1)}"/><polyline fill="none" stroke="#ff7a66" stroke-width="1.8" points="${pts(2)}"/>`
+    : `<polyline fill="none" stroke="#ffb000" stroke-width="2" points="${pts(1)}"/>`);
+}
+
+function makePkt(cmd) { const p = new Uint8Array(63); p[0] = cmd; return p; }
+async function send(p) {
+  if (!dev || !dev.opened) return;
+  await dev.sendReport(REPORT_ID, p);
+}
+function xfer(p, ms=300) {
+  return new Promise(async (resolve) => {
+    if (!dev || !dev.opened) return resolve(null);
+    const cmd = p[0];
+    const t = setTimeout(() => { pending.delete(cmd); resolve(null); }, ms);
+    pending.set(cmd, (data) => { clearTimeout(t); resolve(data); });
+    try { await dev.sendReport(REPORT_ID, p); } catch { clearTimeout(t); pending.delete(cmd); resolve(null); }
+  });
+}
+
+function onInputReport(ev) {
+  const arr = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+  const cmd = arr[0];
+  const cb = pending.get(cmd);
+  if (cb) { pending.delete(cmd); cb(arr); }
+}
+
+async function connect() {
+  if (!("hid" in navigator)) { $("status").textContent = "WebHID unavailable - use Chrome or Edge"; $("status").className="stat warn"; return; }
+  const devs = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x1209, productId: 0x4B53, usagePage: 0xFF00 }] });
+  if (!devs.length) return;
+  dev = devs[0];
+  if (!dev.opened) await dev.open();
+  dev.oninputreport = onInputReport;
+  $("btnSave").disabled = $("btnReset").disabled = $("btnRename").disabled = false;
+  await pullAll();
+}
+
+async function pullAll() {
+  const r = await xfer(makePkt(0x01));
+  if (!r || r[1] !== 0) { $("status").textContent = "Read status failed"; return; }
+  const dv = new DataView(r.buffer, r.byteOffset, r.byteLength);
+  const fs = dv.getUint32(2, true);
+  $("peqEn").checked = r[6] !== 0;
+  $("preamp").value = (dv.getInt16(7, true)/10).toFixed(1);
+  $("dacFilt").value = Math.min(r[9], 6);
+  $("volMode").value = r[10] ? 1 : 0;
+  $("maxVol").value = r[11];
+  $("startVol").value = r[12];
+  $("oledEn").checked = r[13] !== 0;
+  $("oledTo").value = r[14];
+  $("oledBr").value = r[15];
+  $("oledFlip").checked = r[16] !== 0;
+  activeSlot = r[17];
+  $("dpll").value = r[18];
+  $("antiStby").checked = r[19] !== 0;
+  $("balance").value = (dv.getInt16(20, true)/10).toFixed(1);
+  $("softClip").checked = r[22] !== 0;
+  $("softRamp").checked = r[23] !== 0;
+  const temp = r[26];
+  $("oledMode").value = r[51] & 0x0F;
+  $("oledMq").value = (r[51] >> 4) & 0x07;
+  for (let i=0;i<8;i++){ btnMap[i]=r[52+i]; $("bm"+i).value=btnMap[i]; }
+  $("autoHr").checked = r[60] !== 0;
+  $("xfeed").value = r[61] & 0x03;
+
+  const ext = await xfer(makePkt(0x0E));
+  if (ext && ext[1] === 0) {
+    fwVer = ext[2]; slotCount = ext[3] || 8; bandCount = ext[4] || 16;
+    $("widthPct").value = ext[6]; $("loudPct").value = ext[7]; $("profEn").checked = ext[8] !== 0;
+    for (let t=0;t<3;t++){ $("pf"+t).value = ext[9+t]; $("pd"+t).value = ext[12+t]; }
+    const name = new TextDecoder().decode(ext.slice(16,32)).replace(/\0.*$/,"");
+    $("slotName").value = name;
+  } else {
+    slotCount = 4; bandCount = 10; fwVer = 46;
+  }
+  $("bandCount").value = bandCount >= 16 ? 16 : 10;
+  renderSlots();
+
+  for (let i=0;i<bandCount;i++){
+    const bp = makePkt(0x03); bp[1] = i;
+    const br = await xfer(bp, 200);
+    if (br && br[1] === 0) {
+      const bdv = new DataView(br.buffer, br.byteOffset, br.byteLength);
+      bands[i] = { type: br[3], freq: bdv.getUint16(4,true), gain: bdv.getInt16(6,true)/10, q: bdv.getUint16(8,true)/100, ch: br[10] || 0 };
+    }
+  }
+  renderBands(); drawCurve();
+  $("status").textContent = `Connected - FW v${fwVer} | ${(fs/1000).toFixed(fs%1000?1:0)} kHz | ${temp} C | ${slotCount} slots / ${bandCount} bands`;
+  $("status").className = "stat ok";
+  log("Synced from KS01.");
+}
+
+async function sendBand(i) {
+  const b = bands[i], p = makePkt(0x02), dv = new DataView(p.buffer);
+  p[1]=i; p[2]=b.type; dv.setUint16(3,Math.round(b.freq),true); dv.setInt16(5,Math.round(b.gain*10),true); dv.setUint16(7,Math.round(b.q*100),true); p[9]=b.ch;
+  await send(p); log(`Sent B${i+1} (${CHS[b.ch]})`);
+}
+async function sendPreampDsp() {
+  const p = makePkt(0x04), dv = new DataView(p.buffer);
+  dv.setInt16(1,Math.round(+$("preamp").value*10),true);
+  p[3]=$("peqEn").checked?1:0;
+  dv.setInt16(4,Math.round(+$("balance").value*10),true);
+  p[6]=$("softClip").checked?1:0; p[7]=$("autoHr").checked?1:0; p[8]=+$("xfeed").value;
+  await send(p); drawCurve(); log("DSP updated.");
+}
+async function sendExtDsp() {
+  const p = makePkt(0x0F);
+  p[1]=+$("widthPct").value; p[2]=+$("loudPct").value; p[3]=$("profEn").checked?1:0;
+  for (let t=0;t<3;t++){ p[4+t]=+$("pf"+t).value; p[7+t]=+$("pd"+t).value; }
+  await send(p); log("Ext DSP / rate profile updated.");
+}
+async function sendDac() {
+  const p = makePkt(0x05), dv = new DataView(p.buffer);
+  p[1]=+$("dacFilt").value; dv.setInt16(2,+$("thdC2").value,true); dv.setInt16(4,+$("thdC3").value,true);
+  p[6]=+$("dpll").value; p[7]=$("antiStby").checked?1:0;
+  await send(p); log("DAC updated.");
+}
+async function sendVol() {
+  const p = makePkt(0x06); p[1]=+$("volMode").value; p[2]=+$("maxVol").value; p[3]=+$("startVol").value; p[4]=$("softRamp").checked?1:0;
+  await send(p); log("Volume config updated.");
+}
+async function sendOled() {
+  const p = makePkt(0x07); p[1]=$("oledEn").checked?1:0; p[2]=+$("oledTo").value; p[3]=+$("oledBr").value;
+  p[4]=$("oledFlip").checked?1:0; p[5]=+$("oledMode").value; p[6]=+$("oledMq").value;
+  await send(p); log("OLED updated.");
+}
+async function sendBtns() {
+  const p = makePkt(0x0A); for (let i=0;i<8;i++) p[1+i]=+$("bm"+i).value;
+  await send(p); log("Buttons updated.");
+}
+async function switchSlot(s) {
+  const p = makePkt(0x09); p[1]=s; await send(p);
+  setTimeout(pullAll, 60);
+}
+
+$("btnConnect").onclick = connect;
+$("btnSave").onclick = async () => { await xfer(makePkt(0x08)); log("Saved to NOR Flash."); };
+$("btnReset").onclick = async () => { if (!confirm("Reset KS01 to factory defaults?")) return; await send(makePkt(0x0B)); setTimeout(pullAll, 120); };
+$("btnRename").onclick = async () => {
+  const p = makePkt(0x10); p[1] = activeSlot;
+  new TextEncoder().encode($("slotName").value.slice(0,15)).forEach((b,i)=>p[2+i]=b);
+  await send(p); log("Slot renamed.");
+};
+$("btnFlat").onclick = async () => {
+  bands = DEF_FREQS.map(f=>({type:1,ch:0,freq:f,gain:0,q:1.41}));
+  $("preamp").value = "0.0"; renderBands(); drawCurve();
+  for (let i=0;i<bandCount;i++) await sendBand(i);
+  await sendPreampDsp();
+};
+$("bandCount").onchange = renderBands;
+["peqEn","preamp","balance","softClip","autoHr","xfeed"].forEach(id=>$(id).onchange=sendPreampDsp);
+["widthPct","loudPct","profEn","pf0","pf1","pf2","pd0","pd1","pd2"].forEach(id=>$(id).onchange=sendExtDsp);
+["dacFilt","dpll","thdC2","thdC3","antiStby"].forEach(id=>$(id).onchange=sendDac);
+["volMode","maxVol","startVol","softRamp"].forEach(id=>$(id).onchange=sendVol);
+["oledEn","oledMode","oledBr","oledTo","oledMq","oledFlip"].forEach(id=>$(id).onchange=sendOled);
+for (let i=0;i<8;i++) $("bm"+i).onchange = sendBtns;
+
+$("btnImportApo").onclick = async () => {
+  let idx=0, pre=0;
+  for (const raw of $("apoText").value.split(/\r?\n/)) {
+    const line = raw.split("#")[0].trim();
+    if (!line) continue;
+    if (/^preamp:/i.test(line)) { pre = parseFloat(line.slice(7)) || 0; continue; }
+    if (!/^filter/i.test(line)) continue;
+    const toks = (line.split(":")[1] || "").trim().split(/\s+/);
+    if (toks[0]?.toUpperCase()==="OFF") continue;
+    const st = toks[0]?.toUpperCase()==="ON" ? 1 : 0;
+    const tm = {PK:1,PEQ:1,LSC:2,LS:2,HSC:3,HS:3,LP:4,LPQ:4,HP:5,HPQ:5};
+    const type = tm[toks[st]?.toUpperCase()]; if (!type) continue;
+    let freq=1000, gain=0, q=1.41;
+    for (let t=st+1;t<toks.length-1;t++){
+      const k = toks[t].toLowerCase();
+      if (k==="fc") freq = parseFloat(toks[t+1]);
+      else if (k==="gain") gain = parseFloat(toks[t+1]);
+      else if (k==="q") q = parseFloat(toks[t+1]);
+    }
+    if (idx < bandCount) bands[idx++] = { type, ch:0, freq:Math.min(20000,Math.max(20,freq)), gain:Math.min(15,Math.max(-15,gain)), q:Math.min(12,Math.max(0.2,q)) };
+  }
+  $("preamp").value = Math.min(6,Math.max(-15,pre)).toFixed(1);
+  renderBands(); drawCurve();
+  for (let i=0;i<bandCount;i++) await sendBand(i);
+  await sendPreampDsp();
+  log(`Imported ${idx} APO bands.`);
+};
+
+$("btnExportApo").onclick = () => {
+  const lines = [`Preamp: ${parseFloat($("preamp").value).toFixed(1)} dB`];
+  const tm = ["","PK","LSC","HSC","LPQ","HPQ"];
+  bands.slice(0,bandCount).forEach((b,i)=>{
+    if (b.type===0 || (b.type<=3 && Math.abs(b.gain)<0.05)) return;
+    lines.push(b.type<=3
+      ? `Filter ${i+1}: ON ${tm[b.type]} Fc ${Math.round(b.freq)} Hz Gain ${b.gain.toFixed(1)} dB Q ${b.q.toFixed(2)}`
+      : `Filter ${i+1}: ON ${tm[b.type]} Fc ${Math.round(b.freq)} Hz Q ${b.q.toFixed(2)}`);
+  });
+  $("apoText").value = lines.join("\n");
+};
+
+document.querySelectorAll(".tab").forEach(btn=>btn.onclick=()=>{
+  document.querySelectorAll(".tab").forEach(b=>b.classList.remove("active"));
+  btn.classList.add("active");
+  ["eq","dac","oled","apo"].forEach(t=>$("tab-"+t).classList.toggle("hide", t!==btn.dataset.tab));
+});
+
+function applyWebTheme() {
+  const m = +$("uiMode").value, a = $("uiAccent").value, hc = $("uiContrast").checked;
+  const themes = [
+    ["#000","#141414","#2a2a2a","#ededed","#8e8e8e"],
+    ["#101216","#1a1d24","#303642","#eef0f4","#98a2b3"],
+    ["#1a1d24","#242832","#3b4252","#f2f4f8","#a6b0c2"],
+    ["#f4f4f2","#ffffff","#c8c8c0","#161618","#5a5a62"]
+  ][m] || ["#000","#141414","#2a2a2a","#ededed","#8e8e8e"];
+  const r = document.documentElement.style;
+  r.setProperty("--bg", themes[0]); r.setProperty("--surf", themes[1]);
+  r.setProperty("--line", hc ? (m===3?"#404044":"#6e6e76") : themes[2]);
+  r.setProperty("--txt", themes[3]);
+  r.setProperty("--dim", hc ? (m===3?"#222226":"#c8c8ce") : themes[4]);
+  r.setProperty("--acc", a);
+  $("eqSvg").style.background = m===3 ? "#ecece8" : "#070707";
+  localStorage.setItem("ks01_theme", JSON.stringify({m,a,hc}));
+}
+try {
+  const t = JSON.parse(localStorage.getItem("ks01_theme") || "{}");
+  if (t.m !== undefined) $("uiMode").value = t.m;
+  if (t.a) $("uiAccent").value = t.a;
+  if (t.hc) $("uiContrast").checked = true;
+} catch {}
+["uiMode","uiAccent","uiContrast"].forEach(id => $(id).onchange = applyWebTheme);
+applyWebTheme();
+
+renderSlots(); renderBands(); drawCurve();
+</script>
+</body>
+</html>

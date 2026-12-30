@@ -15,7 +15,21 @@ pub const CMD_SWITCH_PRESET_SLOT: u8 = 0x09;
 pub const CMD_SET_BUTTON_MAP: u8 = 0x0A;
 pub const CMD_FACTORY_RESET: u8 = 0x0B;
 pub const CMD_SET_NOW_PLAYING: u8 = 0x0C;
+pub const CMD_GET_EXT_STATUS: u8 = 0x0E;
+pub const CMD_SET_EXT_DSP: u8 = 0x0F;
+pub const CMD_SET_SLOT_NAME: u8 = 0x10;
 pub const CMD_REBOOT_BOOTLOADER: u8 = 0x7F;
+
+#[derive(Debug, Clone)]
+pub struct ExtStatus {
+    pub fw_version: u8,
+    pub stereo_width_pct: u8,
+    pub loudness_pct: u8,
+    pub rate_profile_en: bool,
+    pub prof_filter: [u8; 3],
+    pub prof_dpll: [u8; 3],
+    pub active_slot_name: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct DeviceStatus {
@@ -203,7 +217,63 @@ impl Ks01HidClient {
         p[3..5].copy_from_slice(&(band.freq_hz.round() as u16).to_le_bytes());
         p[5..7].copy_from_slice(&((band.gain_db * 10.0).round() as i16).to_le_bytes());
         p[7..9].copy_from_slice(&((band.q * 100.0).round() as u16).to_le_bytes());
+        p[9] = band.ch.min(2);
         self.send_packet(&p);
+    }
+
+    pub fn set_ext_dsp(
+        &mut self,
+        stereo_width_pct: u8,
+        loudness_pct: u8,
+        rate_profile_en: bool,
+        prof_filter: [u8; 3],
+        prof_dpll: [u8; 3],
+    ) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_EXT_DSP;
+        p[1] = stereo_width_pct.min(200);
+        p[2] = loudness_pct.min(100);
+        p[3] = u8::from(rate_profile_en);
+        for t in 0..3 {
+            p[4 + t] = prof_filter[t].min(6);
+            p[7 + t] = prof_dpll[t].min(15);
+        }
+        self.send_packet(&p);
+    }
+
+    pub fn set_slot_name(&mut self, slot: usize, name: &str) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_SLOT_NAME;
+        p[1] = slot as u8;
+        let bytes = name.as_bytes();
+        let n = bytes.len().min(15);
+        p[2..2 + n].copy_from_slice(&bytes[..n]);
+        self.send_packet(&p);
+    }
+
+    pub fn get_ext_status(&mut self) -> Option<ExtStatus> {
+        let mut pkt = [0u8; 64];
+        pkt[0] = HID_REPORT_ID;
+        pkt[1] = CMD_GET_EXT_STATUS;
+        self.device.as_ref()?.write(&pkt).ok()?;
+        let mut resp = [0u8; 64];
+        let n = self.device.as_ref()?.read_timeout(&mut resp, 200).ok()?;
+        let off = if n > 0 && resp[0] == HID_REPORT_ID { 1 } else { 0 };
+        if n < off + 32 || resp[off] != CMD_GET_EXT_STATUS || resp[off + 1] != 0 {
+            return None;
+        }
+        let r = &resp[off..];
+        let name_end = r[16..32].iter().position(|&b| b == 0).unwrap_or(16);
+        let active_slot_name = String::from_utf8_lossy(&r[16..16 + name_end]).trim().to_string();
+        Some(ExtStatus {
+            fw_version: r[2],
+            stereo_width_pct: r[6].min(200),
+            loudness_pct: r[7].min(100),
+            rate_profile_en: r[8] != 0,
+            prof_filter: [r[9].min(6), r[10].min(6), r[11].min(6)],
+            prof_dpll: [r[12].min(15), r[13].min(15), r[14].min(15)],
+            active_slot_name,
+        })
     }
 
     pub fn set_preamp_dsp(
@@ -315,7 +385,7 @@ impl Ks01HidClient {
             oled_timeout_sec: r[14].min(120),
             oled_brightness: r[15].max(10),
             oled_flip_180: r[16] != 0,
-            active_slot: (r[17] as usize).min(3),
+            active_slot: (r[17] as usize).min(crate::peq::NUM_SLOTS - 1),
             dpll_bw: r[18].min(15),
             anti_standby: r[19] != 0,
             soft_ramp: r[23] != 0,

@@ -50,6 +50,13 @@ void oled_draw_text(oled_state_t *st, uint8_t page, uint8_t x, const char *text)
 void oled_render_splash(oled_state_t *st);
 void oled_render_vol_overlay(oled_state_t *st, uint8_t vol_pct, bool muted);
 void oled_render_toast(oled_state_t *st, const char *title, const char *detail);
+void oled_render_menu(
+    oled_state_t *st,
+    uint8_t item_idx,
+    uint8_t item_count,
+    const char *label,
+    const char *value
+);
 void oled_render_status(
     oled_state_t *st,
     uint32_t sample_rate_hz,

@@ -38,13 +38,20 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var hid: Ks01UsbHid
     private val uiHandler = Handler(Looper.getMainLooper())
     internal val slots = PeqDefaults.defaultSlots()
-    internal val shortSlotNames = arrayOf("FLAT", "WARM", "VOCAL", "USER")
+    internal val shortSlotNames = arrayOf("FLAT", "WARM", "VOCAL", "USER", "BASS", "AIR", "STUDIO", "USER2")
+    internal val chLabels = arrayOf("ST", "L", "R")
 
     internal var activeSlot = 0
     internal var selectedBand = 0
     internal var visibleBands = 10
     internal var peqEnabled = true
     internal var protectSlots = true
+    internal var stereoWidthPct = 100
+    internal var loudnessPct = 0
+    internal var rateProfileEn = false
+    internal val profFilter = intArrayOf(0, 1, 2)
+    internal val profDpll = intArrayOf(5, 4, 3)
+    internal var fwVersion = 0
     private var flashDirty = false
 
     private var liveSampleRateHz = 48000L
@@ -89,8 +96,8 @@ class MainActivity : AppCompatActivity() {
     internal var qCell: ScrubValueCell? = null
     internal var preampCell: ScrubValueCell? = null
     internal var balanceCell: ScrubValueCell? = null
-    internal var slotTabViews: Array<TextView?> = arrayOfNulls(4)
-    internal var bandCellViews: Array<View?> = arrayOfNulls(10)
+    internal var slotTabViews: Array<TextView?> = arrayOfNulls(PeqDefaults.NUM_SLOTS)
+    internal var bandCellViews: Array<View?> = arrayOfNulls(PeqDefaults.NUM_BANDS)
     internal var oledTiles: Array<OledPreviewTile?> = arrayOfNulls(6)
 
     private var currentTab = 0
@@ -112,7 +119,7 @@ class MainActivity : AppCompatActivity() {
     internal val btnActions = arrayOf(
         "None", "Vol +", "Vol -", "Play/Pause", "Next Track", "Prev Track",
         "Cycle Preset", "Mute Toggle", "Toggle OLED", "Cycle OLED Mode",
-        "Toggle PEQ", "Next Filter", "Flip OLED 180", "Toggle Vol Mode"
+        "Toggle PEQ", "Next Filter", "Flip OLED 180", "Toggle Vol Mode", "Open Menu"
     )
 
     private val reqNotifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -152,6 +159,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Palette.load(this)
         hid = Ks01UsbHid.shared(this)
         visibleBands = getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE)
             .getInt("visible_bands", 10)
@@ -225,8 +233,12 @@ class MainActivity : AppCompatActivity() {
 
     internal fun pullFullStateFromDongle() {
         val st = hid.getStatus() ?: return
-        val pulledBands = Array(10) { idx -> hid.getPeqBand(idx) }
-        uiHandler.post { applyFullStatus(st, pulledBands) }
+        val ext = hid.getExtStatus()
+        val count = ext?.bandCount?.coerceIn(10, PeqDefaults.NUM_BANDS) ?: 10
+        val pulledBands = Array(PeqDefaults.NUM_BANDS) { idx ->
+            if (idx < count) hid.getPeqBand(idx) else null
+        }
+        uiHandler.post { applyFullStatus(st, ext, pulledBands) }
     }
 
     private fun applyLiveStatusTick(st: DeviceStatus?) {
@@ -251,12 +263,12 @@ class MainActivity : AppCompatActivity() {
         refreshOledPreviewTiles()
     }
 
-    private fun applyFullStatus(st: DeviceStatus, bands: Array<PeqBand?>) {
+    private fun applyFullStatus(st: DeviceStatus, ext: ExtStatus?, bands: Array<PeqBand?>) {
         liveSampleRateHz = st.sampleRateHz
         liveIsDsd = st.isDsd
         liveTempC = st.tempC
         peqEnabled = st.peqEnabled
-        activeSlot = st.activeSlot
+        activeSlot = st.activeSlot.coerceIn(0, PeqDefaults.NUM_SLOTS - 1)
         dacFilter = st.dacFilter
         volMode = st.volMode
         maxVol = st.maxVolPct
@@ -273,6 +285,17 @@ class MainActivity : AppCompatActivity() {
         st.btnMap.copyInto(btnMap)
         hwVolPct = st.volPct
         hwMuted = st.isMuted
+        if (ext != null) {
+            fwVersion = ext.fwVersion
+            stereoWidthPct = ext.stereoWidthPct
+            loudnessPct = ext.loudnessPct
+            rateProfileEn = ext.rateProfileEn
+            ext.profFilter.copyInto(profFilter)
+            ext.profDpll.copyInto(profDpll)
+            if (ext.activeSlotName.isNotBlank()) {
+                shortSlotNames[activeSlot] = ext.activeSlotName.take(8).uppercase()
+            }
+        }
 
         val slot = slots[activeSlot]
         slot.preampDb = st.preampDb
@@ -280,7 +303,7 @@ class MainActivity : AppCompatActivity() {
         slot.softClip = st.softClip
         slot.autoHeadroom = st.autoHeadroom
         slot.crossfeed = st.crossfeed
-        for (i in 0..9) bands[i]?.let { slot.bands[i] = it }
+        for (i in 0 until PeqDefaults.NUM_BANDS) bands[i]?.let { slot.bands[i] = it }
         val needed = PeqDefaults.minBandsForSlot(slot.bands)
         if (needed > visibleBands) visibleBands = needed
         if (selectedBand >= visibleBands) selectedBand = 0
@@ -610,8 +633,8 @@ class MainActivity : AppCompatActivity() {
         eqView = null
         gainCell = null; freqCell = null; qCell = null
         preampCell = null; balanceCell = null
-        slotTabViews = arrayOfNulls(4)
-        bandCellViews = arrayOfNulls(10)
+        slotTabViews = arrayOfNulls(PeqDefaults.NUM_SLOTS)
+        bandCellViews = arrayOfNulls(PeqDefaults.NUM_BANDS)
         oledTiles = arrayOfNulls(6)
         tabContent.removeAllViews()
         when (currentTab) {
@@ -622,7 +645,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun ensureEditableSlot() {
-        if (protectSlots && activeSlot < 3) {
+        if (protectSlots && activeSlot != 3 && activeSlot != 7) {
             val src = slots[activeSlot]
             val dst = slots[3]
             dst.preampDb = src.preampDb
@@ -630,14 +653,14 @@ class MainActivity : AppCompatActivity() {
             dst.softClip = src.softClip
             dst.autoHeadroom = src.autoHeadroom
             dst.crossfeed = src.crossfeed
-            for (i in 0..9) dst.bands[i] = src.bands[i].copy()
+            for (i in 0 until PeqDefaults.NUM_BANDS) dst.bands[i] = src.bands[i].copy()
             activeSlot = 3
-            val copyBands = Array(10) { i -> dst.bands[i].copy() }
+            val copyBands = Array(PeqDefaults.NUM_BANDS) { i -> dst.bands[i].copy() }
             val pre = dst.preampDb; val bal = dst.balanceDb; val sc = dst.softClip
             val ah = dst.autoHeadroom; val xf = dst.crossfeed; val en = peqEnabled
             Ks01Service.usbExec.execute {
                 hid.switchPresetSlot(3)
-                for (i in 0..9) hid.setPeqBand(i, copyBands[i])
+                for (i in 0 until PeqDefaults.NUM_BANDS) hid.setPeqBand(i, copyBands[i])
                 hid.setPreampDsp(pre, en, bal, sc, ah, xf)
             }
             refreshSlotTabsHighlight()
@@ -652,13 +675,13 @@ class MainActivity : AppCompatActivity() {
             .edit().putInt("visible_bands", chosen).apply()
         if (selectedBand >= chosen) selectedBand = chosen - 1
 
-        val hasHiddenActive = (chosen until 10).any {
+        val hasHiddenActive = (chosen until PeqDefaults.NUM_BANDS).any {
             kotlin.math.abs(slots[activeSlot].bands[it].gainDb) >= 0.05f
         }
         if (hasHiddenActive) {
             ensureEditableSlot()
             val defaults = PeqDefaults.flatBands()
-            for (i in chosen until 10) {
+            for (i in chosen until PeqDefaults.NUM_BANDS) {
                 slots[activeSlot].bands[i] = defaults[i]
                 sendBandAsync(i, defaults[i])
             }
@@ -675,7 +698,7 @@ class MainActivity : AppCompatActivity() {
         ensureEditableSlot()
         val s = slots[activeSlot]
         s.preampDb = parsed.preampDb
-        for (i in 0..9) s.bands[i] = parsed.bands[i].copy()
+        for (i in 0 until PeqDefaults.NUM_BANDS) s.bands[i] = parsed.bands[i].copy()
         val needed = PeqDefaults.minBandsForSlot(s.bands)
         if (needed > visibleBands) {
             visibleBands = needed
@@ -683,11 +706,11 @@ class MainActivity : AppCompatActivity() {
                 .edit().putInt("visible_bands", visibleBands).apply()
         }
         markDirty()
-        val copyBands = Array(10) { i -> s.bands[i].copy() }
+        val copyBands = Array(PeqDefaults.NUM_BANDS) { i -> s.bands[i].copy() }
         val pre = s.preampDb; val bal = s.balanceDb; val sc = s.softClip
         val ah = s.autoHeadroom; val xf = s.crossfeed; val en = peqEnabled
         Ks01Service.usbExec.execute {
-            for (i in 0..9) hid.setPeqBand(i, copyBands[i])
+            for (i in 0 until PeqDefaults.NUM_BANDS) hid.setPeqBand(i, copyBands[i])
             hid.setPreampDsp(pre, en, bal, sc, ah, xf)
         }
         renderCurrentTab()
@@ -695,7 +718,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshSlotTabsHighlight() {
-        for (i in 0..3) {
+        for (i in 0 until PeqDefaults.NUM_SLOTS) {
             val tv = slotTabViews[i] ?: continue
             val active = i == activeSlot
             tv.applyTabular(bold = active)
@@ -736,5 +759,12 @@ class MainActivity : AppCompatActivity() {
         val en = oledEnabled; val to = oledTimeout; val br = oledBrightness
         val fl = oledFlip; val md = oledMode; val mq = oledMarquee
         Ks01Service.usbExec.execute { hid.setOledCfg(en, to, br, fl, md, mq) }
+    }
+
+    internal fun sendExtDspAsync() {
+        markDirty()
+        val w = stereoWidthPct; val l = loudnessPct; val pe = rateProfileEn
+        val pf = profFilter.copyOf(); val pd = profDpll.copyOf()
+        Ks01Service.usbExec.execute { hid.setExtDsp(w, l, pe, pf, pd) }
     }
 }

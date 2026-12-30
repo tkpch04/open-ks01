@@ -26,13 +26,79 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 object Palette {
-    val BG = Color.parseColor("#000000")
-    val SURFACE = Color.parseColor("#141414")
-    val HAIRLINE = Color.parseColor("#2A2A2A")
-    val TEXT = Color.parseColor("#EDEDED")
-    val SECONDARY = Color.parseColor("#8E8E8E")
-    val ACCENT = Color.parseColor("#FFB000")
-    val MUTED_DIM = Color.parseColor("#4A4A4A")
+    val themeModes = arrayOf("OLED Black", "Charcoal", "Slate", "Paper Light")
+    val accentNames = arrayOf("Amber", "Cyan", "Emerald", "Coral", "Violet", "Silver")
+    private val accentInts = intArrayOf(
+        Color.parseColor("#FFB000"),
+        Color.parseColor("#38BDF8"),
+        Color.parseColor("#34D399"),
+        Color.parseColor("#F87171"),
+        Color.parseColor("#A78BFA"),
+        Color.parseColor("#D4D4D8")
+    )
+
+    var BG = Color.parseColor("#000000")
+    var SURFACE = Color.parseColor("#141414")
+    var HAIRLINE = Color.parseColor("#2A2A2A")
+    var TEXT = Color.parseColor("#EDEDED")
+    var SECONDARY = Color.parseColor("#8E8E8E")
+    var ACCENT = Color.parseColor("#FFB000")
+    var MUTED_DIM = Color.parseColor("#4A4A4A")
+    var mode = 0
+    var accentIdx = 0
+    var highContrast = false
+
+    fun load(ctx: Context) {
+        val sp = ctx.getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE)
+        apply(
+            sp.getInt("theme_mode", 0),
+            sp.getInt("theme_accent", 0),
+            sp.getBoolean("high_contrast", false)
+        )
+    }
+
+    fun save(ctx: Context, mode: Int, accentIdx: Int, highContrast: Boolean) {
+        ctx.getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE).edit()
+            .putInt("theme_mode", mode.coerceIn(0, 3))
+            .putInt("theme_accent", accentIdx.coerceIn(0, accentInts.lastIndex))
+            .putBoolean("high_contrast", highContrast)
+            .apply()
+        apply(mode, accentIdx, highContrast)
+    }
+
+    fun apply(mode: Int, accentIdx: Int, highContrast: Boolean) {
+        this.mode = mode.coerceIn(0, 3)
+        this.accentIdx = accentIdx.coerceIn(0, accentInts.lastIndex)
+        this.highContrast = highContrast
+        val isLight = this.mode == 3
+        when (this.mode) {
+            1 -> {
+                BG = Color.parseColor("#101216"); SURFACE = Color.parseColor("#1A1D24")
+                HAIRLINE = Color.parseColor("#303642"); TEXT = Color.parseColor("#EEF0F4")
+                SECONDARY = Color.parseColor("#98A2B3"); MUTED_DIM = Color.parseColor("#555E70")
+            }
+            2 -> {
+                BG = Color.parseColor("#1A1D24"); SURFACE = Color.parseColor("#242832")
+                HAIRLINE = Color.parseColor("#3B4252"); TEXT = Color.parseColor("#F2F4F8")
+                SECONDARY = Color.parseColor("#A6B0C2"); MUTED_DIM = Color.parseColor("#616B7E")
+            }
+            3 -> {
+                BG = Color.parseColor("#F4F4F2"); SURFACE = Color.parseColor("#FFFFFF")
+                HAIRLINE = Color.parseColor("#C8C8C0"); TEXT = Color.parseColor("#161618")
+                SECONDARY = Color.parseColor("#5A5A62"); MUTED_DIM = Color.parseColor("#9A9AA2")
+            }
+            else -> {
+                BG = Color.parseColor("#000000"); SURFACE = Color.parseColor("#141414")
+                HAIRLINE = Color.parseColor("#2A2A2A"); TEXT = Color.parseColor("#EDEDED")
+                SECONDARY = Color.parseColor("#8E8E8E"); MUTED_DIM = Color.parseColor("#4A4A4A")
+            }
+        }
+        if (highContrast) {
+            HAIRLINE = if (isLight) Color.parseColor("#404044") else Color.parseColor("#6E6E76")
+            SECONDARY = if (isLight) Color.parseColor("#222226") else Color.parseColor("#C8C8CE")
+        }
+        ACCENT = accentInts[this.accentIdx]
+    }
 }
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
@@ -75,7 +141,8 @@ fun Context.makeSectionLabel(title: String): TextView {
 
 fun Context.styleFlatSwitch(sw: Switch) {
     sw.thumbTintList = ColorStateList.valueOf(if (sw.isChecked) Palette.ACCENT else Palette.SECONDARY)
-    sw.trackTintList = ColorStateList.valueOf(if (sw.isChecked) Color.parseColor("#4D3500") else Palette.HAIRLINE)
+    val trackOn = Color.argb(85, Color.red(Palette.ACCENT), Color.green(Palette.ACCENT), Color.blue(Palette.ACCENT))
+    sw.trackTintList = ColorStateList.valueOf(if (sw.isChecked) trackOn else Palette.HAIRLINE)
 }
 
 fun Context.makeValueRow(

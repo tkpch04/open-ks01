@@ -161,7 +161,15 @@ void usb_ks01_task(void) {
 
         if (!dop_active) {
             const float inv = 1.0f / 2147483648.0f;
-            const bool true_bypass = (!g_dev->peq.enabled && g_dev->peq.crossfeed == 0u && g_dev->peq.swap_phase == 0u);
+            const bool true_bypass = (
+                !g_dev->peq.enabled &&
+                g_dev->peq.crossfeed == 0u &&
+                g_dev->peq.swap_phase == 0u &&
+                !g_dev->peq.loud_bq[0].active &&
+                !g_dev->peq.loud_bq[1].active &&
+                g_dev->peq.width_smooth_rem == 0u &&
+                g_dev->peq.stereo_width_pct == 100u
+            );
             uint32_t peak = g_dev->usb_audio_peak;
             float pk_l = g_dev->live_peak_l;
             float pk_r = g_dev->live_peak_r;

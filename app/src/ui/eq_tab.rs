@@ -35,6 +35,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     let mut peq_toggle_changed = false;
     let mut slot_dsp_changed = false;
     let mut global_dsp_changed = false;
+    let mut ext_dsp_changed = false;
 
     // Row 1: [Slot / PEQ] | [Output: Vol, Preamp, L/R Bal]
     ui.horizontal_wrapped(|ui| {
@@ -47,15 +48,29 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 for i in 0..NUM_SLOTS {
                     let name = app.slots[i].name.clone();
                     if ui.selectable_value(&mut app.active_slot, i, name).changed() {
+                        app.slot_rename_buf = app.slots[i].name.clone();
                         app.hid.switch_preset_slot(i);
                         app.sync_active_slot();
                     }
                 }
             });
+        ui.add(egui::TextEdit::singleline(&mut app.slot_rename_buf).hint_text("Slot name").desired_width(92.0));
+        if ui.small_button("Set").on_hover_text("Rename active slot on KS01 (15 chars max)").clicked() {
+            let clean: String = app.slot_rename_buf.trim().chars().take(15).collect();
+            if !clean.is_empty() {
+                app.slots[app.active_slot].name = clean.clone();
+                app.hid.set_slot_name(app.active_slot, &clean);
+                app.flash_dirty = true;
+            }
+        }
         peq_toggle_changed = ui.checkbox(&mut app.peq_enabled, "PEQ On").changed();
         ui.checkbox(&mut app.lock_factory_slots, "Protect Slots")
             .on_hover_text("Auto-copies edits from factory slots into Slot 4 (User Custom).");
-        if !app.peq_enabled && app.crossfeed == 0 {
+        if !app.peq_enabled
+            && app.crossfeed == 0
+            && app.stereo_width_pct == 100
+            && app.loudness_pct == 0
+        {
             ui.colored_label(OK_GREEN, "BIT-PERFECT");
         }
 
@@ -132,6 +147,24 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.separator();
         ui.add_space(4.0);
+        ui.label(egui::RichText::new("Width").color(TEXT_DIM))
+            .on_hover_text("M/S Stereo Width (0%=Mono, 100%=Bypass, 200%=Wide)");
+        let w_resp = ui.add_sized([82.0, 18.0], egui::Slider::new(&mut app.stereo_width_pct, 0..=200).suffix("%"));
+        ui.label(egui::RichText::new("Loudness").color(TEXT_DIM))
+            .on_hover_text("ISO 226 dynamic loudness follows ES9038Q2M volume attenuation");
+        let l_resp = ui.add_sized([74.0, 18.0], egui::Slider::new(&mut app.loudness_pct, 0..=100).suffix("%"));
+        if w_resp.drag_stopped() || l_resp.drag_stopped() {
+            ext_dsp_changed = true;
+        } else if (w_resp.changed() || l_resp.changed())
+            && app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35)
+        {
+            app.last_drag_send = std::time::Instant::now();
+            ext_dsp_changed = true;
+        }
+
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
         ui.label(egui::RichText::new("Bands").color(TEXT_DIM));
         for n in BAND_COUNT_CHOICES {
             let sel = app.visible_bands == n;
@@ -140,6 +173,17 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             }
         }
     });
+
+    if ext_dsp_changed {
+        app.hid.set_ext_dsp(
+            app.stereo_width_pct,
+            app.loudness_pct,
+            app.rate_profile_en,
+            app.prof_filter,
+            app.prof_dpll,
+        );
+        app.flash_dirty = true;
+    }
 
     if slot_dsp_changed {
         app.ensure_editable_slot();
@@ -180,11 +224,18 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                     .show(ui, |ui| {
                         ui.set_width(card_w);
                         ui.vertical_centered(|ui| {
-                            ui.label(
-                                egui::RichText::new(format!("B{}", i + 1))
-                                    .strong()
-                                    .color(if is_focused { ACCENT } else { TEXT_PRIMARY }),
-                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("B{}", i + 1))
+                                        .strong()
+                                        .color(if is_focused { ACCENT } else { TEXT_PRIMARY }),
+                                );
+                                let ch_lbl = match b.ch { 1 => "L", 2 => "R", _ => "ST" };
+                                if ui.small_button(ch_lbl).on_hover_text("Cycle channel: ST (Both) / L / R").clicked() {
+                                    b.ch = (b.ch + 1) % 3;
+                                    changed = true;
+                                }
+                            });
 
                             let short_lbl = match b.kind {
                                 BandType::Bypass => "Off",
@@ -211,7 +262,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                             } else {
                                 format!("{:.0}", b.freq_hz)
                             };
-                            let default_f = [32.0f32, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0][i];
+                            let default_f = crate::peq::DEF_FREQS[i];
                             if rotary_knob(
                                 ui,
                                 &mut log_f,

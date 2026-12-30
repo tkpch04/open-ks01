@@ -77,12 +77,50 @@ static void test_peq_dsp_and_limiter(void) {
     peq_load_preset_flat(&peq);
 
     /* Peak -6.0 dB at 8000 Hz, Q=2.5 */
-    peq_set_band(&peq, 8, (peq_band_cfg_t){ PEQ_BAND_PEAK, 8000.0f, -6.0f, 2.5f });
+    peq_set_band(&peq, 8, (peq_band_cfg_t){ PEQ_BAND_PEAK, PEQ_CH_BOTH, 8000.0f, -6.0f, 2.5f });
     double g_1k = measure_sine_gain_db(&peq, 1000.0, 0);
     double g_8k = measure_sine_gain_db(&peq, 8000.0, 0);
     printf("PEQ test: 1kHz=%.2f dB, 8kHz=%.2f dB\n", g_1k, g_8k);
     assert(fabs(g_1k) < 0.25);
     assert(fabs(g_8k - (-6.0)) < 0.25);
+
+    /* Independent L/R band: boost L-only at 1 kHz, R stays flat */
+    peq_load_preset_flat(&peq);
+    peq_set_band(&peq, 12, (peq_band_cfg_t){ PEQ_BAND_PEAK, PEQ_CH_LEFT, 1000.0f, 4.0f, 1.4f });
+    double gl_lr = measure_sine_gain_db(&peq, 1000.0, 0);
+    double gr_lr = measure_sine_gain_db(&peq, 1000.0, 1);
+    assert(fabs(gl_lr - 4.0) < 0.25 && fabs(gr_lr) < 0.15);
+
+    /* M/S Stereo Width: 0% collapses L-only tone smoothly to equal L/R mono */
+    peq_load_preset_flat(&peq);
+    peq_set_width_and_loudness(&peq, 0u, 0u);
+    float mono[4] = { 0.8f, 0.0f, 0.4f, -0.4f };
+    peq_reset_state(&peq);
+    peq_process_stereo_f32(&peq, mono, 2);
+    assert(fabsf(mono[0] - 0.4f) < 0.01f && fabsf(mono[1] - 0.4f) < 0.01f);
+    assert(fabsf(mono[2]) < 0.01f && fabsf(mono[3]) < 0.01f);
+
+    /* Verify Width glide is smooth (no hard jump on first sample) */
+    peq_set_width_and_loudness(&peq, 100u, 0u);
+    assert(peq.width_smooth_rem > 0u);
+    float glide[4] = { 1.0f, -1.0f, 1.0f, -1.0f };
+    peq_process_stereo_f32(&peq, glide, 2);
+    assert(fabsf(glide[0]) < 0.05f && peq.width_smooth_rem > 0u);
+
+    /* Dynamic ISO 226 Loudness: zero at max vol (atten=0), bass+treble lift at -30 dB (atten=60) */
+    peq_load_preset_flat(&peq);
+    peq_set_width_and_loudness(&peq, 100u, 100u);
+    peq_update_loudness_atten(&peq, 0u);
+    peq_loudness_step(&peq);
+    assert(fabs(measure_sine_gain_db(&peq, 60.0, 0)) < 0.1);
+    peq_update_loudness_atten(&peq, 60u);
+    peq_loudness_step(&peq);
+    double loud_bass = measure_sine_gain_db(&peq, 50.0, 0);
+    double loud_mid  = measure_sine_gain_db(&peq, 1000.0, 0);
+    double loud_high = measure_sine_gain_db(&peq, 12000.0, 0);
+    assert(loud_bass > loud_mid + 3.0 && loud_high > loud_mid + 1.0);
+    peq_set_width_and_loudness(&peq, 100u, 0u);
+    peq_loudness_step(&peq);
 
     /* Channel balance +3.0 dB attenuates Left by 3 dB, leaves Right untouched */
     peq_load_preset_flat(&peq);
@@ -135,10 +173,47 @@ static void test_dac_oled_and_config(void) {
     assert(non_zero > 50);
 
     ks01_flash_config_t cfg;
+    assert(sizeof(cfg) <= KS01_NOR_SECTOR_SIZE);
+    printf("Flash config v3 size: %u / %u bytes\n", (unsigned)sizeof(cfg), (unsigned)KS01_NOR_SECTOR_SIZE);
     ks01_cfg_load_defaults(&cfg);
     assert(ks01_cfg_validate(&cfg));
     cfg.max_vol_pct ^= 0xFFu;
     assert(!ks01_cfg_validate(&cfg));
+
+    /* Verify OLED menu renders cleanly */
+    oled_render_menu(&oled, 0u, 12u, "PRESET SLOT", "1: Flat Ref");
+    int menu_px = 0;
+    for (size_t p = 0; p < OLED_PAGES; ++p)
+        for (size_t x = 0; x < OLED_WIDTH; ++x)
+            if (oled.fb[p][x] != 0) menu_px++;
+    assert(menu_px > 200);
+
+    /* Verify v2 -> v3 flash config migration preserves user slot & settings */
+    typedef struct { uint32_t t; float f, g, q; } b2_t;
+    typedef struct { char name[16]; float pre, bal; uint8_t sc, hr, xf, res; b2_t b[10]; } s2_t;
+    typedef struct {
+        uint32_t magic; uint16_t ver; uint16_t len; uint32_t crc;
+        uint8_t active, peq, filt, dpll; int16_t c2, c3;
+        uint8_t anti, vmode, maxv, startv, ramp, oen, oto, obr, oflip, omode, omq, res;
+        ks01_button_map_t btn;
+        s2_t slots[4];
+    } cfg2_t;
+    cfg2_t old = {0};
+    old.magic = KS01_CFG_MAGIC; old.ver = 2u; old.len = (uint16_t)sizeof(old);
+    old.active = 2u; old.peq = 1u; old.filt = 3u; old.dpll = 6u; old.maxv = 90u; old.startv = 30u;
+    old.obr = 200u; old.oen = 1u;
+    strncpy(old.slots[2].name, "MyV2Slot", 15);
+    old.slots[2].pre = -3.0f;
+    old.slots[2].b[0] = (b2_t){ PEQ_BAND_LOWSHELF, 90.0f, 3.5f, 0.71f };
+    old.crc = ks01_cfg_crc32((const uint8_t *)&old, sizeof(old));
+    ks01_flash_config_t migrated;
+    assert(ks01_cfg_try_migrate_v2((const uint8_t *)&old, sizeof(old), &migrated));
+    assert(ks01_cfg_validate(&migrated));
+    assert(migrated.active_slot == 2u && migrated.dac_filter == 3u && migrated.max_vol_pct == 90u);
+    assert(strcmp(migrated.slots[2].name, "MyV2Slot") == 0);
+    assert(migrated.slots[2].preamp_x10 == -30);
+    peq_band_cfg_t ub = ks01_band_unpack(migrated.slots[2].bands[0]);
+    assert(ub.type == PEQ_BAND_LOWSHELF && fabs(ub.freq_hz - 90.0f) < 1.0f && fabs(ub.gain_db - 3.5f) < 0.2f);
 }
 
 static void test_safety_boot_and_hid(void) {
@@ -158,7 +233,51 @@ static void test_safety_boot_and_hid(void) {
     uint8_t req[KS01_HID_PAYLOAD_LEN] = {0};
     uint8_t resp[KS01_HID_PAYLOAD_LEN] = {0};
 
-    /* Switch to Preset Slot 1 (Warm Harman) */
+    /* Switch to Preset Slot 6 (Studio Neutral) */
+    req[0] = HID_CMD_SWITCH_PRESET_SLOT;
+    req[1] = 6u;
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0 && dev.cfg.active_slot == 6u);
+
+    /* Rename slot 6 and read back via GET_EXT_STATUS */
+    memset(req, 0, sizeof(req));
+    req[0] = HID_CMD_SET_SLOT_NAME;
+    req[1] = 6u;
+    memcpy(&req[2], "HD600 Ref", 9);
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0);
+    memset(req, 0, sizeof(req));
+    req[0] = HID_CMD_GET_EXT_STATUS;
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0);
+    assert(resp[2] == KS01_FW_VERSION && resp[3] == 8u && resp[4] == 16u);
+    assert(strcmp((const char *)&resp[16], "HD600 Ref") == 0);
+
+    /* Extended DSP: Width 140%, Loudness 50%, Auto Rate Profile ON */
+    memset(req, 0, sizeof(req));
+    req[0] = HID_CMD_SET_EXT_DSP;
+    req[1] = 140u; req[2] = 50u; req[3] = 1u;
+    req[4] = 0u; req[5] = 1u; req[6] = 2u;
+    req[7] = 6u; req[8] = 4u; req[9] = 2u;
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0);
+    assert(dev.cfg.stereo_width_pct == 140u && dev.cfg.loudness_pct == 50u && dev.cfg.rate_profile_en == 1u);
+    dev.sample_rate_hz = 384000u;
+    ks01_device_apply_rate_profile(&dev);
+    assert(dev.cfg.dac_filter == 2u && dev.cfg.dpll_bandwidth == 2u);
+
+    /* Per-band channel target (band 15, Right only) */
+    memset(req, 0, sizeof(req));
+    req[0] = HID_CMD_SET_PEQ_BAND;
+    req[1] = 15u; req[2] = PEQ_BAND_PEAK;
+    req[3] = 0x88; req[4] = 0x13; /* 5000 Hz */
+    req[5] = 0x1E; req[6] = 0x00; /* +3.0 dB */
+    req[7] = 0xC8; req[8] = 0x00; /* Q=2.00 */
+    req[9] = PEQ_CH_RIGHT;
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0);
+    memset(req, 0, sizeof(req));
+    req[0] = HID_CMD_GET_PEQ_BAND;
+    req[1] = 15u;
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0 && resp[10] == PEQ_CH_RIGHT);
+
+    /* Switch back to Slot 1 for remaining checks */
+    memset(req, 0, sizeof(req));
     req[0] = HID_CMD_SWITCH_PRESET_SLOT;
     req[1] = 1u;
     assert(ks01_hid_handle_packet(&dev, req, resp) == 0 && dev.cfg.active_slot == 1u);

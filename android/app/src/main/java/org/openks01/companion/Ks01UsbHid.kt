@@ -43,6 +43,18 @@ data class DeviceStatus(
     val volPct: Int
 )
 
+data class ExtStatus(
+    val fwVersion: Int,
+    val slotCount: Int,
+    val bandCount: Int,
+    val stereoWidthPct: Int,
+    val loudnessPct: Int,
+    val rateProfileEn: Boolean,
+    val profFilter: IntArray,
+    val profDpll: IntArray,
+    val activeSlotName: String
+)
+
 class Ks01UsbHid(private val context: Context) {
     companion object {
         const val ACTION_USB_PERMISSION = "org.openks01.companion.USB_PERMISSION"
@@ -71,6 +83,9 @@ class Ks01UsbHid(private val context: Context) {
         const val CMD_FACTORY_RESET = 0x0B
         const val CMD_SET_NOW_PLAYING = 0x0C
         const val CMD_SET_HW_VOLUME = 0x0D
+        const val CMD_GET_EXT_STATUS = 0x0E
+        const val CMD_SET_EXT_DSP = 0x0F
+        const val CMD_SET_SLOT_NAME = 0x10
     }
 
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -217,7 +232,7 @@ class Ks01UsbHid(private val context: Context) {
         val oledTimeout = (r[14].toInt() and 0xFF).coerceIn(0, 120)
         val oledBright = (r[15].toInt() and 0xFF).coerceIn(10, 255)
         val oledFlip = r[16].toInt() != 0
-        val slot = (r[17].toInt() and 0xFF).coerceIn(0, 3)
+        val slot = (r[17].toInt() and 0xFF).coerceIn(0, PeqDefaults.NUM_SLOTS - 1)
         val dpll = (r[18].toInt() and 0xFF).coerceIn(0, 15)
         val antiStby = r[19].toInt() != 0
         val balanceDb = (bb.getShort(20).toInt() / 10f).coerceIn(-30f, 30f)
@@ -272,8 +287,68 @@ class Ks01UsbHid(private val context: Context) {
     }
 
     @Synchronized
+    fun getExtStatus(): ExtStatus? {
+        val p = ByteArray(63)
+        p[0] = CMD_GET_EXT_STATUS.toByte()
+        if (!sendReport(p)) return null
+        val r = readMatchingReply(CMD_GET_EXT_STATUS, 220) ?: return null
+        if (r.size < 32) return null
+        val pf = intArrayOf(
+            (r[9].toInt() and 0xFF).coerceIn(0, 6),
+            (r[10].toInt() and 0xFF).coerceIn(0, 6),
+            (r[11].toInt() and 0xFF).coerceIn(0, 6)
+        )
+        val pd = intArrayOf(
+            (r[12].toInt() and 0xFF).coerceIn(0, 15),
+            (r[13].toInt() and 0xFF).coerceIn(0, 15),
+            (r[14].toInt() and 0xFF).coerceIn(0, 15)
+        )
+        val rawName = r.copyOfRange(16, 32)
+        val endIdx = rawName.indexOf(0.toByte()).let { if (it < 0) rawName.size else it }
+        val name = String(rawName, 0, endIdx, Charsets.US_ASCII).trim()
+        return ExtStatus(
+            fwVersion = r[2].toInt() and 0xFF,
+            slotCount = (r[3].toInt() and 0xFF).coerceAtLeast(4),
+            bandCount = (r[4].toInt() and 0xFF).coerceAtLeast(10),
+            stereoWidthPct = (r[6].toInt() and 0xFF).coerceIn(0, 200),
+            loudnessPct = (r[7].toInt() and 0xFF).coerceIn(0, 100),
+            rateProfileEn = r[8].toInt() != 0,
+            profFilter = pf,
+            profDpll = pd,
+            activeSlotName = name
+        )
+    }
+
+    @Synchronized
+    fun setExtDsp(widthPct: Int, loudnessPct: Int, rateProfEn: Boolean, profFilter: IntArray, profDpll: IntArray): Boolean {
+        val p = ByteArray(63)
+        p[0] = CMD_SET_EXT_DSP.toByte()
+        p[1] = widthPct.coerceIn(0, 200).toByte()
+        p[2] = loudnessPct.coerceIn(0, 100).toByte()
+        p[3] = if (rateProfEn) 1 else 0
+        for (t in 0..2) {
+            p[4 + t] = profFilter.getOrElse(t) { 1 }.coerceIn(0, 6).toByte()
+            p[7 + t] = profDpll.getOrElse(t) { 5 }.coerceIn(0, 15).toByte()
+        }
+        return sendReport(p)
+    }
+
+    @Synchronized
+    fun setSlotName(slot: Int, name: String): Boolean {
+        val p = ByteArray(63)
+        p[0] = CMD_SET_SLOT_NAME.toByte()
+        p[1] = slot.coerceIn(0, PeqDefaults.NUM_SLOTS - 1).toByte()
+        val clean = name.trim().take(15)
+        for (i in clean.indices) {
+            val c = clean[i].code
+            p[2 + i] = if (c in 0x20..0x7E) c.toByte() else 0x20.toByte()
+        }
+        return sendReport(p)
+    }
+
+    @Synchronized
     fun getPeqBand(idx: Int): PeqBand? {
-        if (idx !in 0..9) return null
+        if (idx !in 0 until PeqDefaults.NUM_BANDS) return null
         val p = ByteArray(63)
         p[0] = CMD_GET_PEQ_BAND.toByte()
         p[1] = idx.toByte()
@@ -285,7 +360,8 @@ class Ks01UsbHid(private val context: Context) {
         val freq = (bb.getShort(4).toInt() and 0xFFFF).toFloat().coerceIn(20f, 20000f)
         val gain = (bb.getShort(6).toInt() / 10f).coerceIn(-15f, 15f)
         val q = ((bb.getShort(8).toInt() and 0xFFFF) / 100f).coerceIn(0.2f, 12f)
-        return PeqBand(type, freq, gain, q)
+        val ch = if (r.size >= 11) (r[10].toInt() and 0xFF).coerceIn(0, 2) else 0
+        return PeqBand(type, freq, gain, q, ch)
     }
 
     @Synchronized
@@ -298,6 +374,7 @@ class Ks01UsbHid(private val context: Context) {
         bb.putShort(3, band.freqHz.toInt().coerceIn(20, 20000).toShort())
         bb.putShort(5, (band.gainDb * 10f).toInt().toShort())
         bb.putShort(7, (band.q * 100f).toInt().coerceIn(20, 1200).toShort())
+        p[9] = band.ch.coerceIn(0, 2).toByte()
         return sendReport(p)
     }
 
@@ -372,7 +449,7 @@ class Ks01UsbHid(private val context: Context) {
     fun switchPresetSlot(slot: Int): Boolean {
         val p = ByteArray(63)
         p[0] = CMD_SWITCH_PRESET_SLOT.toByte()
-        p[1] = slot.coerceIn(0, 3).toByte()
+        p[1] = slot.coerceIn(0, PeqDefaults.NUM_SLOTS - 1).toByte()
         return sendAndAck(p)
     }
 

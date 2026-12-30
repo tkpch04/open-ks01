@@ -247,7 +247,7 @@ void oled_render_splash(oled_state_t *st) {
     oled_clear(st);
     oled_draw_rect(st, 0, 0, 128, 32);
     oled_draw_text_2x(st, 16, 4, "OPENKS01");
-    oled_draw_text(st, 3u, 7u, "V46  ES9038Q2M  DSD");
+    oled_draw_text(st, 3u, 7u, "V47  ES9038Q2M  DSD");
 }
 
 void oled_render_vol_overlay(oled_state_t *st, uint8_t vol_pct, bool muted) {
@@ -293,6 +293,43 @@ void oled_render_toast(oled_state_t *st, const char *title, const char *detail) 
             int w = (int)len * 6;
             int x = (w < 124) ? ((128 - w) / 2) : 4;
             oled_draw_text(st, 2u, (uint8_t)x, detail);
+        }
+    }
+}
+
+void oled_render_menu(
+    oled_state_t *st,
+    uint8_t item_idx,
+    uint8_t item_count,
+    const char *label,
+    const char *value
+) {
+    if (!st) return;
+    oled_clear(st);
+    char hdr[24];
+    snprintf(hdr, sizeof(hdr), "MENU %u/%u", (unsigned)(item_idx + 1u), (unsigned)item_count);
+    oled_draw_text(st, 0u, 2u, hdr);
+    oled_draw_text(st, 0u, 68u, "+/-  B:SET");
+    oled_fill_rect(st, 0, 9, 128, 1, true);
+    if (label && label[0]) {
+        oled_draw_text(st, 1u, 4u, label);
+    }
+    if (value && value[0]) {
+        oled_fill_rect(st, 2, 18, 124, 13, true);
+        size_t vlen = strlen(value);
+        int vw = (int)vlen * 6;
+        int vx = (vw < 120) ? ((128 - vw) / 2) : 4;
+        for (size_t i = 0; value[i] && vx + 5 <= 126; ++i) {
+            uint8_t g[5];
+            get_glyph_5x7(value[i], g);
+            for (int c = 0; c < 5; ++c) {
+                for (int r = 0; r < 7; ++r) {
+                    if (g[c] & (1u << r)) {
+                        oled_px(st, vx + c, 21 + r, false);
+                    }
+                }
+            }
+            vx += 6;
         }
     }
 }

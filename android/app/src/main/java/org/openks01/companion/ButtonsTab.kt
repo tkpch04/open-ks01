@@ -12,7 +12,7 @@ internal fun MainActivity.renderButtonsTab() {
     tabContent.addView(makeHairline())
 
     val presets = listOf(
-        "Default" to intArrayOf(1, 4, 6, 2, 5, 3, 9, 10),
+        "Default" to intArrayOf(1, 4, 6, 2, 5, 3, 9, 14),
         "Media" to intArrayOf(1, 4, 1, 2, 5, 2, 3, 7),
         "Pure Audio" to intArrayOf(1, 6, 8, 2, 11, 12, 9, 13)
     )
@@ -123,6 +123,32 @@ internal fun MainActivity.renderButtonsTab() {
         tabContent.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, dp(58)))
         tabContent.addView(makeHairline())
     }
+
+    // Appearance: theme mode, accent color, high contrast
+    tabContent.addView(makeSectionLabel("Appearance"))
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Color Mode", Palette.themeModes[Palette.mode]) {
+        showChoiceSheet("Color Mode", Palette.themeModes, Palette.mode) { pos ->
+            Palette.save(this, pos, Palette.accentIdx, Palette.highContrast)
+            recreate()
+        }
+    })
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Accent Color", Palette.accentNames[Palette.accentIdx], accentValue = true) {
+        showChoiceSheet("Accent Color", Palette.accentNames, Palette.accentIdx) { pos ->
+            Palette.save(this, Palette.mode, pos, Palette.highContrast)
+            recreate()
+        }
+    })
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeSwitchRow("High Contrast", Palette.highContrast) { c ->
+        Palette.save(this, Palette.mode, Palette.accentIdx, c)
+        recreate()
+    })
+    tabContent.addView(makeHairline())
 
     // App section: Quick Guide & Auto-Update check
     tabContent.addView(makeSectionLabel("App"))

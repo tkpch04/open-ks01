@@ -12,7 +12,7 @@ const OLED_MODES: [&str; 6] = [
     "Minimal Rate",
 ];
 
-const BTN_ACTIONS: [&str; 14] = [
+const BTN_ACTIONS: [&str; 15] = [
     "None",
     "Vol +",
     "Vol -",
@@ -27,13 +27,14 @@ const BTN_ACTIONS: [&str; 14] = [
     "Next Filter",
     "Flip OLED 180",
     "Toggle Vol Mode",
+    "Open Menu",
 ];
 
 const BTN_PRESETS: [(&str, [u8; 8]); 4] = [
-    ("Default", [1, 4, 6, 2, 5, 3, 9, 10]),
+    ("Default", [1, 4, 6, 2, 5, 3, 9, 14]),
     ("Media", [1, 4, 1, 2, 5, 2, 3, 7]),
     ("Pure Audio", [1, 6, 8, 2, 11, 12, 9, 13]),
-    ("DSP Control", [1, 6, 10, 2, 11, 9, 7, 12]),
+    ("DSP Control", [1, 6, 10, 2, 11, 9, 7, 14]),
 ];
 
 fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
@@ -239,6 +240,50 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             app.oled_marquee_speed,
         );
         app.flash_dirty = true;
+    }
+
+    ui.add_space(16.0);
+    ui.separator();
+    ui.add_space(8.0);
+    section_heading(ui, "Appearance");
+    let mut theme_changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Theme").color(TEXT_DIM));
+        let mut tm = (app.prefs.theme_mode as usize).min(crate::theme::THEME_MODES.len() - 1);
+        egui::ComboBox::from_id_salt("ui_theme_mode")
+            .width(120.0)
+            .selected_text(crate::theme::THEME_MODES[tm])
+            .show_ui(ui, |ui| {
+                for (i, lbl) in crate::theme::THEME_MODES.iter().enumerate() {
+                    if ui.selectable_value(&mut tm, i, *lbl).changed() {
+                        app.prefs.theme_mode = tm as u8;
+                        theme_changed = true;
+                    }
+                }
+            });
+
+        ui.label(egui::RichText::new("Accent").color(TEXT_DIM));
+        for (i, name) in crate::theme::ACCENT_NAMES.iter().enumerate() {
+            let col = crate::theme::ACCENT_COLORS[i];
+            let sel = app.prefs.theme_accent as usize == i;
+            if ui
+                .selectable_label(sel, egui::RichText::new(*name).color(if sel { col } else { TEXT_PRIMARY }))
+                .clicked()
+            {
+                app.prefs.theme_accent = i as u8;
+                theme_changed = true;
+            }
+        }
+        theme_changed |= ui.checkbox(&mut app.prefs.high_contrast, "High Contrast").changed();
+    });
+    if theme_changed {
+        app.prefs.save();
+        crate::theme::apply_theme_cfg(
+            ui.ctx(),
+            app.prefs.theme_mode,
+            app.prefs.theme_accent,
+            app.prefs.high_contrast,
+        );
     }
 
     ui.add_space(16.0);

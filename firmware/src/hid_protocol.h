@@ -9,23 +9,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/*
- * OpenKS01 v1.0 Open HID Protocol (Report ID 0x01 + 63-byte payload):
- *   req[0] = cmd_id:
- *     0x01 GET_STATUS
- *     0x02 SET_PEQ_BAND       [1:band 0..9, 2:type 0..5, 3..4:freq u16, 5..6:gain_x10 i16, 7..8:q_x100 u16]
- *     0x03 GET_PEQ_BAND       [1:band 0..9]
- *     0x04 SET_PREAMP_DSP     [1..2:preamp_x10 i16, 3:enabled u8, 4..5:balance_x10 i16, 6:soft_clip u8]
- *     0x05 SET_DAC_ADVANCED   [1:filter 0..6, 2..3:thd_c2 i16, 4..5:thd_c3 i16, 6:dpll_bw 0..15, 7:anti_standby u8]
- *     0x06 SET_VOLUME_CFG     [1:mode 0=Sync/1=Mem, 2:max_vol_pct, 3:startup_vol_pct, 4:soft_ramp u8]
- *     0x07 SET_OLED_CFG       [1:enabled, 2:timeout_sec, 3:brightness, 4:flip_180 u8]
- *     0x08 SAVE_TO_FLASH
- *     0x09 SWITCH_PRESET_SLOT [1:slot 0..3]
- *     0x0A SET_BUTTON_MAP     [1..6: up_s, up_d, up_l, dn_s, dn_d, dn_l]
- *     0x0B FACTORY_RESET
- *     0x7F REBOOT_BOOTLOADER  [1..4: 0xDE 0xAD 0xBE 0xEF]
- */
 #define KS01_HID_PAYLOAD_LEN 63u
+#define KS01_FW_VERSION      47u
+#define KS01_CAP_LR_PEQ      0x01u
+#define KS01_CAP_WIDTH       0x02u
+#define KS01_CAP_LOUDNESS    0x04u
+#define KS01_CAP_RATE_PROF   0x08u
+#define KS01_CAP_OLED_MENU   0x10u
+#define KS01_CAP_SLOT_RENAME 0x20u
+#define KS01_CAP_ALL         0x3Fu
 
 typedef enum {
     HID_CMD_GET_STATUS         = 0x01,
@@ -41,6 +33,9 @@ typedef enum {
     HID_CMD_FACTORY_RESET      = 0x0B,
     HID_CMD_SET_NOW_PLAYING    = 0x0C,
     HID_CMD_SET_HW_VOLUME      = 0x0D,
+    HID_CMD_GET_EXT_STATUS     = 0x0E,
+    HID_CMD_SET_EXT_DSP        = 0x0F,
+    HID_CMD_SET_SLOT_NAME      = 0x10,
     HID_CMD_REBOOT_BOOTLOADER  = 0x7F
 } ks01_hid_cmd_t;
 
@@ -62,6 +57,9 @@ typedef struct {
     bool                 eq_curve_dirty;
     bool                 oled_sleeping;
     bool                 hw_muted;
+    bool                 menu_open;
+    uint8_t              menu_idx;
+    uint32_t             menu_last_ms;
     uint32_t             last_ui_activity_ms;
     uint32_t             vol_overlay_until_ms;
     uint32_t             toast_until_ms;
@@ -90,8 +88,10 @@ typedef struct {
 
 uint8_t ks01_atten_to_pct(uint8_t atten);
 uint8_t ks01_pct_to_atten(uint8_t pct);
+uint8_t ks01_rate_tier(uint32_t fs_hz);
 void ks01_device_init_state(ks01_device_state_t *dev, const ks01_i2c_ops_t *i2c);
 void ks01_device_apply_config(ks01_device_state_t *dev);
+void ks01_device_apply_rate_profile(ks01_device_state_t *dev);
 int  ks01_hid_handle_packet(
     ks01_device_state_t *dev,
     const uint8_t req[KS01_HID_PAYLOAD_LEN],

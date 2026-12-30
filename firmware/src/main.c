@@ -192,11 +192,18 @@ static void recompute_eq_curve_preview(ks01_device_state_t *dev) {
 
 static void load_saved_config_from_nor(ks01_device_state_t *dev) {
     if (flexspi_nor_init() != 0) return;
+    if (flexspi_nor_read(KS01_CFG_FLASH_ADDR, g_nor_sector_buf, KS01_NOR_SECTOR_SIZE) != 0) return;
     ks01_flash_config_t saved;
-    if (flexspi_nor_read(KS01_CFG_FLASH_ADDR, (uint8_t *)&saved, (uint32_t)sizeof(saved)) == 0 &&
-        ks01_cfg_validate(&saved)) {
+    memcpy(&saved, g_nor_sector_buf, sizeof(saved));
+    if (ks01_cfg_validate(&saved)) {
         dev->cfg = saved;
         dev->current_vol_pct = dev->cfg.startup_vol_pct;
+        return;
+    }
+    if (ks01_cfg_try_migrate_v2(g_nor_sector_buf, KS01_NOR_SECTOR_SIZE, &saved)) {
+        dev->cfg = saved;
+        dev->current_vol_pct = dev->cfg.startup_vol_pct;
+        dev->save_flash_requested = true;
     }
 }
 
@@ -324,7 +331,7 @@ static void execute_btn_action(
         dev->cfg.peq_enabled = dev->cfg.peq_enabled ? 0u : 1u;
         peq_set_preamp(
             &dev->peq,
-            dev->cfg.slots[dev->cfg.active_slot].preamp_db,
+            (float)dev->cfg.slots[dev->cfg.active_slot].preamp_x10 / 10.0f,
             dev->cfg.peq_enabled != 0u
         );
         dev->eq_curve_dirty = true;
@@ -356,9 +363,111 @@ static void execute_btn_action(
         show_toast(dev, now, "VOL MODE", dev->cfg.vol_mode ? "MEMORY HW" : "SYNC HOST");
         break;
 
+    case BTN_ACT_OPEN_MENU:
+        dev->menu_open = !dev->menu_open;
+        dev->menu_idx = 0u;
+        dev->menu_last_ms = now;
+        dev->vol_overlay_until_ms = now;
+        dev->toast_until_ms = now;
+        dev->oled_dirty = true;
+        break;
+
     default:
         break;
     }
+}
+
+#define OLED_MENU_COUNT 12u
+
+static void get_menu_item_text(const ks01_device_state_t *dev, uint8_t idx, const char **label, char val[20]) {
+    static const char *const k_filts[7] = { "APODIZE", "FAST LIN", "SLOW LIN", "FAST MIN", "SLOW MIN", "HYBRID", "BRICKWALL" };
+    static const char *const k_modes[OLED_MODE_COUNT] = { "DASHBOARD", "VU METER", "SPECTRUM", "EQ CURVE", "SCOPE", "MINIMAL" };
+    static const char *const k_xf[4] = { "OFF", "LOW 25%", "MED 40%", "HIGH 55%" };
+    switch (idx) {
+    case 0: *label = "PRESET SLOT"; snprintf(val, 20, "%u: %.12s", (unsigned)(dev->cfg.active_slot + 1u), dev->cfg.slots[dev->cfg.active_slot].name); break;
+    case 1: *label = "PARAMETRIC EQ"; snprintf(val, 20, "%s", dev->cfg.peq_enabled ? "ON" : "BYPASS"); break;
+    case 2: *label = "DAC FILTER"; snprintf(val, 20, "%s", k_filts[dev->cfg.dac_filter < 7u ? dev->cfg.dac_filter : 1u]); break;
+    case 3: *label = "OLED MODE"; snprintf(val, 20, "%s", k_modes[dev->cfg.oled_mode < OLED_MODE_COUNT ? dev->cfg.oled_mode : 0u]); break;
+    case 4: *label = "VOL MODE"; snprintf(val, 20, "%s", dev->cfg.vol_mode ? "MEMORY HW" : "SYNC HOST"); break;
+    case 5: *label = "ISO LOUDNESS"; snprintf(val, 20, "%u%%", (unsigned)dev->cfg.loudness_pct); break;
+    case 6: *label = "STEREO WIDTH"; snprintf(val, 20, "%u%%", (unsigned)dev->cfg.stereo_width_pct); break;
+    case 7: *label = "CROSSFEED"; snprintf(val, 20, "%s", k_xf[dev->cfg.slots[dev->cfg.active_slot].crossfeed & 3u]); break;
+    case 8: *label = "RATE PROFILE"; snprintf(val, 20, "%s", dev->cfg.rate_profile_en ? "AUTO ON" : "OFF"); break;
+    case 9: *label = "ROTATE SCREEN"; snprintf(val, 20, "%s", dev->cfg.oled_flip_180 ? "180 DEG" : "NORMAL"); break;
+    case 10: *label = "SAVE TO FLASH"; snprintf(val, 20, "%s", dev->flash_dirty ? "PRESS BOTH" : "SAVED"); break;
+    default: *label = "EXIT MENU"; snprintf(val, 20, "CLOSE"); break;
+    }
+}
+
+static void apply_menu_select(ks01_device_state_t *dev, uint32_t now) {
+    uint8_t s = (dev->cfg.active_slot < KS01_PRESET_SLOTS) ? dev->cfg.active_slot : 0u;
+    switch (dev->menu_idx) {
+    case 0: {
+        uint8_t next = (uint8_t)((s + 1u) % KS01_PRESET_SLOTS);
+        uint8_t req[KS01_HID_PAYLOAD_LEN] = { HID_CMD_SWITCH_PRESET_SLOT, next };
+        uint8_t resp[KS01_HID_PAYLOAD_LEN];
+        (void)ks01_hid_handle_packet(dev, req, resp);
+        break;
+    }
+    case 1:
+        dev->cfg.peq_enabled = dev->cfg.peq_enabled ? 0u : 1u;
+        peq_set_preamp(&dev->peq, (float)dev->cfg.slots[s].preamp_x10 / 10.0f, dev->cfg.peq_enabled != 0u);
+        dev->eq_curve_dirty = true;
+        dev->flash_dirty = true;
+        break;
+    case 2:
+        dev->cfg.dac_filter = (uint8_t)((dev->cfg.dac_filter + 1u) % 7u);
+        dev->dac_cfg_dirty = true;
+        dev->flash_dirty = true;
+        break;
+    case 3:
+        dev->cfg.oled_mode = (uint8_t)((dev->cfg.oled_mode + 1u) % OLED_MODE_COUNT);
+        dev->oled_cfg_dirty = true;
+        dev->flash_dirty = true;
+        break;
+    case 4:
+        dev->cfg.vol_mode = dev->cfg.vol_mode ? 0u : 1u;
+        dev->flash_dirty = true;
+        break;
+    case 5:
+        dev->cfg.loudness_pct = (uint8_t)((dev->cfg.loudness_pct + 25u) > 100u ? 0u : (dev->cfg.loudness_pct + 25u));
+        peq_set_width_and_loudness(&dev->peq, dev->cfg.stereo_width_pct, dev->cfg.loudness_pct);
+        peq_update_loudness_atten(&dev->peq, dev->last_atten);
+        dev->flash_dirty = true;
+        break;
+    case 6:
+        dev->cfg.stereo_width_pct = (uint8_t)((dev->cfg.stereo_width_pct + 25u) > 200u ? 0u : (dev->cfg.stereo_width_pct + 25u));
+        peq_set_width_and_loudness(&dev->peq, dev->cfg.stereo_width_pct, dev->cfg.loudness_pct);
+        dev->flash_dirty = true;
+        break;
+    case 7:
+        dev->cfg.slots[s].crossfeed = (uint8_t)((dev->cfg.slots[s].crossfeed + 1u) & 3u);
+        peq_set_extras(&dev->peq, dev->cfg.slots[s].auto_headroom != 0u, dev->cfg.slots[s].crossfeed);
+        dev->flash_dirty = true;
+        break;
+    case 8:
+        dev->cfg.rate_profile_en = dev->cfg.rate_profile_en ? 0u : 1u;
+        if (dev->cfg.rate_profile_en) ks01_device_apply_rate_profile(dev);
+        dev->flash_dirty = true;
+        break;
+    case 9:
+        dev->cfg.oled_flip_180 = dev->cfg.oled_flip_180 ? 0u : 1u;
+        dev->oled_cfg_dirty = true;
+        dev->flash_dirty = true;
+        break;
+    case 10:
+        ks01_cfg_seal(&dev->cfg);
+        dev->flash_dirty = false;
+        dev->save_flash_requested = true;
+        dev->menu_open = false;
+        show_toast(dev, now, "FLASH", "SAVED OK");
+        return;
+    default:
+        dev->menu_open = false;
+        break;
+    }
+    dev->menu_last_ms = now;
+    dev->oled_dirty = true;
 }
 
 __attribute__((noreturn, noinline))
@@ -486,6 +595,7 @@ int main(void) {
     for (;;) {
         usb_ks01_task();
         peq_auto_headroom_step(&g_dev.peq);
+        peq_loudness_step(&g_dev.peq);
 
         uint32_t now = ks01_millis();
 
@@ -496,6 +606,9 @@ int main(void) {
             g_dev.rate_unmute_at_ms = now + 50u;
             (void)es9038_set_volume_attenuation(&i2c, 0xFFu);
             (void)es9038_set_sample_rate(&i2c, g_dev.sample_rate_hz);
+            if (g_dev.cfg.rate_profile_en) {
+                ks01_device_apply_rate_profile(&g_dev);
+            }
         }
 
         /* Auto-rate-sync guard: if Windows audiodg.exe streams 2x/0.5x after rapid live rate switch,
@@ -595,6 +708,7 @@ int main(void) {
                 g_dev.last_atten--;
             }
             (void)es9038_set_volume_attenuation(&i2c, g_dev.last_atten);
+            peq_update_loudness_atten(&g_dev.peq, g_dev.last_atten);
         }
 
         /* Apply deferred OLED settings (only send I2C for fields that actually changed -> 0 flicker!) */
@@ -605,23 +719,33 @@ int main(void) {
         static uint8_t s_last_bright = 0xFFu;
         static uint8_t s_last_flip = 0xFFu;
         static uint8_t s_last_mode = 0xFFu;
+        static uint8_t s_oled_err_streak = 0u;
         if (g_dev.oled_cfg_dirty) {
             g_dev.oled_cfg_dirty = false;
             bool woke = g_dev.oled_sleeping;
             g_dev.oled_sleeping = false;
             if (woke || g_dev.cfg.oled_enabled != s_last_power) {
-                s_last_power = g_dev.cfg.oled_enabled;
-                (void)oled_set_power(&g_dev.oled, &i2c, g_dev.cfg.oled_enabled != 0u);
+                if (oled_set_power(&g_dev.oled, &i2c, g_dev.cfg.oled_enabled != 0u) == 0) {
+                    s_last_power = g_dev.cfg.oled_enabled;
+                } else {
+                    g_dev.oled_cfg_dirty = true;
+                }
             }
             if (g_dev.cfg.oled_brightness != s_last_bright) {
-                s_last_bright = g_dev.cfg.oled_brightness;
-                (void)oled_set_brightness(&g_dev.oled, &i2c, g_dev.cfg.oled_brightness);
+                if (oled_set_brightness(&g_dev.oled, &i2c, g_dev.cfg.oled_brightness) == 0) {
+                    s_last_bright = g_dev.cfg.oled_brightness;
+                } else {
+                    g_dev.oled_cfg_dirty = true;
+                }
             }
             if (g_dev.cfg.oled_flip_180 != s_last_flip) {
-                s_last_flip = g_dev.cfg.oled_flip_180;
-                (void)oled_set_flip_180(&g_dev.oled, &i2c, g_dev.cfg.oled_flip_180 != 0u);
-                s_prev_valid = false;
-                oled_flush_idx = 0u; /* SSD1306 0xA0/0xA1 only applies to NEW GDDRAM writes -> repaint pages 0..3 */
+                if (oled_set_flip_180(&g_dev.oled, &i2c, g_dev.cfg.oled_flip_180 != 0u) == 0) {
+                    s_last_flip = g_dev.cfg.oled_flip_180;
+                    s_prev_valid = false;
+                    oled_flush_idx = 0u;
+                } else {
+                    g_dev.oled_cfg_dirty = true;
+                }
             }
             if (g_dev.cfg.oled_mode != s_last_mode) {
                 s_last_mode = g_dev.cfg.oled_mode;
@@ -635,18 +759,20 @@ int main(void) {
             }
         }
 
-        /* Non-blocking page-by-page ~20 FPS OLED animator with page-diffing (0 flicker, 0 audio drop!) */
+        /* Non-blocking page-by-page ~20 FPS OLED animator with page-diffing + self-heal recovery */
         bool anim_mode = (g_dev.cfg.oled_mode != OLED_MODE_EQ_CURVE);
         bool in_splash = ((int32_t)(splash_until_ms - now) > 0);
-        bool in_vol_overlay = ((int32_t)(g_dev.vol_overlay_until_ms - now) > 0);
-        bool in_toast = !in_vol_overlay && ((int32_t)(g_dev.toast_until_ms - now) > 0);
-        uint8_t overlay_kind = in_vol_overlay ? 1u : (in_toast ? 2u : 0u);
+        bool in_menu = g_dev.menu_open;
+        bool in_vol_overlay = !in_menu && ((int32_t)(g_dev.vol_overlay_until_ms - now) > 0);
+        bool in_toast = !in_menu && !in_vol_overlay && ((int32_t)(g_dev.toast_until_ms - now) > 0);
+        uint8_t overlay_kind = in_menu ? 3u : (in_vol_overlay ? 1u : (in_toast ? 2u : 0u));
         static bool s_flush_err = false;
         if (oled_flush_idx < OLED_PAGES) {
             uint8_t pg = oled_flush_idx++;
             if (!s_prev_valid || memcmp(g_dev.oled.fb[pg], s_prev_fb[pg], OLED_WIDTH) != 0) {
                 if (oled_flush_page(&g_dev.oled, &i2c, pg) == 0) {
                     memcpy(s_prev_fb[pg], g_dev.oled.fb[pg], OLED_WIDTH);
+                    s_oled_err_streak = 0u;
                 } else {
                     s_flush_err = true;
                 }
@@ -655,6 +781,14 @@ int main(void) {
                 if (s_flush_err) {
                     s_flush_err = false;
                     s_prev_valid = false;
+                    if (++s_oled_err_streak >= 6u) {
+                        s_oled_err_streak = 0u;
+                        lpi2c3_rt1052_init(250000u);
+                        (void)oled_init(&g_dev.oled, &i2c);
+                        (void)oled_set_brightness(&g_dev.oled, &i2c, g_dev.cfg.oled_brightness);
+                        (void)oled_set_flip_180(&g_dev.oled, &i2c, g_dev.cfg.oled_flip_180 != 0u);
+                        (void)oled_set_power(&g_dev.oled, &i2c, g_dev.cfg.oled_enabled != 0u);
+                    }
                     g_dev.oled_dirty = true;
                 } else {
                     s_prev_valid = true;
@@ -668,7 +802,12 @@ int main(void) {
                 g_dev.oled_dirty = false;
                 s_last_overlay_kind = overlay_kind;
                 last_oled_ms = now;
-                if (overlay_kind == 1u) {
+                if (overlay_kind == 3u) {
+                    const char *lbl = "";
+                    char val[20];
+                    get_menu_item_text(&g_dev, g_dev.menu_idx, &lbl, val);
+                    oled_render_menu(&g_dev.oled, g_dev.menu_idx, OLED_MENU_COUNT, lbl, val);
+                } else if (overlay_kind == 1u) {
                     oled_render_vol_overlay(&g_dev.oled, g_dev.current_vol_pct, g_dev.target_atten == 0xFFu);
                 } else if (overlay_kind == 2u) {
                     oled_render_toast(&g_dev.oled, g_dev.toast_title, g_dev.toast_detail);
@@ -735,6 +874,37 @@ int main(void) {
             }
             uint8_t btns = ks01_bsp_read_buttons();
             const ks01_button_map_t *bm = &g_dev.cfg.buttons;
+
+            /* Dedicated 2-button OLED menu navigation while menu is open */
+            static bool s_menu_was_open = false;
+            static bool s_menu_wait_rel = false;
+            if (g_dev.menu_open && !s_menu_was_open) {
+                s_menu_wait_rel = (btns != 0u);
+            }
+            s_menu_was_open = g_dev.menu_open;
+            if (g_dev.menu_open) {
+                if ((now - g_dev.menu_last_ms) >= 8000u) {
+                    g_dev.menu_open = false;
+                    g_dev.oled_dirty = true;
+                } else if (s_menu_wait_rel) {
+                    if (btns == 0u) s_menu_wait_rel = false;
+                } else if (btns != 0u) {
+                    g_dev.last_ui_activity_ms = now;
+                    g_dev.menu_last_ms = now;
+                    if (btns == 0x3u) {
+                        apply_menu_select(&g_dev, now);
+                    } else if (btns == 0x1u) {
+                        g_dev.menu_idx = (uint8_t)((g_dev.menu_idx + 1u) % OLED_MENU_COUNT);
+                        g_dev.oled_dirty = true;
+                    } else if (btns == 0x2u) {
+                        g_dev.menu_idx = (uint8_t)((g_dev.menu_idx + OLED_MENU_COUNT - 1u) % OLED_MENU_COUNT);
+                        g_dev.oled_dirty = true;
+                    }
+                    s_menu_wait_rel = true;
+                    btn_state = BTN_ST_WAIT_ALL_UP;
+                }
+                if (g_dev.menu_open) btns = 0u;
+            }
 
             switch (btn_state) {
             case BTN_ST_IDLE:

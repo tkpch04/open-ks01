@@ -74,6 +74,29 @@ internal fun MainActivity.renderDacOledTab() {
     })
     tabContent.addView(makeHairline())
 
+    tabContent.addView(makeSwitchRow("Sample-Rate Auto-Profile", rateProfileEn) { c ->
+        rateProfileEn = c; sendExtDspAsync(); renderCurrentTab()
+    })
+    tabContent.addView(makeHairline())
+    if (rateProfileEn) {
+        val tiers = arrayOf("<= 48 kHz", "88.2 - 192 kHz", ">= 352.8 kHz")
+        for (t in 0..2) {
+            val fName = filterNames.getOrElse(profFilter[t]) { "Fast Linear" }
+            tabContent.addView(makeValueRow("${tiers[t]} Filter", fName) {
+                showChoiceSheet("${tiers[t]} Filter", filterNames, profFilter[t]) { pos ->
+                    profFilter[t] = pos; sendExtDspAsync(); renderCurrentTab()
+                }
+            })
+            tabContent.addView(makeHairline())
+            tabContent.addView(makeValueRow("${tiers[t]} DPLL", "${profDpll[t]}") {
+                showRangeSheet("${tiers[t]} DPLL", profDpll[t], 0, 15, { "$it" }) { v ->
+                    profDpll[t] = v; sendExtDspAsync(); renderCurrentTab()
+                }
+            })
+            tabContent.addView(makeHairline())
+        }
+    }
+
     // OLED
     tabContent.addView(makeSectionLabel("OLED Display"))
     tabContent.addView(makeHairline())

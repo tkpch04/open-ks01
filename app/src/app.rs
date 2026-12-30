@@ -42,6 +42,13 @@ pub struct OpenKs01App {
     pub peq_enabled: bool,
     pub auto_headroom: bool,
     pub crossfeed: u8,
+    pub stereo_width_pct: u8,
+    pub loudness_pct: u8,
+    pub rate_profile_en: bool,
+    pub prof_filter: [u8; 3],
+    pub prof_dpll: [u8; 3],
+    pub fw_version: u8,
+    pub slot_rename_buf: String,
     pub slots: [PresetSlot; NUM_SLOTS],
     pub prefs: AppPrefs,
     pub show_welcome_modal: bool,
@@ -131,6 +138,13 @@ impl OpenKs01App {
             peq_enabled: true,
             auto_headroom: true,
             crossfeed: 0,
+            stereo_width_pct: 100,
+            loudness_pct: 0,
+            rate_profile_en: false,
+            prof_filter: [0, 1, 2],
+            prof_dpll: [5, 4, 3],
+            fw_version: 0,
+            slot_rename_buf: String::new(),
             slots,
             prefs,
             show_welcome_modal,
@@ -288,6 +302,18 @@ impl OpenKs01App {
             self.auto_headroom = st.auto_headroom;
             self.crossfeed = st.crossfeed;
             self.hw_status = Some(st);
+            if let Some(ext) = self.hid.get_ext_status() {
+                self.fw_version = ext.fw_version;
+                self.stereo_width_pct = ext.stereo_width_pct;
+                self.loudness_pct = ext.loudness_pct;
+                self.rate_profile_en = ext.rate_profile_en;
+                self.prof_filter = ext.prof_filter;
+                self.prof_dpll = ext.prof_dpll;
+                if !ext.active_slot_name.is_empty() && self.active_slot < NUM_SLOTS {
+                    self.slots[self.active_slot].name = ext.active_slot_name.clone();
+                    self.slot_rename_buf = ext.active_slot_name;
+                }
+            }
             self.flash_dirty = false;
         }
     }
@@ -295,9 +321,9 @@ impl OpenKs01App {
     /// If editing a protected factory slot (0, 1, 2) while lock_factory_slots is ON,
     /// seamlessly clone the current curve into Slot 4 (User Custom) and switch to it.
     pub fn ensure_editable_slot(&mut self) {
-        if self.lock_factory_slots && self.active_slot != 3 {
+        if self.lock_factory_slots && self.active_slot != 3 && self.active_slot != 7 {
             let mut cloned = self.slots[self.active_slot].clone();
-            cloned.name = "Slot 4: User Custom".to_string();
+            cloned.name = "User Custom".to_string();
             self.slots[3] = cloned;
             self.active_slot = 3;
             self.hid.switch_preset_slot(3);
@@ -310,6 +336,7 @@ impl OpenKs01App {
             0..=3 => 3,
             4..=5 => 5,
             6..=7 => 7,
+            8..=10 => 10,
             _ => NUM_BANDS,
         };
         self.visible_bands = clamped;

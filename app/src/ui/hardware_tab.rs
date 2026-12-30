@@ -221,4 +221,47 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         app.flash_dirty = true;
         app.enforce_volume_guard(false);
     }
+
+    ui.add_space(16.0);
+    ui.separator();
+    ui.add_space(8.0);
+    section_heading(ui, "Sample-Rate Auto-Profile");
+    let mut prof_changed = ui
+        .checkbox(&mut app.rate_profile_en, "Auto-switch ES9038Q2M Filter & DPLL by sample-rate tier")
+        .changed();
+    if app.rate_profile_en {
+        ui.add_space(4.0);
+        const TIERS: [&str; 3] = ["<= 48 kHz", "88.2 - 192 kHz", ">= 352.8 kHz"];
+        egui::Grid::new("prof_grid").num_columns(3).spacing([14.0, 6.0]).show(ui, |ui| {
+            for t in 0..3 {
+                ui.label(egui::RichText::new(TIERS[t]).color(TEXT_DIM));
+                let mut f = (app.prof_filter[t] as usize).min(6);
+                egui::ComboBox::from_id_salt(("pf", t))
+                    .width(190.0)
+                    .selected_text(DAC_FILTERS[f])
+                    .show_ui(ui, |ui| {
+                        for (i, lbl) in DAC_FILTERS.iter().enumerate() {
+                            if ui.selectable_value(&mut f, i, *lbl).changed() {
+                                app.prof_filter[t] = f as u8;
+                                prof_changed = true;
+                            }
+                        }
+                    });
+                prof_changed |= ui
+                    .add(egui::Slider::new(&mut app.prof_dpll[t], 0..=15).prefix("DPLL "))
+                    .changed();
+                ui.end_row();
+            }
+        });
+    }
+    if prof_changed {
+        app.hid.set_ext_dsp(
+            app.stereo_width_pct,
+            app.loudness_pct,
+            app.rate_profile_en,
+            app.prof_filter,
+            app.prof_dpll,
+        );
+        app.flash_dirty = true;
+    }
 }

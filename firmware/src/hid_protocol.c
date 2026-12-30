@@ -16,26 +16,56 @@ static void wr_u32(uint8_t *p, uint32_t v) {
 static void load_active_slot_into_peq(ks01_device_state_t *dev, bool reset_state) {
     uint8_t slot_idx = (dev->cfg.active_slot < KS01_PRESET_SLOTS) ? dev->cfg.active_slot : 0u;
     const ks01_preset_slot_t *slot = &dev->cfg.slots[slot_idx];
+    peq_band_cfg_t unpacked[PEQ_NUM_BANDS];
+    for (uint8_t i = 0; i < PEQ_NUM_BANDS; ++i) {
+        unpacked[i] = ks01_band_unpack(slot->bands[i]);
+    }
+    float preamp = (float)slot->preamp_x10 / 10.0f;
+    float balance = (float)slot->balance_x10 / 10.0f;
+
+    peq_set_width_and_loudness(&dev->peq, dev->cfg.stereo_width_pct, dev->cfg.loudness_pct);
+    peq_update_loudness_atten(&dev->peq, dev->last_atten);
+
     if (reset_state) {
-        peq_set_preamp(&dev->peq, slot->preamp_db, dev->cfg.peq_enabled != 0u);
-        peq_set_balance_and_limiter(&dev->peq, slot->balance_db, slot->soft_clip != 0u);
+        peq_set_preamp(&dev->peq, preamp, dev->cfg.peq_enabled != 0u);
+        peq_set_balance_and_limiter(&dev->peq, balance, slot->soft_clip != 0u);
         peq_set_extras(&dev->peq, slot->auto_headroom != 0u, slot->crossfeed);
         for (uint8_t i = 0; i < PEQ_NUM_BANDS; ++i) {
-            peq_set_band(&dev->peq, i, slot->bands[i]);
+            peq_set_band(&dev->peq, i, unpacked[i]);
         }
         peq_reset_state(&dev->peq);
     } else {
-        /* 5 ms smoothstep fade-out -> atomic snap -> 5 ms fade-in: zero pole-sweep "zeepp", zero click */
         peq_stage_slot_swap(
             &dev->peq,
-            slot->bands,
-            slot->preamp_db,
+            unpacked,
+            preamp,
             dev->cfg.peq_enabled != 0u,
-            slot->balance_db,
+            balance,
             slot->soft_clip != 0u,
             slot->auto_headroom != 0u,
             slot->crossfeed
         );
+    }
+}
+
+uint8_t ks01_rate_tier(uint32_t fs_hz) {
+    if (fs_hz >= 352800u) return 2u;
+    if (fs_hz >= 88200u)  return 1u;
+    return 0u;
+}
+
+void ks01_device_apply_rate_profile(ks01_device_state_t *dev) {
+    if (!dev || !dev->cfg.rate_profile_en) return;
+    uint8_t tier = ks01_rate_tier(dev->sample_rate_hz);
+    uint8_t filt = dev->cfg.prof_filter[tier];
+    uint8_t dpll = dev->cfg.prof_dpll[tier];
+    if (filt >= 7u) filt = 1u;
+    if (dpll > 15u) dpll = 5u;
+    dev->cfg.dac_filter = filt;
+    dev->cfg.dpll_bandwidth = dpll;
+    if (dev->i2c) {
+        (void)es9038_set_filter(dev->i2c, (es9038_filter_t)filt);
+        (void)es9038_set_dpll_bandwidth(dev->i2c, dpll);
     }
 }
 
@@ -67,7 +97,6 @@ uint8_t ks01_pct_to_atten(uint8_t pct) {
 }
 
 void ks01_device_apply_config(ks01_device_state_t *dev) {
-    load_active_slot_into_peq(dev, true);
     if (dev->current_vol_pct > dev->cfg.max_vol_pct) {
         dev->current_vol_pct = dev->cfg.max_vol_pct;
     }
@@ -75,6 +104,10 @@ void ks01_device_apply_config(ks01_device_state_t *dev) {
     dev->last_ui_activity_ms = ks01_millis();
     dev->target_atten = ks01_pct_to_atten(dev->current_vol_pct);
     dev->last_atten = dev->target_atten;
+    load_active_slot_into_peq(dev, true);
+    if (dev->cfg.rate_profile_en) {
+        ks01_device_apply_rate_profile(dev);
+    }
     if (dev->i2c) {
         es9038_set_filter(dev->i2c, (es9038_filter_t)dev->cfg.dac_filter);
         es9038_set_thd_comp(dev->i2c, dev->cfg.thd_c2, dev->cfg.thd_c3);
@@ -120,7 +153,7 @@ int ks01_hid_handle_packet(
     memset(resp, 0, KS01_HID_PAYLOAD_LEN);
     uint8_t cmd = req[0];
     resp[0] = cmd;
-    resp[1] = 0u; /* status OK */
+    resp[1] = 0u;
 
     uint8_t slot_idx = (dev->cfg.active_slot < KS01_PRESET_SLOTS) ? dev->cfg.active_slot : 0u;
     ks01_preset_slot_t *slot = &dev->cfg.slots[slot_idx];
@@ -129,7 +162,7 @@ int ks01_hid_handle_packet(
     case HID_CMD_GET_STATUS:
         wr_u32(&resp[2], dev->sample_rate_hz);
         resp[6] = dev->cfg.peq_enabled;
-        wr_i16(&resp[7], (int16_t)(slot->preamp_db * 10.0f));
+        wr_i16(&resp[7], slot->preamp_x10);
         resp[9] = dev->cfg.dac_filter;
         resp[10] = dev->cfg.vol_mode;
         resp[11] = dev->cfg.max_vol_pct;
@@ -141,7 +174,7 @@ int ks01_hid_handle_packet(
         resp[17] = dev->cfg.active_slot;
         resp[18] = dev->cfg.dpll_bandwidth;
         resp[19] = dev->cfg.anti_standby;
-        wr_i16(&resp[20], (int16_t)(slot->balance_db * 10.0f));
+        wr_i16(&resp[20], slot->balance_x10);
         resp[22] = slot->soft_clip;
         resp[23] = dev->cfg.soft_ramp;
         resp[24] = dev->dac_chip_id;
@@ -171,20 +204,40 @@ int ks01_hid_handle_packet(
         resp[62] = (uint8_t)((dev->peq.auto_trim_db < 0.0f) ? (int)(-dev->peq.auto_trim_db * 10.0f) : 0);
         return 0;
 
+    case HID_CMD_GET_EXT_STATUS:
+        resp[2] = KS01_FW_VERSION;
+        resp[3] = KS01_PRESET_SLOTS;
+        resp[4] = PEQ_NUM_BANDS;
+        resp[5] = KS01_CAP_ALL;
+        resp[6] = dev->cfg.stereo_width_pct;
+        resp[7] = dev->cfg.loudness_pct;
+        resp[8] = dev->cfg.rate_profile_en;
+        resp[9]  = dev->cfg.prof_filter[0];
+        resp[10] = dev->cfg.prof_filter[1];
+        resp[11] = dev->cfg.prof_filter[2];
+        resp[12] = dev->cfg.prof_dpll[0];
+        resp[13] = dev->cfg.prof_dpll[1];
+        resp[14] = dev->cfg.prof_dpll[2];
+        resp[15] = dev->cfg.active_slot;
+        memcpy(&resp[16], slot->name, 16u);
+        return 0;
+
     case HID_CMD_SET_PEQ_BAND: {
         uint8_t band = req[1];
         if (band >= PEQ_NUM_BANDS || req[2] > PEQ_BAND_HIGHPASS) {
             resp[1] = 1u;
             return -1;
         }
+        uint8_t ch = (req[9] <= PEQ_CH_RIGHT) ? req[9] : PEQ_CH_BOTH;
         peq_band_cfg_t cfg = {
             .type = (peq_band_type_t)req[2],
+            .ch = ch,
             .freq_hz = (float)rd_u16(&req[3]),
             .gain_db = (float)rd_i16(&req[5]) / 10.0f,
             .q = (float)rd_u16(&req[7]) / 100.0f
         };
-        slot->bands[band] = cfg;
-        peq_set_band(&dev->peq, band, cfg);
+        slot->bands[band] = ks01_band_pack(cfg);
+        peq_set_band(&dev->peq, band, ks01_band_unpack(slot->bands[band]));
         dev->flash_dirty = true;
         dev->eq_curve_dirty = true;
         resp[2] = band;
@@ -197,27 +250,79 @@ int ks01_hid_handle_packet(
             resp[1] = 1u;
             return -1;
         }
-        const peq_band_cfg_t *c = &slot->bands[band];
+        peq_band_cfg_t c = ks01_band_unpack(slot->bands[band]);
         resp[2] = band;
-        resp[3] = (uint8_t)c->type;
-        wr_u16(&resp[4], (uint16_t)c->freq_hz);
-        wr_i16(&resp[6], (int16_t)(c->gain_db * 10.0f));
-        wr_u16(&resp[8], (uint16_t)(c->q * 100.0f));
+        resp[3] = (uint8_t)c.type;
+        wr_u16(&resp[4], (uint16_t)c.freq_hz);
+        wr_i16(&resp[6], (int16_t)(c.gain_db * 10.0f));
+        wr_u16(&resp[8], (uint16_t)(c.q * 100.0f));
+        resp[10] = c.ch;
         return 0;
     }
 
     case HID_CMD_SET_PREAMP_DSP: {
-        slot->preamp_db = (float)rd_i16(&req[1]) / 10.0f;
+        int16_t pre_x10 = rd_i16(&req[1]);
+        int16_t bal_x10 = rd_i16(&req[4]);
+        if (pre_x10 < -150) pre_x10 = -150;
+        if (pre_x10 > 60) pre_x10 = 60;
+        if (bal_x10 < -300) bal_x10 = -300;
+        if (bal_x10 > 300) bal_x10 = 300;
+        slot->preamp_x10 = pre_x10;
         dev->cfg.peq_enabled = req[3] ? 1u : 0u;
-        slot->balance_db = (float)rd_i16(&req[4]) / 10.0f;
+        slot->balance_x10 = bal_x10;
         slot->soft_clip = req[6] ? 1u : 0u;
         slot->auto_headroom = req[7] ? 1u : 0u;
         slot->crossfeed = (req[8] <= 3u) ? req[8] : 0u;
-        peq_set_preamp(&dev->peq, slot->preamp_db, dev->cfg.peq_enabled != 0u);
-        peq_set_balance_and_limiter(&dev->peq, slot->balance_db, slot->soft_clip != 0u);
+        peq_set_preamp(&dev->peq, (float)slot->preamp_x10 / 10.0f, dev->cfg.peq_enabled != 0u);
+        peq_set_balance_and_limiter(&dev->peq, (float)slot->balance_x10 / 10.0f, slot->soft_clip != 0u);
         peq_set_extras(&dev->peq, slot->auto_headroom != 0u, slot->crossfeed);
         dev->flash_dirty = true;
         dev->eq_curve_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_SET_EXT_DSP: {
+        uint8_t width = (req[1] <= 200u) ? req[1] : 200u;
+        uint8_t loud = (req[2] <= 100u) ? req[2] : 100u;
+        uint8_t new_prof_en = req[3] ? 1u : 0u;
+        bool prof_changed = (new_prof_en != dev->cfg.rate_profile_en);
+        dev->cfg.stereo_width_pct = width;
+        dev->cfg.loudness_pct = loud;
+        dev->cfg.rate_profile_en = new_prof_en;
+        for (int t = 0; t < 3; ++t) {
+            uint8_t f = (req[4 + t] < 7u) ? req[4 + t] : 1u;
+            uint8_t d = (req[7 + t] <= 15u) ? req[7 + t] : 5u;
+            if (f != dev->cfg.prof_filter[t] || d != dev->cfg.prof_dpll[t]) {
+                prof_changed = true;
+            }
+            dev->cfg.prof_filter[t] = f;
+            dev->cfg.prof_dpll[t] = d;
+        }
+        peq_set_width_and_loudness(&dev->peq, width, loud);
+        peq_update_loudness_atten(&dev->peq, dev->last_atten);
+        if (prof_changed && dev->cfg.rate_profile_en) {
+            ks01_device_apply_rate_profile(dev);
+        }
+        dev->flash_dirty = true;
+        if (prof_changed) dev->oled_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_SET_SLOT_NAME: {
+        uint8_t s = req[1];
+        if (s >= KS01_PRESET_SLOTS) {
+            resp[1] = 1u;
+            return -1;
+        }
+        size_t len = 0u;
+        for (size_t i = 0u; i < 15u && req[2u + i] != 0u; ++i) {
+            uint8_t ch = req[2u + i];
+            dev->cfg.slots[s].name[len++] = (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : ' ';
+        }
+        dev->cfg.slots[s].name[len] = '\0';
+        dev->flash_dirty = true;
+        dev->oled_dirty = true;
+        resp[2] = s;
         return 0;
     }
 
@@ -253,7 +358,6 @@ int ks01_hid_handle_packet(
     }
 
     case HID_CMD_SET_OLED_CFG: {
-        /* Never touch DAC or reset PEQ state when changing OLED brightness/timeout/flip/power/mode! */
         dev->cfg.oled_enabled = req[1] ? 1u : 0u;
         dev->cfg.oled_timeout_sec = req[2];
         dev->cfg.oled_brightness = req[3];
@@ -285,7 +389,6 @@ int ks01_hid_handle_packet(
         }
         dev->cfg.active_slot = req[1];
         dev->flash_dirty = true;
-        /* Smooth preset switch: update biquad coefficients without wiping state or touching DAC DPLL */
         load_active_slot_into_peq(dev, false);
         dev->eq_curve_dirty = true;
         dev->oled_dirty = true;
@@ -335,7 +438,7 @@ int ks01_hid_handle_packet(
 
     case HID_CMD_SET_HW_VOLUME: {
         uint8_t pct = req[1];
-        uint8_t mute_arg = req[2]; /* 0=unmute, 1=mute, 2=keep */
+        uint8_t mute_arg = req[2];
         if (pct <= 100u) {
             if (pct > dev->cfg.max_vol_pct) pct = dev->cfg.max_vol_pct;
             dev->current_vol_pct = pct;

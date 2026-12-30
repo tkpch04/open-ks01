@@ -1,7 +1,12 @@
 use std::f64::consts::PI;
 
-pub const NUM_BANDS: usize = 10;
-pub const NUM_SLOTS: usize = 4;
+pub const NUM_BANDS: usize = 16;
+pub const NUM_SLOTS: usize = 8;
+
+pub const DEF_FREQS: [f32; NUM_BANDS] = [
+    32.0, 50.0, 80.0, 125.0, 200.0, 315.0, 500.0, 800.0,
+    1250.0, 2000.0, 3150.0, 5000.0, 7000.0, 9000.0, 12000.0, 16000.0,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -50,6 +55,7 @@ impl BandType {
 #[derive(Debug, Clone, Copy)]
 pub struct PeqBand {
     pub kind: BandType,
+    pub ch: u8, // 0=Both, 1=Left, 2=Right
     pub freq_hz: f32,
     pub gain_db: f32,
     pub q: f32,
@@ -65,9 +71,9 @@ pub struct PresetSlot {
 }
 
 pub fn flat_bands() -> [PeqBand; NUM_BANDS] {
-    let freqs = [32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0];
-    freqs.map(|freq_hz| PeqBand {
+    DEF_FREQS.map(|freq_hz| PeqBand {
         kind: BandType::Peak,
+        ch: 0,
         freq_hz,
         gain_db: 0.0,
         q: 1.41,
@@ -76,50 +82,38 @@ pub fn flat_bands() -> [PeqBand; NUM_BANDS] {
 
 pub fn default_slots() -> [PresetSlot; NUM_SLOTS] {
     let mut warm = flat_bands();
-    warm[0] = PeqBand { kind: BandType::LowShelf, freq_hz: 85.0, gain_db: 2.5, q: 0.71 };
-    warm[3] = PeqBand { kind: BandType::Peak, freq_hz: 200.0, gain_db: 0.8, q: 0.90 };
-    warm[7] = PeqBand { kind: BandType::Peak, freq_hz: 3200.0, gain_db: -1.0, q: 1.40 };
-    warm[9] = PeqBand { kind: BandType::Peak, freq_hz: 10000.0, gain_db: 0.6, q: 1.00 };
+    warm[0] = PeqBand { kind: BandType::LowShelf, ch: 0, freq_hz: 85.0, gain_db: 2.5, q: 0.71 };
+    warm[3] = PeqBand { kind: BandType::Peak, ch: 0, freq_hz: 200.0, gain_db: 0.8, q: 0.90 };
+    warm[7] = PeqBand { kind: BandType::Peak, ch: 0, freq_hz: 3200.0, gain_db: -1.0, q: 1.40 };
+    warm[9] = PeqBand { kind: BandType::Peak, ch: 0, freq_hz: 10000.0, gain_db: 0.6, q: 1.00 };
 
     let mut vocal = flat_bands();
-    vocal[3] = PeqBand { kind: BandType::Peak, freq_hz: 220.0, gain_db: -1.0, q: 0.90 };
-    vocal[6] = PeqBand { kind: BandType::Peak, freq_hz: 1800.0, gain_db: 1.5, q: 1.20 };
-    vocal[7] = PeqBand { kind: BandType::Peak, freq_hz: 3500.0, gain_db: 1.8, q: 1.50 };
-    vocal[9] = PeqBand { kind: BandType::HighShelf, freq_hz: 10000.0, gain_db: 1.5, q: 0.71 };
+    vocal[3] = PeqBand { kind: BandType::Peak, ch: 0, freq_hz: 220.0, gain_db: -1.0, q: 0.90 };
+    vocal[6] = PeqBand { kind: BandType::Peak, ch: 0, freq_hz: 1800.0, gain_db: 1.5, q: 1.20 };
+    vocal[7] = PeqBand { kind: BandType::Peak, ch: 0, freq_hz: 3500.0, gain_db: 1.8, q: 1.50 };
+    vocal[9] = PeqBand { kind: BandType::HighShelf, ch: 0, freq_hz: 10000.0, gain_db: 1.5, q: 0.71 };
+
+    let mut bass = flat_bands();
+    bass[0] = PeqBand { kind: BandType::LowShelf, ch: 0, freq_hz: 95.0, gain_db: 4.0, q: 0.71 };
+    bass[4] = PeqBand { kind: BandType::Peak, ch: 0, freq_hz: 250.0, gain_db: -0.8, q: 1.00 };
+
+    let mut air = flat_bands();
+    air[11] = PeqBand { kind: BandType::Peak, ch: 0, freq_hz: 5500.0, gain_db: 1.0, q: 1.50 };
+    air[14] = PeqBand { kind: BandType::HighShelf, ch: 0, freq_hz: 11000.0, gain_db: 2.5, q: 0.71 };
 
     [
-        PresetSlot {
-            name: "Slot 1: Flat Ref".to_string(),
-            preamp_db: 0.0,
-            balance_db: 0.0,
-            soft_clip: true,
-            bands: flat_bands(),
-        },
-        PresetSlot {
-            name: "Slot 2: Warm Harman".to_string(),
-            preamp_db: -2.5,
-            balance_db: 0.0,
-            soft_clip: true,
-            bands: warm,
-        },
-        PresetSlot {
-            name: "Slot 3: Vocal Detail".to_string(),
-            preamp_db: -2.0,
-            balance_db: 0.0,
-            soft_clip: true,
-            bands: vocal,
-        },
-        PresetSlot {
-            name: "Slot 4: User Custom".to_string(),
-            preamp_db: 0.0,
-            balance_db: 0.0,
-            soft_clip: true,
-            bands: flat_bands(),
-        },
+        PresetSlot { name: "Slot 1: Flat Ref".into(), preamp_db: 0.0, balance_db: 0.0, soft_clip: true, bands: flat_bands() },
+        PresetSlot { name: "Slot 2: Warm Harman".into(), preamp_db: -2.5, balance_db: 0.0, soft_clip: true, bands: warm },
+        PresetSlot { name: "Slot 3: Vocal Detail".into(), preamp_db: -2.0, balance_db: 0.0, soft_clip: true, bands: vocal },
+        PresetSlot { name: "Slot 4: User Custom".into(), preamp_db: 0.0, balance_db: 0.0, soft_clip: true, bands: flat_bands() },
+        PresetSlot { name: "Slot 5: Bass Lift".into(), preamp_db: -4.0, balance_db: 0.0, soft_clip: true, bands: bass },
+        PresetSlot { name: "Slot 6: Air Detail".into(), preamp_db: -2.5, balance_db: 0.0, soft_clip: true, bands: air },
+        PresetSlot { name: "Slot 7: Studio Neutral".into(), preamp_db: 0.0, balance_db: 0.0, soft_clip: true, bands: flat_bands() },
+        PresetSlot { name: "Slot 8: User 2".into(), preamp_db: 0.0, balance_db: 0.0, soft_clip: true, bands: flat_bands() },
     ]
 }
 
-pub const BAND_COUNT_CHOICES: [usize; 4] = [3, 5, 7, 10];
+pub const BAND_COUNT_CHOICES: [usize; 5] = [3, 5, 7, 10, 16];
 
 pub fn min_bands_for_slot(bands: &[PeqBand; NUM_BANDS]) -> usize {
     let highest = bands
@@ -211,6 +205,7 @@ pub fn parse_equalizer_apo(text: &str) -> Result<(f32, [PeqBand; NUM_BANDS], usi
             if idx < NUM_BANDS {
                 bands[idx] = PeqBand {
                     kind,
+                    ch: 0,
                     freq_hz: f.clamp(20.0, 20_000.0),
                     gain_db: gain.clamp(-15.0, 15.0),
                     q: q.clamp(0.2, 12.0),
@@ -369,12 +364,13 @@ pub fn serialize_preset(slot: &PresetSlot) -> String {
     );
     for (i, b) in slot.bands.iter().enumerate() {
         out.push_str(&format!(
-            "band={},{},{:.1},{:.2},{:.2}\n",
+            "band={},{},{:.1},{:.2},{:.2},{}\n",
             i,
             b.kind.label(),
             b.freq_hz,
             b.gain_db,
-            b.q
+            b.q,
+            b.ch.min(2)
         ));
     }
     out
@@ -415,16 +411,22 @@ pub fn parse_preset(text: &str) -> Option<PresetSlot> {
             }
             "band" => {
                 let parts: Vec<&str> = v.split(',').collect();
-                if parts.len() == 5 {
+                if parts.len() == 5 || parts.len() == 6 {
                     if let (Ok(idx), Ok(freq), Ok(gain), Ok(q)) = (
                         parts[0].trim().parse::<usize>(),
                         parts[2].trim().parse::<f32>(),
                         parts[3].trim().parse::<f32>(),
                         parts[4].trim().parse::<f32>(),
                     ) {
+                        let ch = if parts.len() == 6 {
+                            parts[5].trim().parse::<u8>().unwrap_or(0).min(2)
+                        } else {
+                            0
+                        };
                         if idx < NUM_BANDS {
                             slot.bands[idx] = PeqBand {
                                 kind: BandType::from_label(parts[1]),
+                                ch,
                                 freq_hz: freq.clamp(20.0, 20_000.0),
                                 gain_db: gain.clamp(-15.0, 15.0),
                                 q: q.clamp(0.2, 12.0),

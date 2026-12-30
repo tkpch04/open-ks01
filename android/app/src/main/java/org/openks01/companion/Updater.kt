@@ -35,7 +35,7 @@ data class ReleaseInfo(
 )
 
 object Updater {
-    const val APP_VERSION = "1.1.0"
+    const val APP_VERSION = "1.2.0"
     private const val GITHUB_REPO = "tkpch04/open-ks01"
     private const val PREFS_NAME = "openks01_prefs"
     private const val KEY_HIDE_WELCOME = "hide_welcome_guide"

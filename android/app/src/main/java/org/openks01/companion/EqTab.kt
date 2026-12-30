@@ -45,6 +45,8 @@ internal fun MainActivity.renderEqTab() {
     topStrip.addView(peqToggle)
     topStrip.addView(makeHairline(vertical = true))
 
+    val slotScroll = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+    val slotRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
     shortSlotNames.forEachIndexed { idx, name ->
         val active = idx == activeSlot
         val slotTv = TextView(this).apply {
@@ -55,7 +57,9 @@ internal fun MainActivity.renderEqTab() {
             applyTabular(bold = active)
             setTextColor(if (active) Palette.ACCENT else Palette.SECONDARY)
             setBackgroundColor(if (active) Palette.SURFACE else Palette.BG)
+            minWidth = dp(68)
             minimumHeight = dp(48)
+            setPadding(dp(10), 0, dp(10), 0)
             setOnClickListener {
                 if (activeSlot == idx) return@setOnClickListener
                 activeSlot = idx
@@ -69,8 +73,10 @@ internal fun MainActivity.renderEqTab() {
             }
         }
         slotTabViews[idx] = slotTv
-        topStrip.addView(slotTv, LinearLayout.LayoutParams(0, dp(48), 1f))
+        slotRow.addView(slotTv, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)))
     }
+    slotScroll.addView(slotRow, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)))
+    topStrip.addView(slotScroll, LinearLayout.LayoutParams(0, dp(48), 1f))
     tabContent.addView(topStrip, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
     tabContent.addView(makeHairline())
 
@@ -87,7 +93,7 @@ internal fun MainActivity.renderEqTab() {
             refreshEqParamCells()
         }
         onBandDragged = { idx, band, finished ->
-            if (protectSlots && activeSlot < 3) {
+            if (protectSlots && activeSlot != 3 && activeSlot != 7) {
                 ensureEditableSlot()
                 this.bands = slots[activeSlot].bands
                 slots[activeSlot].bands[idx] = band.copy()
@@ -103,11 +109,12 @@ internal fun MainActivity.renderEqTab() {
     tabContent.addView(curve, LinearLayout.LayoutParams(MATCH_PARENT, computeGraphHeightPx()))
     tabContent.addView(makeHairline())
 
-    // 3. Adaptive Band Selector Grid (1 row for 3/5 bands, 2 balanced rows for 7/10 bands; all cells >= 48dp)
+    // 3. Adaptive Band Selector Grid (1 row for 3/5, 2 rows for 7/10, 4 rows of 4 for 16; all >= 48dp)
     val bandRows: List<IntRange> = when (visibleBands) {
         3 -> listOf(0..2)
         5 -> listOf(0..4)
         7 -> listOf(0..3, 4..6)
+        16 -> listOf(0..3, 4..7, 8..11, 12..15)
         else -> listOf(0..4, 5..9)
     }
     for (range in bandRows) {
@@ -217,9 +224,29 @@ internal fun MainActivity.renderEqTab() {
             refreshBandGridHighlight()
         }
     }
+    val chBtn = TextView(this).apply {
+        val chVal = curBand.ch.coerceIn(0, 2)
+        text = chLabels[chVal]
+        textSize = 12f
+        letterSpacing = 0.06f
+        applyTabular(bold = chVal != 0)
+        setTextColor(if (chVal != 0) Palette.ACCENT else Palette.SECONDARY)
+        gravity = Gravity.CENTER
+        minWidth = dp(52)
+        minimumHeight = dp(48)
+        setOnClickListener {
+            ensureEditableSlot()
+            val b = slots[activeSlot].bands[selectedBand]
+            b.ch = (b.ch + 1) % 3
+            sendBandAsync(selectedBand, b)
+            renderCurrentTab()
+        }
+    }
     typeRow.addView(typeBtn, LinearLayout.LayoutParams(0, dp(48), 1f))
     typeRow.addView(makeHairline(vertical = true))
-    typeRow.addView(zeroBtn, LinearLayout.LayoutParams(dp(84), dp(48)))
+    typeRow.addView(chBtn, LinearLayout.LayoutParams(dp(52), dp(48)))
+    typeRow.addView(makeHairline(vertical = true))
+    typeRow.addView(zeroBtn, LinearLayout.LayoutParams(dp(72), dp(48)))
     tabContent.addView(typeRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
     tabContent.addView(makeHairline())
 
@@ -279,6 +306,20 @@ internal fun MainActivity.renderEqTab() {
     tabContent.addView(balC)
     tabContent.addView(makeHairline())
 
+    tabContent.addView(makeValueRow("Stereo Width (M/S)", "$stereoWidthPct%") {
+        showRangeSheet("Stereo Width", stereoWidthPct, 0, 200, { "$it%" }) { v ->
+            stereoWidthPct = v; sendExtDspAsync(); renderCurrentTab()
+        }
+    })
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("ISO 226 Loudness", "$loudnessPct%") {
+        showRangeSheet("ISO 226 Loudness", loudnessPct, 0, 100, { "$it%" }) { v ->
+            loudnessPct = v; sendExtDspAsync(); renderCurrentTab()
+        }
+    })
+    tabContent.addView(makeHairline())
+
     tabContent.addView(makeValueRow("Crossfeed", xfeedLabels.getOrElse(s.crossfeed) { "Off" }) {
         showChoiceSheet("Crossfeed", xfeedLabels, slots[activeSlot].crossfeed) { pos ->
             ensureEditableSlot()
@@ -321,10 +362,10 @@ internal fun MainActivity.renderEqTab() {
         val flat = PeqDefaults.flatBands()
         val cur = slots[activeSlot]
         cur.preampDb = 0f
-        for (i in 0..9) cur.bands[i] = flat[i]
+        for (i in 0 until PeqDefaults.NUM_BANDS) cur.bands[i] = flat[i]
         markDirty()
         Ks01Service.usbExec.execute {
-            for (i in 0..9) hid.setPeqBand(i, flat[i])
+            for (i in 0 until PeqDefaults.NUM_BANDS) hid.setPeqBand(i, flat[i])
             hid.setPreampDsp(0f, peqEnabled, cur.balanceDb, cur.softClip, cur.autoHeadroom, cur.crossfeed)
         }
         renderCurrentTab()
@@ -431,7 +472,7 @@ private fun MainActivity.makeBandCell(idx: Int): LinearLayout {
 
 internal fun MainActivity.refreshBandGridHighlight() {
     val s = slots[activeSlot]
-    for (i in 0..9) {
+    for (i in 0 until PeqDefaults.NUM_BANDS) {
         val cell = bandCellViews[i] as? LinearLayout ?: continue
         val isSel = i == selectedBand
         val b = s.bands[i]

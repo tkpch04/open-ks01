@@ -34,8 +34,14 @@ fn main() -> eframe::Result<()> {
         "OpenKS01 - DSP, DAC & Firmware Control",
         options,
         Box::new(|cc| {
-            theme::apply_theme(&cc.egui_ctx);
-            Ok(Box::new(OpenKs01App::new()))
+            let app = OpenKs01App::new();
+            theme::apply_theme_cfg(
+                &cc.egui_ctx,
+                app.prefs.theme_mode,
+                app.prefs.theme_accent,
+                app.prefs.high_contrast,
+            );
+            Ok(Box::new(app))
         }),
     )
 }

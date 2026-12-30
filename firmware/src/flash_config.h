@@ -8,8 +8,12 @@
 #include <stdint.h>
 
 #define KS01_CFG_MAGIC        0x31534B4Fu /* "OKS1" */
-#define KS01_CFG_SCHEMA_VER   2u
-#define KS01_PRESET_SLOTS     4u
+#define KS01_CFG_SCHEMA_VER   3u
+#define KS01_PRESET_SLOTS     8u
+
+#define KS01_CFG_SCHEMA_V2    2u
+#define KS01_PRESET_SLOTS_V2  4u
+#define KS01_BANDS_V2         10u
 
 typedef enum {
     BTN_ACT_NONE             = 0,
@@ -26,7 +30,8 @@ typedef enum {
     BTN_ACT_CYCLE_DAC_FILTER = 11,
     BTN_ACT_FLIP_OLED        = 12,
     BTN_ACT_TOGGLE_VOL_MODE  = 13,
-    BTN_ACT_COUNT            = 14
+    BTN_ACT_OPEN_MENU        = 14,
+    BTN_ACT_COUNT            = 15
 } ks01_btn_action_t;
 
 typedef struct {
@@ -40,15 +45,24 @@ typedef struct {
     uint8_t both_long;
 } ks01_button_map_t;
 
+/* Compact 8-byte band representation in NOR flash (fits 8 slots x 16 bands comfortably inside 4 KB). */
 typedef struct {
-    char           name[16];
-    float          preamp_db;
-    float          balance_db;
-    uint8_t        soft_clip;
-    uint8_t        auto_headroom;
-    uint8_t        crossfeed;     /* 0=Off, 1=Low(25%), 2=Med(40%), 3=High(55%) */
-    uint8_t        reserved;
-    peq_band_cfg_t bands[PEQ_NUM_BANDS];
+    uint8_t  type_ch;   /* low nibble: peq_band_type_t (0..5), bits[5:4]: peq_ch_t (0..2) */
+    uint8_t  reserved;
+    uint16_t freq_hz;
+    int16_t  gain_x10;
+    uint16_t q_x100;
+} ks01_band_packed_t;
+
+typedef struct {
+    char               name[16];
+    int16_t            preamp_x10;
+    int16_t            balance_x10;
+    uint8_t            soft_clip;
+    uint8_t            auto_headroom;
+    uint8_t            crossfeed;     /* 0=Off, 1=Low(25%), 2=Med(40%), 3=High(55%) */
+    uint8_t            reserved;
+    ks01_band_packed_t bands[PEQ_NUM_BANDS];
 } ks01_preset_slot_t;
 
 typedef struct {
@@ -74,15 +88,23 @@ typedef struct {
     uint8_t            oled_flip_180;
     uint8_t            oled_mode;          /* 0..5 */
     uint8_t            oled_marquee_speed; /* 0=Static, 1=Very Slow, 2=Slow, 3=Normal, 4=Fast */
-    uint8_t            reserved;
+    uint8_t            stereo_width_pct;   /* 0=Mono, 100=Natural bypass, 200=Wide */
+    uint8_t            loudness_pct;       /* 0..100 ISO 226 dynamic loudness */
+    uint8_t            rate_profile_en;    /* 0=Off, 1=Auto filter+DPLL per sample-rate tier */
+    uint8_t            prof_filter[3];     /* [0]<=48k, [1]88.2..192k, [2]>=352.8k */
+    uint8_t            prof_dpll[3];       /* [0]<=48k, [1]88.2..192k, [2]>=352.8k */
 
     ks01_button_map_t  buttons;
     ks01_preset_slot_t slots[KS01_PRESET_SLOTS];
 } ks01_flash_config_t;
 
+peq_band_cfg_t ks01_band_unpack(ks01_band_packed_t p);
+ks01_band_packed_t ks01_band_pack(peq_band_cfg_t b);
+
 uint32_t ks01_cfg_crc32(const uint8_t *data, size_t len);
 void     ks01_cfg_load_defaults(ks01_flash_config_t *cfg);
 void     ks01_cfg_seal(ks01_flash_config_t *cfg);
 bool     ks01_cfg_validate(const ks01_flash_config_t *cfg);
+bool     ks01_cfg_try_migrate_v2(const uint8_t *raw, size_t len, ks01_flash_config_t *out);
 
 #endif

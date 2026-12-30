@@ -25,7 +25,8 @@ data class PeqBand(
     var type: BandType = BandType.PEAK,
     var freqHz: Float = 1000f,
     var gainDb: Float = 0f,
-    var q: Float = 1.41f
+    var q: Float = 1.41f,
+    var ch: Int = 0 // 0=Both, 1=L, 2=R
 )
 
 data class PresetSlot(
@@ -45,11 +46,16 @@ data class ApoImportResult(
 )
 
 object PeqDefaults {
-    val defaultFreqs = floatArrayOf(32f, 64f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 12000f)
-    val bandCountChoices = intArrayOf(3, 5, 7, 10)
+    const val NUM_BANDS = 16
+    const val NUM_SLOTS = 8
+    val defaultFreqs = floatArrayOf(
+        32f, 50f, 80f, 125f, 200f, 315f, 500f, 800f,
+        1250f, 2000f, 3150f, 5000f, 7000f, 9000f, 12000f, 16000f
+    )
+    val bandCountChoices = intArrayOf(3, 5, 7, 10, 16)
 
     fun flatBands(): Array<PeqBand> =
-        Array(10) { i -> PeqBand(BandType.PEAK, defaultFreqs[i], 0f, 1.41f) }
+        Array(NUM_BANDS) { i -> PeqBand(BandType.PEAK, defaultFreqs[i], 0f, 1.41f, 0) }
 
     fun defaultSlots(): Array<PresetSlot> {
         val warm = flatBands()
@@ -64,11 +70,23 @@ object PeqDefaults {
         vocal[7] = PeqBand(BandType.PEAK, 3500f, 1.8f, 1.50f)
         vocal[9] = PeqBand(BandType.HIGH_SHELF, 10000f, 1.5f, 0.71f)
 
+        val bass = flatBands()
+        bass[0] = PeqBand(BandType.LOW_SHELF, 95f, 4.0f, 0.71f)
+        bass[4] = PeqBand(BandType.PEAK, 250f, -0.8f, 1.00f)
+
+        val air = flatBands()
+        air[11] = PeqBand(BandType.PEAK, 5500f, 1.0f, 1.50f)
+        air[14] = PeqBand(BandType.HIGH_SHELF, 11000f, 2.5f, 0.71f)
+
         return arrayOf(
             PresetSlot("Flat Ref", 0f, 0f, true, false, 0, flatBands()),
             PresetSlot("Warm Harman", -2.5f, 0f, true, false, 0, warm),
             PresetSlot("Vocal Detail", -2.0f, 0f, true, false, 0, vocal),
-            PresetSlot("User Custom", 0f, 0f, true, false, 0, flatBands())
+            PresetSlot("User Custom", 0f, 0f, true, false, 0, flatBands()),
+            PresetSlot("Bass Lift", -4.0f, 0f, true, false, 0, bass),
+            PresetSlot("Air Detail", -2.5f, 0f, true, false, 0, air),
+            PresetSlot("Studio Neutral", 0f, 0f, true, false, 0, flatBands()),
+            PresetSlot("User 2", 0f, 0f, true, false, 0, flatBands())
         )
     }
 
@@ -81,7 +99,7 @@ object PeqDefaults {
                 break
             }
         }
-        return bandCountChoices.firstOrNull { it >= highest } ?: 10
+        return bandCountChoices.firstOrNull { it >= highest } ?: NUM_BANDS
     }
 
     private fun parseFloatLoose(tok: String): Float? =
@@ -141,7 +159,7 @@ object PeqDefaults {
                     else -> t += 1
                 }
             }
-            if (freq != null && idx < 10) {
+            if (freq != null && idx < NUM_BANDS) {
                 bands[idx] = PeqBand(
                     type = type,
                     freqHz = freq.coerceIn(20f, 20000f),

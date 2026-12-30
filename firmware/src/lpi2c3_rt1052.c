@@ -11,10 +11,12 @@
 #define LPI2C3_MTDR   (KS01_LPI2C3_BASE + 0x060u)
 #define LPI2C3_MRDR   (KS01_LPI2C3_BASE + 0x070u)
 
-#define LPI2C_TIMEOUT 50000u
+#define LPI2C_TIMEOUT 25000u
+#define LPI2C_ERR_MASK ((1u << 10) | (1u << 11) | (1u << 12)) /* NDF | ALF | FEF */
 
 static void (*g_yield_cb)(void) = 0;
 static bool g_in_yield = false;
+static uint8_t g_i2c_err_streak = 0u;
 
 void lpi2c3_set_yield_cb(void (*cb)(void)) {
     g_yield_cb = cb;
@@ -29,6 +31,11 @@ static inline void i2c_yield(void) {
 }
 
 static void i2c_recover_bus(void) {
+    if (++g_i2c_err_streak >= 3u) {
+        g_i2c_err_streak = 0u;
+        lpi2c3_rt1052_init(250000u);
+        return;
+    }
     REG32(LPI2C3_MCR) |= (1u << 8) | (1u << 9); /* Clear TX/RX FIFOs */
     REG32(LPI2C3_MSR) = 0x00007F00u;
     REG32(LPI2C3_MTDR) = (2u << 8); /* Force STOP to release bus */
@@ -42,7 +49,7 @@ static void i2c_recover_bus(void) {
 static int wait_tx_ready(void) {
     for (uint32_t t = 0; t < LPI2C_TIMEOUT; ++t) {
         uint32_t msr = REG32(LPI2C3_MSR);
-        if (msr & (1u << 10)) { /* NDF (NACK) */
+        if (msr & LPI2C_ERR_MASK) {
             i2c_recover_bus();
             return -2;
         }
@@ -56,12 +63,18 @@ static int wait_tx_ready(void) {
 static int wait_stop(void) {
     for (uint32_t t = 0; t < LPI2C_TIMEOUT; ++t) {
         uint32_t msr = REG32(LPI2C3_MSR);
+        if (msr & LPI2C_ERR_MASK) {
+            i2c_recover_bus();
+            return -2;
+        }
         if (msr & (1u << 9)) { /* SDF */
             REG32(LPI2C3_MSR) = (1u << 9);
+            g_i2c_err_streak = 0u;
             return 0;
         }
         i2c_yield();
     }
+    i2c_recover_bus();
     return -1;
 }
 
