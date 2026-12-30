@@ -226,6 +226,36 @@ static void show_toast(ks01_device_state_t *dev, uint32_t now, const char *title
     dev->oled_dirty = true;
 }
 
+static bool check_loud_confirm(
+    ks01_device_state_t *dev,
+    uint32_t now,
+    uint8_t kind,
+    uint8_t target,
+    float jump_db
+) {
+    if (jump_db < 1.5f) {
+        dev->loud_confirm_kind = 0u;
+        return true;
+    }
+    if (dev->loud_confirm_kind == kind
+        && dev->loud_confirm_target == target
+        && (int32_t)(dev->loud_confirm_until_ms - now) > 0) {
+        dev->loud_confirm_kind = 0u;
+        return true;
+    }
+    dev->loud_confirm_kind = kind;
+    dev->loud_confirm_target = target;
+    dev->loud_confirm_until_ms = now + 3000u;
+    char hdr[28];
+    int tenths = (int)(jump_db * 10.0f + 0.5f);
+    if (tenths < 0) tenths = 0;
+    if (tenths > 300) tenths = 300;
+    snprintf(hdr, sizeof(hdr), "LOUD +%d.%d dB", tenths / 10, tenths % 10);
+    show_toast(dev, now, hdr, "PRESS AGAIN (3s)");
+    dev->toast_until_ms = now + 3000u;
+    return false;
+}
+
 static void execute_btn_action(
     ks01_device_state_t *dev,
     const ks01_i2c_ops_t *i2c,
@@ -292,6 +322,8 @@ static void execute_btn_action(
 
     case BTN_ACT_CYCLE_PRESET: {
         uint8_t next_slot = (uint8_t)((dev->cfg.active_slot + 1u) % KS01_PRESET_SLOTS);
+        float jump = ks01_slot_switch_jump_db(dev, next_slot);
+        if (!check_loud_confirm(dev, now, 2u, next_slot, jump)) break;
         uint8_t req[KS01_HID_PAYLOAD_LEN] = { HID_CMD_SWITCH_PRESET_SLOT, next_slot };
         uint8_t resp[KS01_HID_PAYLOAD_LEN];
         (void)ks01_hid_handle_packet(dev, req, resp);
@@ -327,7 +359,9 @@ static void execute_btn_action(
         break;
     }
 
-    case BTN_ACT_TOGGLE_PEQ:
+    case BTN_ACT_TOGGLE_PEQ: {
+        float jump = ks01_peq_toggle_jump_db(dev);
+        if (!check_loud_confirm(dev, now, 1u, 0u, jump)) break;
         dev->cfg.peq_enabled = dev->cfg.peq_enabled ? 0u : 1u;
         peq_set_preamp(
             &dev->peq,
@@ -338,6 +372,7 @@ static void execute_btn_action(
         dev->flash_dirty = true;
         show_toast(dev, now, "PARAM EQ", dev->cfg.peq_enabled ? "ENABLED" : "BYPASSED");
         break;
+    }
 
     case BTN_ACT_CYCLE_DAC_FILTER: {
         static const char *const k_filts[7] = {
@@ -404,17 +439,22 @@ static void apply_menu_select(ks01_device_state_t *dev, uint32_t now) {
     switch (dev->menu_idx) {
     case 0: {
         uint8_t next = (uint8_t)((s + 1u) % KS01_PRESET_SLOTS);
+        float jump = ks01_slot_switch_jump_db(dev, next);
+        if (!check_loud_confirm(dev, now, 2u, next, jump)) return;
         uint8_t req[KS01_HID_PAYLOAD_LEN] = { HID_CMD_SWITCH_PRESET_SLOT, next };
         uint8_t resp[KS01_HID_PAYLOAD_LEN];
         (void)ks01_hid_handle_packet(dev, req, resp);
         break;
     }
-    case 1:
+    case 1: {
+        float jump = ks01_peq_toggle_jump_db(dev);
+        if (!check_loud_confirm(dev, now, 1u, 0u, jump)) return;
         dev->cfg.peq_enabled = dev->cfg.peq_enabled ? 0u : 1u;
         peq_set_preamp(&dev->peq, (float)dev->cfg.slots[s].preamp_x10 / 10.0f, dev->cfg.peq_enabled != 0u);
         dev->eq_curve_dirty = true;
         dev->flash_dirty = true;
         break;
+    }
     case 2:
         dev->cfg.dac_filter = (uint8_t)((dev->cfg.dac_filter + 1u) % 7u);
         dev->dac_cfg_dirty = true;
@@ -507,6 +547,7 @@ int main(void) {
         enter_bootloader_on_ocram_stack();
     }
 
+    ks01_bsp_dwt_init();
     ks01_bsp_set_amp_mute(true);
     ks01_bsp_set_dac_reset(false);
 
@@ -571,11 +612,18 @@ int main(void) {
         __asm volatile("vmsr fpscr, %0" : : "r"(fpscr));
     }
 
-    /* Boot reached healthy operational state -> clear SNVS crash counter */
+    /* Delay clearing SNVS fault counter until 10 s of healthy uptime so boot-looping WDOG resets reach SDP recovery. */
     ks01_bsp_tempmon_init();
-    ks01_safety_mark_healthy();
+    ks01_thermal_init(&g_dev.thermal);
     uint32_t boot_ms = ks01_millis();
+    bool     boot_marked_healthy = false;
+    bool     therm_amp_muted = false;
+    uint8_t  prev_therm_flags = 0u;
     g_dev.last_ui_activity_ms = boot_ms;
+
+    /* Enable 4.0 s hardware watchdog ONLY in normal mode (never in SDP recovery). */
+    ks01_bsp_wdog_init_4s();
+    uint32_t last_wdog_dma_irq = g_audio_dma.dma_irq_count;
 
     uint32_t last_poll_ms = boot_ms;
     uint32_t last_vol_ms  = boot_ms;
@@ -594,16 +642,37 @@ int main(void) {
 
     for (;;) {
         usb_ks01_task();
+        uint32_t t_other0 = ks01_bsp_dwt_cycles();
         peq_auto_headroom_step(&g_dev.peq);
         peq_loudness_step(&g_dev.peq);
 
         uint32_t now = ks01_millis();
 
+        /* Kick WDOG1 only when both main loop and audio DMA ISR are alive. */
+        {
+            uint32_t cur_dma_irq = g_audio_dma.dma_irq_count;
+            if (cur_dma_irq != last_wdog_dma_irq) {
+                last_wdog_dma_irq = cur_dma_irq;
+                ks01_bsp_wdog_kick();
+            }
+        }
+        if (!boot_marked_healthy && (now - boot_ms) >= 10000u) {
+            boot_marked_healthy = true;
+            ks01_safety_mark_healthy();
+        }
+#ifdef OPENKS01_HW_FAULT_TEST
+        if (g_dev.test_hang_requested) {
+            for (;;) {
+                __asm volatile("nop");
+            }
+        }
+#endif
+
         /* Apply deferred ES9038Q2M sample-rate clock divider update + brief mute guard until DPLL relocks */
         if (g_dev.rate_changed_dirty) {
             g_dev.rate_changed_dirty = false;
             g_dev.last_atten = 0xFFu;
-            g_dev.rate_unmute_at_ms = now + 50u;
+            g_dev.rate_unmute_at_ms = now + 120u;
             (void)es9038_set_volume_attenuation(&i2c, 0xFFu);
             (void)es9038_set_sample_rate(&i2c, g_dev.sample_rate_hz);
             if (g_dev.cfg.rate_profile_en) {
@@ -691,24 +760,58 @@ int main(void) {
                     g_dev.dac_chip_id = live_id;
                 }
             }
-            (void)ks01_bsp_tempmon_poll_c(&g_dev.mcu_temp_c);
+            bool t_ok = ks01_bsp_tempmon_poll_c(&g_dev.mcu_temp_c);
+            uint8_t tf = ks01_thermal_step(&g_dev.thermal, t_ok, g_dev.mcu_temp_c);
+            if (tf != prev_therm_flags) {
+                char td[22];
+                if ((tf & KS01_THERM_FLAG_MUTED) != 0u) {
+                    g_dev.last_ui_activity_ms = now;
+                    snprintf(td, sizeof(td), "%dC - COOLING", (int)g_dev.mcu_temp_c);
+                    show_toast(&g_dev, now, "THERMAL MUTE", td);
+                } else if ((tf & KS01_THERM_FLAG_WARN) != 0u && (prev_therm_flags & KS01_THERM_FLAG_WARN) == 0u) {
+                    g_dev.last_ui_activity_ms = now;
+                    snprintf(td, sizeof(td), "DIE TEMP %dC", (int)g_dev.mcu_temp_c);
+                    show_toast(&g_dev, now, "THERMAL WARN", td);
+                } else if ((tf & KS01_THERM_FLAG_INVALID) != 0u && (prev_therm_flags & KS01_THERM_FLAG_INVALID) == 0u) {
+                    g_dev.last_ui_activity_ms = now;
+                    show_toast(&g_dev, now, "TEMP SENSOR", "READ INVALID");
+                }
+                prev_therm_flags = tf;
+            }
+            if ((tf & KS01_THERM_FLAG_MUTED) != 0u) {
+                /* Keep OLED awake and thermal mute banner visible while muted. */
+                g_dev.last_ui_activity_ms = now;
+                char td[22];
+                snprintf(td, sizeof(td), "%dC - COOLING", (int)g_dev.mcu_temp_c);
+                show_toast(&g_dev, now, "THERMAL MUTE", td);
+            }
         }
 
-        /* Silky 0.5 dB / 6 ms analog-feel volume glide (hold mute while DAC DPLL relocks after sample-rate switch) */
+        /* Silky 0.5 dB / 6 ms analog-feel volume glide (hold mute while DAC DPLL relocks or thermal mute active) */
         bool rate_hold = ((int32_t)(g_dev.rate_unmute_at_ms - now) > 0);
-        if (!rate_hold && g_dev.last_atten != g_dev.target_atten && (now - last_vol_ms) >= 6u) {
+        bool therm_muted = ks01_thermal_is_muted(&g_dev.thermal);
+        uint8_t eff_target = therm_muted ? 0xFFu : g_dev.target_atten;
+        if (!therm_muted && therm_amp_muted) {
+            therm_amp_muted = false;
+            ks01_bsp_set_amp_mute(false);
+        }
+        if (!rate_hold && g_dev.last_atten != eff_target && (now - last_vol_ms) >= 6u) {
             last_vol_ms = now;
-            if (g_dev.target_atten == 0xFFu) {
+            if (eff_target == 0xFFu) {
                 g_dev.last_atten = (g_dev.last_atten < 110u) ? (uint8_t)(g_dev.last_atten + 2u) : 0xFFu;
             } else if (g_dev.last_atten == 0xFFu) {
-                g_dev.last_atten = (g_dev.target_atten < 100u) ? 100u : g_dev.target_atten;
-            } else if (g_dev.last_atten < g_dev.target_atten) {
+                g_dev.last_atten = (eff_target < 100u) ? 100u : eff_target;
+            } else if (g_dev.last_atten < eff_target) {
                 g_dev.last_atten++;
             } else {
                 g_dev.last_atten--;
             }
             (void)es9038_set_volume_attenuation(&i2c, g_dev.last_atten);
             peq_update_loudness_atten(&g_dev.peq, g_dev.last_atten);
+        }
+        if (therm_muted && !therm_amp_muted && g_dev.last_atten == 0xFFu) {
+            therm_amp_muted = true;
+            ks01_bsp_set_amp_mute(true);
         }
 
         /* Apply deferred OLED settings (only send I2C for fields that actually changed -> 0 flicker!) */
@@ -762,9 +865,10 @@ int main(void) {
         /* Non-blocking page-by-page ~20 FPS OLED animator with page-diffing + self-heal recovery */
         bool anim_mode = (g_dev.cfg.oled_mode != OLED_MODE_EQ_CURVE);
         bool in_splash = ((int32_t)(splash_until_ms - now) > 0);
-        bool in_menu = g_dev.menu_open;
-        bool in_vol_overlay = !in_menu && ((int32_t)(g_dev.vol_overlay_until_ms - now) > 0);
-        bool in_toast = !in_menu && !in_vol_overlay && ((int32_t)(g_dev.toast_until_ms - now) > 0);
+        bool in_loud_toast = (g_dev.loud_confirm_kind != 0u) && ((int32_t)(g_dev.loud_confirm_until_ms - now) > 0);
+        bool in_menu = g_dev.menu_open && !in_loud_toast;
+        bool in_vol_overlay = !in_menu && !in_loud_toast && ((int32_t)(g_dev.vol_overlay_until_ms - now) > 0);
+        bool in_toast = in_loud_toast || (!in_menu && !in_vol_overlay && ((int32_t)(g_dev.toast_until_ms - now) > 0));
         uint8_t overlay_kind = in_menu ? 3u : (in_vol_overlay ? 1u : (in_toast ? 2u : 0u));
         static bool s_flush_err = false;
         if (oled_flush_idx < OLED_PAGES) {
@@ -783,11 +887,13 @@ int main(void) {
                     s_prev_valid = false;
                     if (++s_oled_err_streak >= 6u) {
                         s_oled_err_streak = 0u;
+                        ks01_bsp_wdog_kick();
                         lpi2c3_rt1052_init(250000u);
                         (void)oled_init(&g_dev.oled, &i2c);
                         (void)oled_set_brightness(&g_dev.oled, &i2c, g_dev.cfg.oled_brightness);
                         (void)oled_set_flip_180(&g_dev.oled, &i2c, g_dev.cfg.oled_flip_180 != 0u);
                         (void)oled_set_power(&g_dev.oled, &i2c, g_dev.cfg.oled_enabled != 0u);
+                        ks01_bsp_wdog_kick();
                     }
                     g_dev.oled_dirty = true;
                 } else {
@@ -1003,22 +1109,41 @@ int main(void) {
 
         if (g_dev.save_flash_requested) {
             g_dev.save_flash_requested = false;
+            ks01_bsp_wdog_kick();
             save_config_to_nor(&g_dev.cfg);
+            ks01_bsp_wdog_kick();
             g_dev.oled_dirty = true;
         }
 
         if (g_dev.reboot_requested) {
+            /* Let the HID 0x7F OK reply finish transmitting before resetting USB. */
+            uint32_t t0 = ks01_millis();
+            while ((ks01_millis() - t0) < 20u) {
+                usb_ks01_task();
+            }
             lpi2c3_set_yield_cb(0);
             ks01_bsp_set_amp_mute(true);
             audio_dma_stop(&g_audio_dma);
             flexio2_audio_stop_clean(&g_audio);
+            ks01_bsp_set_dac_reset(false);
             oled_clear(&g_dev.oled);
-            oled_draw_text(&g_dev.oled, 0u, 10u, "BOOTLOADER MODE");
-            oled_draw_text(&g_dev.oled, 2u, 10u, "NXP SDP 1FC9:0130");
-            oled_draw_text(&g_dev.oled, 3u, 10u, "READY FOR UPDATE");
+            oled_draw_text(&g_dev.oled, 0u, 10u, "REBOOTING TO");
+            oled_draw_text(&g_dev.oled, 2u, 10u, "BOOTLOADER MODE");
             (void)oled_set_power(&g_dev.oled, &i2c, true);
             (void)oled_flush_burst(&g_dev.oled, &i2c);
-            enter_bootloader_on_ocram_stack();
+            /* Re-arm SNVS LPGPR right before SYSRESETREQ so warm boot enters SDP
+             * recovery cleanly with peripherals (including WDOG1) reset. */
+            ks01_safety_request_bootloader_reboot();
+            __asm volatile("cpsid i");
+            __asm volatile("dsb" ::: "memory");
+            (*(volatile uint32_t *)0xE000ED0Cu) = 0x05FA0004u; /* SCB_AIRCR SYSRESETREQ */
+            for (;;) {
+                __asm volatile("nop");
+            }
+        }
+        {
+            uint16_t other_us = ks01_cycles_to_us_sat(ks01_bsp_dwt_cycles() - t_other0);
+            if (other_us > g_dev.max_main_other_us) g_dev.max_main_other_us = other_us;
         }
     }
 }

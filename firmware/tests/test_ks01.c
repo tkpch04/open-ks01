@@ -432,12 +432,352 @@ static void test_sdp_recovery_protocol(void) {
     assert(rep.rep4[0] == 0x09 && rep.rep4[1] == 0xD0 && rep.rep4[2] == 0x0D && rep.rep4[3] == 0x90);
 }
 
+static void test_dsp_load_permille_and_hid(void) {
+    /* 48 kHz, 6 frames -> budget = 49,500 cycles; 4,950 cycles = 100 permille (10.0%) */
+    assert(ks01_dsp_cycles_to_permille(4950u, 6u, 48000u) == 100u);
+    /* 384 kHz, 48 frames -> budget = 49,500 cycles; 24,750 cycles = 500 permille (50.0%) */
+    assert(ks01_dsp_cycles_to_permille(24750u, 48u, 384000u) == 500u);
+    /* 768 kHz, 96 frames -> budget = 49,500 cycles; 39,600 cycles = 800 permille (80.0%) */
+    assert(ks01_dsp_cycles_to_permille(39600u, 96u, 768000u) == 800u);
+    assert(ks01_dsp_cycles_to_permille(1000u, 0u, 48000u) == 0u);
+    assert(ks01_cycles_to_us_sat(39600u) == 100u);
+    assert(ks01_cycles_to_us_sat(0xFFFFFFFFu) == 65535u);
+
+    ks01_device_state_t dev;
+    ks01_device_init_state(&dev, NULL);
+    dev.dsp_load_valid = true;
+    dev.dsp_load_avg_q4 = 123u << 4; /* 12.3% */
+    dev.dsp_load_peak_pm = 456u;     /* 45.6% */
+    dev.dsp_load_peak_frames = 48u;
+    dev.max_audio_gap_us = 2345u;
+    dev.max_tud_task_us = 180u;
+    dev.max_hid_cb_us = 75u;
+    dev.max_main_other_us = 410u;
+
+    uint8_t req[KS01_HID_PAYLOAD_LEN] = { HID_CMD_GET_EXT_STATUS };
+    uint8_t resp[KS01_HID_PAYLOAD_LEN] = { 0 };
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0);
+    assert((resp[5] & KS01_CAP_DSP_LOAD) != 0u);
+    assert((resp[5] & KS01_CAP_TIMING) != 0u);
+    uint16_t avg_pm = (uint16_t)(resp[32] | ((uint16_t)resp[33] << 8));
+    uint16_t peak_pm = (uint16_t)(resp[34] | ((uint16_t)resp[35] << 8));
+    assert(avg_pm == 123u);
+    assert(peak_pm == 456u);
+    assert((uint16_t)(resp[36] | ((uint16_t)resp[37] << 8)) == 2345u);
+    assert((uint16_t)(resp[38] | ((uint16_t)resp[39] << 8)) == 180u);
+    assert((uint16_t)(resp[40] | ((uint16_t)resp[41] << 8)) == 75u);
+    assert((uint16_t)(resp[42] | ((uint16_t)resp[43] << 8)) == 410u);
+    assert((uint16_t)(resp[44] | ((uint16_t)resp[45] << 8)) == 48u);
+    /* Peak and timing counters reset to 0 on read */
+    assert(dev.dsp_load_peak_pm == 0u);
+    assert(dev.dsp_load_peak_frames == 0u);
+    assert(dev.max_audio_gap_us == 0u);
+    assert(dev.max_tud_task_us == 0u);
+    assert(dev.max_hid_cb_us == 0u);
+    assert(dev.max_main_other_us == 0u);
+}
+
+static void test_single_band_crossfade_and_coalesce(void) {
+    const uint32_t fs = 48000u;
+    peq_engine_t single_eng, full_eng;
+    peq_init(&single_eng, fs);
+    peq_init(&full_eng, fs);
+
+    /* Configure active bands BEFORE (1) and AFTER (8, 10, 12) the changed band (4) */
+    peq_band_cfg_t init_bands[PEQ_NUM_BANDS];
+    memcpy(init_bands, single_eng.cfg, sizeof(init_bands));
+    init_bands[1]  = (peq_band_cfg_t){ PEQ_BAND_LOWSHELF,  PEQ_CH_BOTH,  100.0f,  3.0f, 0.71f };
+    init_bands[4]  = (peq_band_cfg_t){ PEQ_BAND_PEAK,      PEQ_CH_BOTH,  200.0f,  6.0f, 1.50f };
+    init_bands[8]  = (peq_band_cfg_t){ PEQ_BAND_PEAK,      PEQ_CH_BOTH, 1000.0f, -4.0f, 2.00f };
+    init_bands[10] = (peq_band_cfg_t){ PEQ_BAND_PEAK,      PEQ_CH_BOTH, 4000.0f,  5.0f, 1.80f };
+    init_bands[12] = (peq_band_cfg_t){ PEQ_BAND_HIGHSHELF, PEQ_CH_BOTH, 8000.0f, -3.0f, 0.71f };
+
+    for (uint8_t i = 0; i < PEQ_NUM_BANDS; ++i) {
+        peq_set_band(&single_eng, i, init_bands[i]);
+        peq_set_band(&full_eng, i, init_bands[i]);
+    }
+    peq_reset_state(&single_eng);
+    peq_reset_state(&full_eng);
+
+    /* Warm up both engines with identical 2-tone signal (250 Hz + 2000 Hz) */
+    float buf_s[96 * 2], buf_f[96 * 2];
+    uint32_t sample_idx = 0u;
+    for (int blk = 0; blk < 40; ++blk) {
+        for (int n = 0; n < 96; ++n) {
+            double t = (double)(sample_idx + (uint32_t)n) / (double)fs;
+            float x = (float)(0.25 * sin(2.0 * 3.14159265358979323846 * 250.0 * t)
+                            + 0.25 * sin(2.0 * 3.14159265358979323846 * 2000.0 * t));
+            buf_s[n * 2] = x; buf_s[n * 2 + 1] = x;
+            buf_f[n * 2] = x; buf_f[n * 2 + 1] = x;
+        }
+        peq_process_stereo_f32(&single_eng, buf_s, 96u);
+        peq_process_stereo_f32(&full_eng, buf_f, 96u);
+        sample_idx += 96u;
+    }
+
+    /* 1. Trigger a big freq jump + type change on band 4 (with active bands 8, 10, 12 after it) */
+    peq_band_cfg_t target_b4 = { PEQ_BAND_HIGHSHELF, PEQ_CH_BOTH, 2000.0f, -6.0f, 0.90f };
+    peq_set_band(&single_eng, 4u, target_b4);
+    assert(single_eng.swap_phase == 0u);
+    assert(single_eng.band_fade_active && single_eng.band_fade_idx == 4u);
+
+    peq_band_cfg_t full_bands[PEQ_NUM_BANDS];
+    memcpy(full_bands, init_bands, sizeof(full_bands));
+    full_bands[4] = target_b4;
+    peq_stage_slot_swap(&full_eng, full_bands, 0.0f, true, 0.0f, true, false, 0u);
+    assert(full_eng.swap_phase == 1u);
+
+    /* Process through the transition and verify no large step pops and matching steady-state */
+    float prev_s = buf_s[95 * 2];
+    float prev_f = buf_f[95 * 2];
+    float max_step_s = 0.0f, max_step_f = 0.0f;
+    for (int blk = 0; blk < 40; ++blk) {
+        for (int n = 0; n < 96; ++n) {
+            double t = (double)(sample_idx + (uint32_t)n) / (double)fs;
+            float x = (float)(0.25 * sin(2.0 * 3.14159265358979323846 * 250.0 * t)
+                            + 0.25 * sin(2.0 * 3.14159265358979323846 * 2000.0 * t));
+            buf_s[n * 2] = x; buf_s[n * 2 + 1] = x;
+            buf_f[n * 2] = x; buf_f[n * 2 + 1] = x;
+        }
+        peq_process_stereo_f32(&single_eng, buf_s, 96u);
+        peq_process_stereo_f32(&full_eng, buf_f, 96u);
+        for (int n = 0; n < 96; ++n) {
+            float ds = fabsf(buf_s[n * 2] - prev_s);
+            float df = fabsf(buf_f[n * 2] - prev_f);
+            if (ds > max_step_s) max_step_s = ds;
+            if (df > max_step_f) max_step_f = df;
+            prev_s = buf_s[n * 2];
+            prev_f = buf_f[n * 2];
+        }
+        sample_idx += 96u;
+    }
+    assert(!single_eng.band_fade_active && full_eng.swap_phase == 0u);
+    assert(max_step_s < 0.25f && max_step_f < 0.25f);
+    /* Steady-state after fade must match full-chain reference (including bands 8, 10, 12 after band 4) */
+    float max_diff = 0.0f;
+    for (int n = 0; n < 96; ++n) {
+        float d = fabsf(buf_s[n * 2] - buf_f[n * 2]);
+        if (d > max_diff) max_diff = d;
+    }
+    assert(max_diff < 1e-4f);
+
+    /* 2. Fast repeated updates during an active fade must coalesce without resetting band_fade_rem */
+    peq_set_band(&single_eng, 4u, (peq_band_cfg_t){ PEQ_BAND_PEAK, PEQ_CH_BOTH, 120.0f, 6.0f, 1.50f });
+    assert(single_eng.band_fade_active);
+    uint32_t tot = single_eng.band_fade_total;
+    /* Advance halfway through the fade */
+    for (int n = 0; n < 96; ++n) {
+        double t = (double)(sample_idx + (uint32_t)n) / (double)fs;
+        float x = (float)(0.25 * sin(2.0 * 3.14159265358979323846 * 250.0 * t)
+                        + 0.25 * sin(2.0 * 3.14159265358979323846 * 2000.0 * t));
+        buf_s[n * 2] = x; buf_s[n * 2 + 1] = x;
+    }
+    peq_process_stereo_f32(&single_eng, buf_s, 96u);
+    sample_idx += 96u;
+    uint32_t rem_mid = single_eng.band_fade_rem;
+    assert(rem_mid < tot && rem_mid > 0u);
+
+    /* Fire 5 rapid updates mid-fade: rem must NOT reset, only latest (5000 Hz) applied next */
+    const float rapid_freqs[5] = { 400.0f, 800.0f, 1500.0f, 3000.0f, 5000.0f };
+    for (int k = 0; k < 5; ++k) {
+        peq_set_band(&single_eng, 4u, (peq_band_cfg_t){ PEQ_BAND_PEAK, PEQ_CH_BOTH, rapid_freqs[k], 5.0f, 1.40f });
+        assert(single_eng.band_fade_rem == rem_mid);
+        assert((single_eng.band_fade_pend_mask & (1u << 4)) != 0u);
+    }
+
+    /* Reference engine directly at 5000 Hz */
+    peq_engine_t ref_eng;
+    peq_init(&ref_eng, fs);
+    for (uint8_t i = 0; i < PEQ_NUM_BANDS; ++i) {
+        peq_set_band(&ref_eng, i, init_bands[i]);
+    }
+    peq_set_band(&ref_eng, 4u, (peq_band_cfg_t){ PEQ_BAND_PEAK, PEQ_CH_BOTH, 5000.0f, 5.0f, 1.40f });
+    peq_reset_state(&ref_eng);
+
+    prev_s = buf_s[95 * 2];
+    float max_burst_step = 0.0f;
+    for (int blk = 0; blk < 30; ++blk) {
+        for (int n = 0; n < 96; ++n) {
+            double t = (double)(sample_idx + (uint32_t)n) / (double)fs;
+            float x = (float)(0.25 * sin(2.0 * 3.14159265358979323846 * 250.0 * t)
+                            + 0.25 * sin(2.0 * 3.14159265358979323846 * 5000.0 * t));
+            buf_s[n * 2] = x; buf_s[n * 2 + 1] = x;
+            buf_f[n * 2] = x; buf_f[n * 2 + 1] = x;
+        }
+        peq_process_stereo_f32(&single_eng, buf_s, 96u);
+        peq_process_stereo_f32(&ref_eng, buf_f, 96u);
+        for (int n = 0; n < 96; ++n) {
+            float ds = fabsf(buf_s[n * 2] - prev_s);
+            if (ds > max_burst_step) max_burst_step = ds;
+            prev_s = buf_s[n * 2];
+        }
+        sample_idx += 96u;
+    }
+    assert(!single_eng.band_fade_active && single_eng.band_fade_pend_mask == 0u);
+    assert(max_burst_step < 0.40f);
+    max_diff = 0.0f;
+    for (int n = 0; n < 96; ++n) {
+        float d = fabsf(buf_s[n * 2] - buf_f[n * 2]);
+        if (d > max_diff) max_diff = d;
+    }
+    assert(max_diff < 1e-4f);
+
+    /* 3. Full-chain swap coalescing: mid-fade band edit must not reset swap_rem */
+    peq_set_preamp(&full_eng, 0.0f, false);
+    assert(full_eng.swap_phase == 1u);
+    peq_process_stereo_f32(&full_eng, buf_f, 96u);
+    uint32_t swap_mid = full_eng.swap_rem;
+    assert(swap_mid > 0u && swap_mid < full_eng.swap_total);
+    peq_set_band(&full_eng, 4u, (peq_band_cfg_t){ PEQ_BAND_PEAK, PEQ_CH_BOTH, 1000.0f, 3.0f, 1.0f });
+    assert(full_eng.swap_rem == swap_mid);
+    assert(full_eng.full_swap_pending);
+
+    /* 4. Entering DSD mid-band-fade clears band_fade_active & pend_mask */
+    peq_set_band(&single_eng, 4u, (peq_band_cfg_t){ PEQ_BAND_PEAK, PEQ_CH_BOTH, 150.0f, 6.0f, 1.4f });
+    assert(single_eng.band_fade_active);
+    peq_set_band(&single_eng, 4u, (peq_band_cfg_t){ PEQ_BAND_PEAK, PEQ_CH_BOTH, 900.0f, 4.0f, 1.4f });
+    assert(single_eng.band_fade_pend_mask != 0u);
+    peq_set_dsd_bypass(&single_eng, true);
+    assert(!single_eng.band_fade_active && single_eng.band_fade_pend_mask == 0u);
+    peq_set_dsd_bypass(&single_eng, false);
+
+    /* 5. Band edit while PEQ is off updates immediately with no idle band_fade_active */
+    single_eng.enabled = false;
+    single_eng.pending_enabled = false;
+    peq_set_band(&single_eng, 4u, (peq_band_cfg_t){ PEQ_BAND_LOWSHELF, PEQ_CH_BOTH, 250.0f, 5.0f, 0.71f });
+    assert(!single_eng.band_fade_active && single_eng.band_fade_pend_mask == 0u);
+    single_eng.enabled = true;
+    single_eng.pending_enabled = true;
+
+    /* 6. Preset switch arriving mid-band-fade preserves old_band_fade_active continuously */
+    for (int n = 0; n < 96; ++n) {
+        double t = (double)(sample_idx + (uint32_t)n) / (double)fs;
+        float x = (float)(0.25 * sin(2.0 * 3.14159265358979323846 * 250.0 * t));
+        buf_s[n * 2] = x; buf_s[n * 2 + 1] = x;
+    }
+    peq_process_stereo_f32(&single_eng, buf_s, 96u);
+    sample_idx += 96u;
+    peq_set_band(&single_eng, 4u, (peq_band_cfg_t){ PEQ_BAND_PEAK, PEQ_CH_BOTH, 2500.0f, -5.0f, 1.5f });
+    assert(single_eng.band_fade_active);
+    for (int n = 0; n < 96; ++n) {
+        double t = (double)(sample_idx + (uint32_t)n) / (double)fs;
+        float x = (float)(0.25 * sin(2.0 * 3.14159265358979323846 * 250.0 * t));
+        buf_s[n * 2] = x; buf_s[n * 2 + 1] = x;
+    }
+    peq_process_stereo_f32(&single_eng, buf_s, 96u);
+    sample_idx += 96u;
+    assert(single_eng.band_fade_active);
+    peq_stage_slot_swap(&single_eng, init_bands, 0.0f, true, 0.0f, true, false, 0u);
+    assert(single_eng.swap_phase == 1u);
+    assert(!single_eng.band_fade_active);
+    assert(single_eng.old_band_fade_active && single_eng.old_band_fade_idx == 4u);
+    prev_s = buf_s[95 * 2];
+    float max_mid_step = 0.0f;
+    for (int blk = 0; blk < 20; ++blk) {
+        for (int n = 0; n < 96; ++n) {
+            double t = (double)(sample_idx + (uint32_t)n) / (double)fs;
+            float x = (float)(0.25 * sin(2.0 * 3.14159265358979323846 * 250.0 * t));
+            buf_s[n * 2] = x; buf_s[n * 2 + 1] = x;
+        }
+        peq_process_stereo_f32(&single_eng, buf_s, 96u);
+        for (int n = 0; n < 96; ++n) {
+            float ds = fabsf(buf_s[n * 2] - prev_s);
+            if (ds > max_mid_step) max_mid_step = ds;
+            prev_s = buf_s[n * 2];
+        }
+        sample_idx += 96u;
+    }
+    assert(single_eng.swap_phase == 0u && !single_eng.old_band_fade_active);
+    assert(max_mid_step < 0.35f);
+
+    /* 7. Hardware button loud jump calculation (with & without Auto-HR trim) */
+    ks01_device_state_t dev;
+    ks01_device_init_state(&dev, NULL);
+    dev.cfg.peq_enabled = 1u;
+    dev.cfg.active_slot = 0u;
+    dev.cfg.slots[0].preamp_x10 = -30; /* -3.0 dB */
+    dev.cfg.slots[0].auto_headroom = 0u;
+    dev.cfg.slots[1].preamp_x10 = 0;   /*  0.0 dB */
+    assert(fabsf(ks01_peq_toggle_jump_db(&dev) - 3.0f) < 1e-4f);
+    assert(fabsf(ks01_slot_switch_jump_db(&dev, 1u) - 3.0f) < 1e-4f);
+    dev.cfg.slots[0].auto_headroom = 1u;
+    dev.peq.auto_trim_db = -5.5f;
+    assert(fabsf(ks01_peq_toggle_jump_db(&dev) - 5.5f) < 1e-4f);
+    assert(fabsf(ks01_slot_switch_jump_db(&dev, 1u) - 5.5f) < 1e-4f);
+    dev.cfg.peq_enabled = 0u;
+    assert(ks01_peq_toggle_jump_db(&dev) == 0.0f);
+    assert(ks01_slot_switch_jump_db(&dev, 1u) == 0.0f);
+}
+
+static void test_thermal_guard(void) {
+    ks01_thermal_guard_t tg;
+    ks01_thermal_init(&tg);
+
+    /* Normal operating temp 55 C: no flags */
+    for (int i = 0; i < 5; ++i) {
+        assert(ks01_thermal_step(&tg, true, 55) == 0u);
+    }
+
+    /* 78 C for 2 s (below 3 s debounce) -> still clear; 3rd second -> WARN */
+    assert(ks01_thermal_step(&tg, true, 78) == 0u);
+    assert(ks01_thermal_step(&tg, true, 78) == 0u);
+    assert(ks01_thermal_step(&tg, true, 78) == KS01_THERM_FLAG_WARN);
+
+    /* Hysteresis: 74 C does not clear WARN */
+    for (int i = 0; i < 5; ++i) {
+        assert(ks01_thermal_step(&tg, true, 74) == KS01_THERM_FLAG_WARN);
+    }
+
+    /* 85 C for 3 s -> MUTED + WARN */
+    assert(ks01_thermal_step(&tg, true, 85) == KS01_THERM_FLAG_WARN);
+    assert(ks01_thermal_step(&tg, true, 85) == KS01_THERM_FLAG_WARN);
+    assert(ks01_thermal_step(&tg, true, 85) == (KS01_THERM_FLAG_WARN | KS01_THERM_FLAG_MUTED));
+
+    /* Hysteresis: 79 C keeps MUTED */
+    for (int i = 0; i < 5; ++i) {
+        assert(ks01_thermal_is_muted(&tg));
+        (void)ks01_thermal_step(&tg, true, 79);
+    }
+    assert(ks01_thermal_is_muted(&tg));
+
+    /* 78 C for 3 s clears MUTED, keeps WARN */
+    assert(ks01_thermal_step(&tg, true, 78) == (KS01_THERM_FLAG_WARN | KS01_THERM_FLAG_MUTED));
+    assert(ks01_thermal_step(&tg, true, 78) == (KS01_THERM_FLAG_WARN | KS01_THERM_FLAG_MUTED));
+    assert(ks01_thermal_step(&tg, true, 78) == KS01_THERM_FLAG_WARN);
+
+    /* 73 C for 3 s clears WARN */
+    assert(ks01_thermal_step(&tg, true, 73) == KS01_THERM_FLAG_WARN);
+    assert(ks01_thermal_step(&tg, true, 73) == KS01_THERM_FLAG_WARN);
+    assert(ks01_thermal_step(&tg, true, 73) == 0u);
+
+    /* Invalid sensor for 5 s -> INVALID flag only, never false-mutes */
+    for (int i = 0; i < 4; ++i) {
+        assert(ks01_thermal_step(&tg, false, 0) == 0u);
+    }
+    assert(ks01_thermal_step(&tg, false, 0) == KS01_THERM_FLAG_INVALID);
+    assert(!ks01_thermal_is_muted(&tg));
+    assert(ks01_thermal_step(&tg, true, 55) == 0u);
+
+    /* GET_EXT_STATUS[46] carries thermal flags */
+    ks01_device_state_t dev;
+    ks01_device_init_state(&dev, NULL);
+    dev.thermal.flags = KS01_THERM_FLAG_WARN | KS01_THERM_FLAG_MUTED;
+    uint8_t req[KS01_HID_PAYLOAD_LEN] = { 0 };
+    uint8_t resp[KS01_HID_PAYLOAD_LEN] = { 0 };
+    req[0] = HID_CMD_GET_EXT_STATUS;
+    assert(ks01_hid_handle_packet(&dev, req, resp) == 0);
+    assert(resp[46] == (KS01_THERM_FLAG_WARN | KS01_THERM_FLAG_MUTED));
+}
+
 int main(void) {
     test_peq_dsp_and_limiter();
     test_dac_oled_and_config();
     test_safety_boot_and_hid();
     test_audio_pll_and_dma();
     test_sdp_recovery_protocol();
+    test_dsp_load_permille_and_hid();
+    test_single_band_crossfade_and_coalesce();
+    test_thermal_guard();
     printf("All OpenKS01 advanced firmware host tests PASSED.\n");
     return 0;
 }

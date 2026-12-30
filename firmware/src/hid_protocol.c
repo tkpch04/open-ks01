@@ -54,6 +54,43 @@ uint8_t ks01_rate_tier(uint32_t fs_hz) {
     return 0u;
 }
 
+uint16_t ks01_dsp_cycles_to_permille(uint32_t cycles, uint32_t frames, uint32_t fs_hz) {
+    if (frames == 0u || fs_hz == 0u) return 0u;
+    /* Core clock is Boot ROM default 396 MHz (startup_mimxrt1052.c SYST_RVR = 396000 - 1) */
+    uint64_t budget = ((uint64_t)frames * 396000000ULL) / (uint64_t)fs_hz;
+    if (budget == 0u) return 0u;
+    uint64_t pm = ((uint64_t)cycles * 1000ULL) / budget;
+    return (pm > 65535ULL) ? 65535u : (uint16_t)pm;
+}
+
+uint16_t ks01_cycles_to_us_sat(uint32_t cycles) {
+    uint32_t us = cycles / 396u;
+    return (us > 65535u) ? 65535u : (uint16_t)us;
+}
+
+static float effective_slot_preamp_db(const ks01_device_state_t *dev, uint8_t slot_idx) {
+    if (!dev || slot_idx >= KS01_PRESET_SLOTS) return 0.0f;
+    const ks01_preset_slot_t *s = &dev->cfg.slots[slot_idx];
+    float pre = (float)s->preamp_x10 / 10.0f;
+    if (s->auto_headroom && slot_idx == dev->cfg.active_slot && dev->peq.auto_trim_db < pre) {
+        return dev->peq.auto_trim_db;
+    }
+    return pre;
+}
+
+float ks01_peq_toggle_jump_db(const ks01_device_state_t *dev) {
+    if (!dev || !dev->cfg.peq_enabled) return 0.0f;
+    float eff = effective_slot_preamp_db(dev, dev->cfg.active_slot);
+    return (eff < 0.0f) ? -eff : 0.0f;
+}
+
+float ks01_slot_switch_jump_db(const ks01_device_state_t *dev, uint8_t next_slot) {
+    if (!dev || !dev->cfg.peq_enabled || next_slot >= KS01_PRESET_SLOTS) return 0.0f;
+    float cur_eff = effective_slot_preamp_db(dev, dev->cfg.active_slot);
+    float next_pre = (float)dev->cfg.slots[next_slot].preamp_x10 / 10.0f;
+    return (next_pre > cur_eff) ? (next_pre - cur_eff) : 0.0f;
+}
+
 void ks01_device_apply_rate_profile(ks01_device_state_t *dev) {
     if (!dev || !dev->cfg.rate_profile_en) return;
     uint8_t tier = ks01_rate_tier(dev->sample_rate_hz);
@@ -220,6 +257,22 @@ int ks01_hid_handle_packet(
         resp[14] = dev->cfg.prof_dpll[2];
         resp[15] = dev->cfg.active_slot;
         memcpy(&resp[16], slot->name, 16u);
+        uint16_t avg_pm = dev->dsp_load_valid ? (uint16_t)(dev->dsp_load_avg_q4 >> 4) : 0u;
+        uint16_t peak_pm = dev->dsp_load_peak_pm;
+        wr_u16(&resp[32], avg_pm);
+        wr_u16(&resp[34], peak_pm);
+        dev->dsp_load_peak_pm = 0u;
+        wr_u16(&resp[36], dev->max_audio_gap_us);
+        wr_u16(&resp[38], dev->max_tud_task_us);
+        wr_u16(&resp[40], dev->max_hid_cb_us);
+        wr_u16(&resp[42], dev->max_main_other_us);
+        wr_u16(&resp[44], dev->dsp_load_peak_frames);
+        resp[46] = dev->thermal.flags;
+        dev->max_audio_gap_us = 0u;
+        dev->max_tud_task_us = 0u;
+        dev->max_hid_cb_us = 0u;
+        dev->max_main_other_us = 0u;
+        dev->dsp_load_peak_frames = 0u;
         return 0;
 
     case HID_CMD_SET_PEQ_BAND: {
@@ -466,6 +519,17 @@ int ks01_hid_handle_packet(
         }
         resp[1] = 2u;
         return -1;
+
+#ifdef OPENKS01_HW_FAULT_TEST
+    case 0x7Eu:
+        /* Test-only WDOG1 hang trigger (compiled out of all release builds). */
+        if (req[1] == 0xFAu && req[2] == 0x17u && req[3] == 0x7Eu && req[4] == 0x57u) {
+            dev->test_hang_requested = true;
+            return 0;
+        }
+        resp[1] = 2u;
+        return -1;
+#endif
 
     default:
         resp[1] = 0xFFu;

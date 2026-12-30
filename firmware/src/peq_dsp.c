@@ -187,23 +187,48 @@ static void peq_snap_staged_targets(peq_engine_t *peq) {
     }
 }
 
-static void peq_trigger_swap(peq_engine_t *peq) {
-    /* Snapshot currently playing path into old_* only when starting a fresh crossfade */
-    if (peq->swap_phase == 0u) {
-        peq->old_enabled = peq->enabled;
-        peq->old_soft_clip = peq->soft_clip;
-        peq->old_crossfeed = peq->crossfeed;
-        peq->old_width = peq->stereo_width;
-        peq->old_gain_l = peq->gain_l;
-        peq->old_gain_r = peq->gain_r;
-        peq->old_xfeed_alpha = peq->xfeed_alpha;
-        peq->old_xfeed_mix = peq->xfeed_mix;
-        peq->old_xfeed_norm = peq->xfeed_norm;
-        peq->old_xfeed_lp[0] = peq->xfeed_lp[0];
-        peq->old_xfeed_lp[1] = peq->xfeed_lp[1];
-        memcpy(peq->old_bq, peq->bq, sizeof(peq->old_bq));
-        memcpy(peq->old_loud_bq, peq->loud_bq, sizeof(peq->old_loud_bq));
+static void peq_start_band_fade(peq_engine_t *peq, uint8_t idx) {
+    if (idx >= PEQ_NUM_BANDS) return;
+    peq->band_fade_old = peq->bq[idx];
+    compute_biquad(&peq->bq[idx], &peq->cfg[idx], peq->sample_rate_hz, 0u);
+    peq->bq[idx].z1[0] = 0.0; peq->bq[idx].z2[0] = 0.0;
+    peq->bq[idx].z1[1] = 0.0; peq->bq[idx].z2[1] = 0.0;
+    peq->band_fade_idx = idx;
+    peq->band_fade_total = swap_samples_for_fs(peq->sample_rate_hz);
+    peq->band_fade_rem = peq->band_fade_total;
+    peq->band_fade_active = true;
+    if (peq->auto_headroom) {
+        peq->auto_headroom_dirty = true;
     }
+}
+
+static void peq_trigger_swap(peq_engine_t *peq) {
+    if (peq->swap_phase == 1u) {
+        peq->full_swap_pending = true;
+        return;
+    }
+    /* Preserve any in-progress single-band blend on the old bank so full swap stays continuous */
+    peq->old_band_fade_active = peq->band_fade_active;
+    peq->old_band_fade_idx = peq->band_fade_idx;
+    peq->old_band_fade_rem = peq->band_fade_rem;
+    peq->old_band_fade_total = peq->band_fade_total;
+    peq->old_band_fade_old = peq->band_fade_old;
+    peq->band_fade_active = false;
+    peq->band_fade_rem = 0u;
+    peq->band_fade_pend_mask = 0u;
+    peq->old_enabled = peq->enabled;
+    peq->old_soft_clip = peq->soft_clip;
+    peq->old_crossfeed = peq->crossfeed;
+    peq->old_width = peq->stereo_width;
+    peq->old_gain_l = peq->gain_l;
+    peq->old_gain_r = peq->gain_r;
+    peq->old_xfeed_alpha = peq->xfeed_alpha;
+    peq->old_xfeed_mix = peq->xfeed_mix;
+    peq->old_xfeed_norm = peq->xfeed_norm;
+    peq->old_xfeed_lp[0] = peq->xfeed_lp[0];
+    peq->old_xfeed_lp[1] = peq->xfeed_lp[1];
+    memcpy(peq->old_bq, peq->bq, sizeof(peq->old_bq));
+    memcpy(peq->old_loud_bq, peq->loud_bq, sizeof(peq->old_loud_bq));
     /* Immediately load staged targets onto the new bank (starts at crossfade weight 0.0!) */
     peq_snap_staged_targets(peq);
     peq->swap_total = swap_samples_for_fs(peq->sample_rate_hz);
@@ -271,8 +296,22 @@ static void recompute_all(peq_engine_t *peq) {
 
 void peq_reset_state(peq_engine_t *peq) {
     peq->swap_phase = 0u;
+    peq->full_swap_pending = false;
     peq->swap_rem = 0u;
+    peq->band_fade_active = false;
+    peq->band_fade_rem = 0u;
+    peq->band_fade_pend_mask = 0u;
+    peq->old_band_fade_active = false;
+    peq->old_band_fade_rem = 0u;
     peq_snap_staged_targets(peq);
+}
+
+void peq_set_dsd_bypass(peq_engine_t *peq, bool bypass) {
+    if (!peq) return;
+    if (bypass && !peq->dsd_bypass) {
+        peq_reset_state(peq);
+    }
+    peq->dsd_bypass = bypass;
 }
 
 void peq_init(peq_engine_t *peq, uint32_t sample_rate_hz) {
@@ -314,15 +353,32 @@ void peq_set_band(peq_engine_t *peq, uint8_t idx, peq_band_cfg_t cfg) {
     peq_band_cfg_t prev = peq->cfg[idx];
     peq->cfg[idx] = cfg;
 
-    /* Type or channel change or big frequency jump (>25%) uses clean micro-fade swap instead of pole sweep! */
+    /* Type or channel change or big frequency jump (>25%) uses single-band parallel crossfade */
     bool type_changed = (prev.type != cfg.type || prev.ch != cfg.ch) && (peq->bq[idx].active || fabs((double)cfg.gain_db) >= 1e-4);
     float f_lo = (prev.freq_hz < cfg.freq_hz) ? prev.freq_hz : cfg.freq_hz;
     float f_hi = (prev.freq_hz > cfg.freq_hz) ? prev.freq_hz : cfg.freq_hz;
     bool big_freq_jump = peq->bq[idx].active && (f_lo > 1.0f) && ((f_hi / f_lo) > 1.25f);
 
-    if (peq->swap_phase == 1u || type_changed || big_freq_jump) {
+    if (peq->swap_phase == 1u) {
         compute_biquad(&peq->bq[idx], &peq->cfg[idx], peq->sample_rate_hz, 2u);
-        peq_trigger_swap(peq);
+        peq->full_swap_pending = true;
+    } else if (!peq->enabled || peq->dsd_bypass) {
+        peq->band_fade_active = false;
+        peq->band_fade_rem = 0u;
+        peq->band_fade_pend_mask = 0u;
+        compute_biquad(&peq->bq[idx], &peq->cfg[idx], peq->sample_rate_hz, 0u);
+        peq->bq[idx].z1[0] = 0.0; peq->bq[idx].z2[0] = 0.0;
+        peq->bq[idx].z1[1] = 0.0; peq->bq[idx].z2[1] = 0.0;
+    } else if (peq->band_fade_active) {
+        if (idx == peq->band_fade_idx || type_changed || big_freq_jump) {
+            /* Coalesce while fade is running; keep staged tb0..ta2 current for Auto-HR/reset */
+            compute_biquad(&peq->bq[idx], &peq->cfg[idx], peq->sample_rate_hz, 2u);
+            peq->band_fade_pend_mask |= (uint16_t)(1u << idx);
+        } else {
+            compute_biquad(&peq->bq[idx], &peq->cfg[idx], peq->sample_rate_hz, 1u);
+        }
+    } else if (type_changed || big_freq_jump) {
+        peq_start_band_fade(peq, idx);
     } else {
         compute_biquad(&peq->bq[idx], &peq->cfg[idx], peq->sample_rate_hz, 1u);
     }
@@ -626,6 +682,56 @@ static void apply_stereo_width_smooth(peq_engine_t *peq, float *interleaved, siz
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((optimize("O3")))
 #endif
+static void run_biquad_fade(
+    peq_biquad_t *old_bq,
+    peq_biquad_t *new_bq,
+    float *interleaved,
+    size_t frames,
+    uint32_t *rem_io,
+    uint32_t total,
+    bool *active_io
+) {
+#ifndef OPENKS01_HOST_TEST
+    __attribute__((section(".dtcm_bss"), aligned(32)))
+#endif
+    static float s_band_old_buf[192 * 2];
+    size_t pos = 0u;
+    while (pos < frames) {
+        if (!*active_io) {
+            run_biquad(new_bq, &interleaved[pos * 2u], frames - pos);
+            break;
+        }
+        size_t chunk = frames - pos;
+        if (chunk > 192u) chunk = 192u;
+        if (*rem_io > 0u && (size_t)(*rem_io) < chunk) {
+            chunk = (size_t)(*rem_io);
+        }
+        float *cur = &interleaved[pos * 2u];
+        memcpy(s_band_old_buf, cur, chunk * 2u * sizeof(float));
+        run_biquad(old_bq, s_band_old_buf, chunk);
+        run_biquad(new_bq, cur, chunk);
+
+        const float inv_tot = (total > 0u) ? (1.0f / (float)total) : 1.0f;
+        uint32_t rem = *rem_io;
+        for (size_t n = 0; n < chunk; ++n) {
+            rem = (rem > 0u) ? (rem - 1u) : 0u;
+            float t = 1.0f - (float)rem * inv_tot;
+            float w = t * t * (3.0f - 2.0f * t);
+            float w_old = 1.0f - w;
+            cur[n * 2u]      = s_band_old_buf[n * 2u]      * w_old + cur[n * 2u]      * w;
+            cur[n * 2u + 1u] = s_band_old_buf[n * 2u + 1u] * w_old + cur[n * 2u + 1u] * w;
+        }
+        *rem_io = rem;
+        pos += chunk;
+        if (rem == 0u) {
+            *active_io = false;
+        }
+    }
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
 static void peq_process_chunk(peq_engine_t *peq, float *interleaved, size_t frames) {
     const bool do_peq = peq->enabled;
     const bool do_loud = (peq->loud_bq[0].active || peq->loud_bq[1].active);
@@ -662,7 +768,40 @@ static void peq_process_chunk(peq_engine_t *peq, float *interleaved, size_t fram
             peq->gain_smooth_rem = rem;
         }
         for (uint8_t b = 0; b < PEQ_NUM_BANDS; ++b) {
-            run_biquad(&peq->bq[b], interleaved, frames);
+            if (peq->band_fade_active && b == peq->band_fade_idx) {
+                size_t pos = 0u;
+                while (pos < frames) {
+                    if (!peq->band_fade_active || peq->band_fade_idx != b) {
+                        run_biquad(&peq->bq[b], &interleaved[pos * 2u], frames - pos);
+                        break;
+                    }
+                    size_t step = frames - pos;
+                    if (peq->band_fade_rem > 0u && (size_t)peq->band_fade_rem < step) {
+                        step = (size_t)peq->band_fade_rem;
+                    }
+                    run_biquad_fade(
+                        &peq->band_fade_old,
+                        &peq->bq[b],
+                        &interleaved[pos * 2u],
+                        step,
+                        &peq->band_fade_rem,
+                        peq->band_fade_total,
+                        &peq->band_fade_active
+                    );
+                    pos += step;
+                    if (!peq->band_fade_active && peq->band_fade_pend_mask != 0u) {
+                        for (uint8_t k = 0; k < PEQ_NUM_BANDS; ++k) {
+                            if (peq->band_fade_pend_mask & (uint16_t)(1u << k)) {
+                                peq->band_fade_pend_mask &= (uint16_t)~(1u << k);
+                                peq_start_band_fade(peq, k);
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else {
+                run_biquad(&peq->bq[b], interleaved, frames);
+            }
         }
     }
 
@@ -726,7 +865,19 @@ static void peq_process_old_chunk(peq_engine_t *peq, float *interleaved, size_t 
             interleaved[n * 2u + 1u] *= gr;
         }
         for (uint8_t b = 0; b < PEQ_NUM_BANDS; ++b) {
-            run_biquad(&peq->old_bq[b], interleaved, frames);
+            if (peq->old_band_fade_active && b == peq->old_band_fade_idx) {
+                run_biquad_fade(
+                    &peq->old_band_fade_old,
+                    &peq->old_bq[b],
+                    interleaved,
+                    frames,
+                    &peq->old_band_fade_rem,
+                    peq->old_band_fade_total,
+                    &peq->old_band_fade_active
+                );
+            } else {
+                run_biquad(&peq->old_bq[b], interleaved, frames);
+            }
         }
     }
 
@@ -829,6 +980,10 @@ void peq_process_stereo_f32(peq_engine_t *peq, float *interleaved, size_t frames
         pos += chunk;
         if (peq->swap_rem == 0u) {
             peq->swap_phase = 0u;
+            if (peq->full_swap_pending) {
+                peq->full_swap_pending = false;
+                peq_trigger_swap(peq);
+            }
         }
     }
 }

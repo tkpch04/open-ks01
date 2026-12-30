@@ -88,9 +88,11 @@ void audio_clock_configure_pll4(uint32_t sample_rate_hz) {
         REG32(CCM_ANALOG_PLL_AUDIO_DENOM) = p.denom;
         /* Keep BYPASS=1 while locking: POST_DIV_SELECT=0 (/4), ENABLE=1, DIV_SELECT=p.div_select */
         REG32(CCM_ANALOG_PLL_AUDIO) = (1u << 16) | (1u << 13) | (uint32_t)p.div_select;
+        ks01_bsp_wdog_kick();
         for (volatile uint32_t t = 0; t < 1000000u; ++t) {
             if (REG32(CCM_ANALOG_PLL_AUDIO) & (1u << 31)) break;
         }
+        ks01_bsp_wdog_kick();
         /* Clear bypass once locked */
         REG32(CCM_ANALOG_PLL_AUDIO) &= ~(1u << 16);
         s_last_pll_hz = p.pll_out_hz;

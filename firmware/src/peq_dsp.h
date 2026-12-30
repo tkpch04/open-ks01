@@ -56,8 +56,20 @@ typedef struct {
     uint8_t        loudness_pct;     /* 0=Off, 100=Full ISO 226 compensation */
     uint8_t        loudness_atten;   /* Last DAC attenuation in 0.5 dB steps */
     uint8_t        swap_phase;       /* 0=idle, 1=parallel linear crossfade old->new */
+    bool           full_swap_pending;
     uint32_t       swap_rem;
     uint32_t       swap_total;
+    bool           band_fade_active; /* Single-band parallel crossfade (1 extra biquad, not full chain) */
+    uint8_t        band_fade_idx;
+    uint16_t       band_fade_pend_mask;
+    uint32_t       band_fade_rem;
+    uint32_t       band_fade_total;
+    peq_biquad_t   band_fade_old;
+    bool           old_band_fade_active; /* Preserves in-progress band blend if full swap interrupts it */
+    uint8_t        old_band_fade_idx;
+    uint32_t       old_band_fade_rem;
+    uint32_t       old_band_fade_total;
+    peq_biquad_t   old_band_fade_old;
     bool           old_enabled;
     bool           old_soft_clip;
     uint8_t        old_crossfeed;
@@ -99,6 +111,7 @@ typedef struct {
 void peq_init(peq_engine_t *peq, uint32_t sample_rate_hz);
 void peq_load_preset_flat(peq_engine_t *peq);
 void peq_set_sample_rate(peq_engine_t *peq, uint32_t sample_rate_hz);
+void peq_set_dsd_bypass(peq_engine_t *peq, bool bypass);
 void peq_set_band(peq_engine_t *peq, uint8_t idx, peq_band_cfg_t cfg);
 void peq_set_preamp(peq_engine_t *peq, float preamp_db, bool enabled);
 void peq_set_balance_and_limiter(peq_engine_t *peq, float balance_db, bool soft_clip);

@@ -6,18 +6,21 @@
 #include "flash_config.h"
 #include "oled_ssd1306.h"
 #include "peq_dsp.h"
+#include "thermal_guard.h"
 #include <stdbool.h>
 #include <stdint.h>
 
 #define KS01_HID_PAYLOAD_LEN 63u
-#define KS01_FW_VERSION      47u
+#define KS01_FW_VERSION      49u
 #define KS01_CAP_LR_PEQ      0x01u
 #define KS01_CAP_WIDTH       0x02u
 #define KS01_CAP_LOUDNESS    0x04u
 #define KS01_CAP_RATE_PROF   0x08u
 #define KS01_CAP_OLED_MENU   0x10u
 #define KS01_CAP_SLOT_RENAME 0x20u
-#define KS01_CAP_ALL         0x3Fu
+#define KS01_CAP_DSP_LOAD    0x40u
+#define KS01_CAP_TIMING      0x80u
+#define KS01_CAP_ALL         0xFFu
 
 typedef enum {
     HID_CMD_GET_STATUS         = 0x01,
@@ -64,16 +67,31 @@ typedef struct {
     uint32_t             vol_overlay_until_ms;
     uint32_t             toast_until_ms;
     uint32_t             rate_unmute_at_ms;
+    uint8_t              loud_confirm_kind;   /* 0=none, 1=peq_off, 2=cycle_preset */
+    uint8_t              loud_confirm_target;
+    uint32_t             loud_confirm_until_ms;
     char                 toast_title[22];
     char                 toast_detail[22];
     uint8_t              dac_chip_id;
     int8_t               dac_init_rc;
     int8_t               oled_init_rc;
     int8_t               mcu_temp_c;
+    ks01_thermal_guard_t thermal;
+#ifdef OPENKS01_HW_FAULT_TEST
+    bool                 test_hang_requested;
+#endif
     uint8_t              last_atten;
     uint8_t              target_atten;
     uint32_t             usb_rx_frames;
     uint32_t             usb_audio_peak;
+    uint32_t             dsp_load_avg_q4;
+    uint16_t             dsp_load_peak_pm;
+    uint16_t             dsp_load_peak_frames;
+    bool                 dsp_load_valid;
+    uint16_t             max_audio_gap_us;
+    uint16_t             max_tud_task_us;
+    uint16_t             max_hid_cb_us;
+    uint16_t             max_main_other_us;
     float                live_peak_l;
     float                live_peak_r;
     float                spec_buf[64];
@@ -86,9 +104,13 @@ typedef struct {
     const ks01_i2c_ops_t *i2c;
 } ks01_device_state_t;
 
-uint8_t ks01_atten_to_pct(uint8_t atten);
-uint8_t ks01_pct_to_atten(uint8_t pct);
-uint8_t ks01_rate_tier(uint32_t fs_hz);
+uint8_t  ks01_atten_to_pct(uint8_t atten);
+uint8_t  ks01_pct_to_atten(uint8_t pct);
+uint8_t  ks01_rate_tier(uint32_t fs_hz);
+uint16_t ks01_dsp_cycles_to_permille(uint32_t cycles, uint32_t frames, uint32_t fs_hz);
+uint16_t ks01_cycles_to_us_sat(uint32_t cycles);
+float    ks01_peq_toggle_jump_db(const ks01_device_state_t *dev);
+float    ks01_slot_switch_jump_db(const ks01_device_state_t *dev, uint8_t next_slot);
 void ks01_device_init_state(ks01_device_state_t *dev, const ks01_i2c_ops_t *i2c);
 void ks01_device_apply_config(ks01_device_state_t *dev);
 void ks01_device_apply_rate_profile(ks01_device_state_t *dev);

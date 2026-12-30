@@ -7,6 +7,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CORE_SRCS
     src/bsp_ks01.c
     src/safety_boot.c
+    src/thermal_guard.c
     src/flash_config.c
     src/lpi2c3_rt1052.c
     src/es9038q2m.c
@@ -22,6 +23,17 @@ set(CORE_SRCS
 )
 
 if(CMAKE_CROSSCOMPILING)
+    option(OPENKS01_HW_FAULT_TEST "Build test-only firmware with lowered thermal limits and WDOG hang trigger" OFF)
+    option(OPENKS01_ALLOW_TEST_ONLY_BUILD "Explicit opt-in required alongside OPENKS01_HW_FAULT_TEST" OFF)
+    if(OPENKS01_HW_FAULT_TEST AND NOT OPENKS01_ALLOW_TEST_ONLY_BUILD)
+        message(FATAL_ERROR "OPENKS01_HW_FAULT_TEST requires -DOPENKS01_ALLOW_TEST_ONLY_BUILD=ON and must never be used for releases")
+    endif()
+
+    set(FW_TARGET_NAME open_ks01)
+    if(OPENKS01_HW_FAULT_TEST)
+        set(FW_TARGET_NAME open_ks01_fault_test)
+    endif()
+
     set(TUSB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tinyusb/src)
     set(TUSB_SRCS
         ${TUSB_DIR}/tusb.c
@@ -37,21 +49,24 @@ if(CMAKE_CROSSCOMPILING)
     target_include_directories(tinyusb_rt1052 PUBLIC ${TUSB_DIR} src)
     target_compile_options(tinyusb_rt1052 PRIVATE -Wno-unused-parameter)
 
-    add_executable(open_ks01.elf
+    add_executable(${FW_TARGET_NAME}.elf
         src/startup_mimxrt1052.c
         ${CORE_SRCS}
         src/main.c
     )
-    target_include_directories(open_ks01.elf PRIVATE src ${TUSB_DIR})
-    target_compile_options(open_ks01.elf PRIVATE -Wall -Wextra -Werror)
-    target_link_options(open_ks01.elf PRIVATE
+    target_include_directories(${FW_TARGET_NAME}.elf PRIVATE src ${TUSB_DIR})
+    target_compile_options(${FW_TARGET_NAME}.elf PRIVATE -Wall -Wextra -Werror)
+    if(OPENKS01_HW_FAULT_TEST)
+        target_compile_definitions(${FW_TARGET_NAME}.elf PRIVATE OPENKS01_HW_FAULT_TEST=1)
+    endif()
+    target_link_options(${FW_TARGET_NAME}.elf PRIVATE
         -T${CMAKE_CURRENT_SOURCE_DIR}/linker/mimxrt1052_itcm.ld
-        -Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/open_ks01.map
+        -Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/${FW_TARGET_NAME}.map
     )
-    target_link_libraries(open_ks01.elf PRIVATE tinyusb_rt1052 m)
-    add_custom_command(TARGET open_ks01.elf POST_BUILD
-        COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:open_ks01.elf> ${CMAKE_CURRENT_BINARY_DIR}/open_ks01.bin
-        COMMAND ${CMAKE_SIZE} $<TARGET_FILE:open_ks01.elf>
+    target_link_libraries(${FW_TARGET_NAME}.elf PRIVATE tinyusb_rt1052 m)
+    add_custom_command(TARGET ${FW_TARGET_NAME}.elf POST_BUILD
+        COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${FW_TARGET_NAME}.elf> ${CMAKE_CURRENT_BINARY_DIR}/${FW_TARGET_NAME}.bin
+        COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${FW_TARGET_NAME}.elf>
     )
 else()
     add_executable(test_ks01 ${CORE_SRCS} tests/test_ks01.c)

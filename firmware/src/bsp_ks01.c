@@ -45,7 +45,7 @@ static void ks01_bsp_ungate_clocks(void) {
     REG32(CCM_CCGR0) |= (3u << 30);                         /* GPIO2 */
     REG32(CCM_CCGR1) |= (3u << 26) | (3u << 30);            /* GPIO1, GPIO5 */
     REG32(CCM_CCGR2) |= (3u << 4)  | (3u << 10) | (3u << 12); /* IOMUXC_SNVS, LPI2C3, OCOTP */
-    REG32(CCM_CCGR3) |= (3u << 0);                          /* FLEXIO2 */
+    REG32(CCM_CCGR3) |= (3u << 0) | (3u << 16);             /* FLEXIO2, WDOG1 */
     REG32(CCM_CCGR4) |= (3u << 2)  | (3u << 4);             /* IOMUXC, IOMUXC_GPR */
     REG32(CCM_CCGR5) |= (3u << 6)  | (3u << 8) | (3u << 10);/* DMA, SNVS_HP, SNVS_LP */
     REG32(CCM_CCGR6) |= (3u << 0)  | (3u << 10);            /* USBOH3, FLEXSPI */
@@ -117,6 +117,23 @@ void ks01_bsp_init_pins(void) {
     }
 }
 
+/* Cortex-M7 DWT cycle counter (396 MHz Boot ROM core clock, unchanged) */
+#define COREDEBUG_DEMCR  0xE000EDFCu
+#define DWT_CTRL_ADDR    0xE0001000u
+#define DWT_CYCCNT_ADDR  0xE0001004u
+#define DWT_LAR_ADDR     0xE0001FB0u
+
+void ks01_bsp_dwt_init(void) {
+    REG32(COREDEBUG_DEMCR) |= (1u << 24); /* TRCENA */
+    REG32(DWT_LAR_ADDR) = 0xC5ACCE55u;    /* Unlock Cortex-M7 DWT registers */
+    REG32(DWT_CYCCNT_ADDR) = 0u;
+    REG32(DWT_CTRL_ADDR) |= 1u;           /* CYCCNTENA */
+}
+
+uint32_t ks01_bsp_dwt_cycles(void) {
+    return REG32(DWT_CYCCNT_ADDR);
+}
+
 /* MIMXRT1052 On-Die TEMPMON (0x400D8180) + OCOTP_ANA1 factory calibration (0x401F44E0) */
 #define TEMPMON_TEMPSENSE0      0x400D8180u
 #define TEMPMON_TEMPSENSE0_SET  0x400D8184u
@@ -177,6 +194,46 @@ void ks01_bsp_set_amp_mute(bool muted) {
     REG32(KS01_GPIO1_BASE + (muted ? 0x84u : 0x88u)) = KS01_GPIO1_AMP_MUTE_MASK;
 }
 
+/* MIMXRT1052 WDOG1 (0x400B8000, IRQ 92) + SRC_SRSR (0x400F8008) */
+#define WDOG1_WCR_REG   (*(volatile uint16_t *)0x400B8000u)
+#define WDOG1_WSR_REG   (*(volatile uint16_t *)0x400B8002u)
+#define WDOG1_WICR_REG  (*(volatile uint16_t *)0x400B8006u)
+#define SRC_SRSR_REG    (*(volatile uint32_t *)0x400F8008u)
+#define NVIC_ISER2_REG  (*(volatile uint32_t *)0xE000E108u)
+#define NVIC_IPR92_REG  (*(volatile uint8_t  *)0xE000E45Cu)
+
+void ks01_bsp_wdog_kick(void) {
+    WDOG1_WSR_REG = 0x5555u;
+    WDOG1_WSR_REG = 0xAAAAu;
+}
+
+void ks01_bsp_wdog_init_4s(void) {
+    /* Pre-timeout interrupt 0.5 s before hard reset (WIE=1, WICT=1) */
+    WDOG1_WICR_REG = (uint16_t)((1u << 15) | (1u << 14) | 1u);
+    NVIC_IPR92_REG = 0u; /* Highest priority so mute runs even if lower IRQs stall */
+    NVIC_ISER2_REG = (1u << 28); /* IRQ 92 = WDOG1_IRQn */
+
+    /* WT=7 -> (7+1)*0.5 s = 4.0 s; keep SRS=1, WDA=1, SRE=1; enable WDT=1, WDE=1, WDBG=1, WDZST=1 */
+    WDOG1_WCR_REG = (uint16_t)((7u << 8) | 0x7Fu);
+    ks01_bsp_wdog_kick();
+}
+
+bool ks01_bsp_consume_wdog_reset_flag(void) {
+    uint32_t srsr = SRC_SRSR_REG;
+    if ((srsr & (1u << 4)) != 0u) {
+        SRC_SRSR_REG = (1u << 4); /* W1C WDOG_RST_B */
+        return true;
+    }
+    return false;
+}
+
+void WDOG1_IRQHandler(void) {
+    /* Clear interrupt flag and mute amp + reset DAC 500 ms before hard reset to avoid pops. */
+    WDOG1_WICR_REG = (uint16_t)(1u << 14);
+    ks01_bsp_set_amp_mute(true);
+    ks01_bsp_set_dac_reset(false);
+}
+
 bool ks01_recovery_button_held(void) {
     /* Debounced active-low check: GPIO1_IO02 must stay LOW across 16 consecutive samples */
     for (uint32_t s = 0; s < 16u; ++s) {
@@ -210,10 +267,15 @@ void ks01_enter_usb_recovery_bootloader(void) {
 #else
 
 void ks01_bsp_init_pins(void) {}
+void ks01_bsp_dwt_init(void) {}
+uint32_t ks01_bsp_dwt_cycles(void) { return 0u; }
 void ks01_bsp_tempmon_init(void) {}
 bool ks01_bsp_tempmon_poll_c(int8_t *out_c) { if (out_c) *out_c = 38; return true; }
 void ks01_bsp_set_dac_reset(bool released) { (void)released; }
 void ks01_bsp_set_amp_mute(bool muted) { (void)muted; }
+void ks01_bsp_wdog_init_4s(void) {}
+void ks01_bsp_wdog_kick(void) {}
+bool ks01_bsp_consume_wdog_reset_flag(void) { return false; }
 bool ks01_recovery_button_held(void) { return false; }
 uint8_t ks01_bsp_read_buttons(void) { return 0u; }
 uint32_t ks01_millis(void) { return 0u; }

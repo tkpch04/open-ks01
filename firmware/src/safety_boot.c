@@ -12,6 +12,9 @@ static inline void lpgpr_write(uint32_t v) { REG32(KS01_SNVS_LPGPR_ADDR) = v; }
 #endif
 
 ks01_boot_reason_t ks01_safety_check_boot(void) {
+    /* Clear WDOG_RST_B reset latch in SRC_SRSR; fault counter below handles boot-loop recovery. */
+    (void)ks01_bsp_consume_wdog_reset_flag();
+
     if (ks01_recovery_button_held()) {
         return KS01_BOOT_RECOVERY_BUTTON;
     }

@@ -39,10 +39,15 @@ typedef struct {
 } ks01_i2c_ops_t;
 
 void     ks01_bsp_init_pins(void);
+void     ks01_bsp_dwt_init(void);
+uint32_t ks01_bsp_dwt_cycles(void);
 void     ks01_bsp_tempmon_init(void);
 bool     ks01_bsp_tempmon_poll_c(int8_t *out_c);
 void     ks01_bsp_set_dac_reset(bool released);
 void     ks01_bsp_set_amp_mute(bool muted);
+void     ks01_bsp_wdog_init_4s(void);
+void     ks01_bsp_wdog_kick(void);
+bool     ks01_bsp_consume_wdog_reset_flag(void);
 bool     ks01_recovery_button_held(void);
 uint8_t  ks01_bsp_read_buttons(void);
 uint32_t ks01_millis(void);

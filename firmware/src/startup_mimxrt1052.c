@@ -1,3 +1,4 @@
+#include "bsp_ks01.h"
 #include "safety_boot.h"
 #include <stdint.h>
 
@@ -33,6 +34,7 @@ void DMA1_DMA17_IRQHandler(void)          __attribute__((weak, alias("Default_Ha
 void LPUART1_IRQHandler(void)             __attribute__((weak, alias("Default_Handler")));
 void LPI2C3_IRQHandler(void)              __attribute__((weak, alias("Default_Handler")));
 void GPIO1_Combined_0_15_IRQHandler(void) __attribute__((weak, alias("Default_Handler")));
+void WDOG1_IRQHandler(void)               __attribute__((weak, alias("Default_Handler")));
 void USB_OTG1_IRQHandler(void)            __attribute__((weak, alias("Default_Handler")));
 
 typedef void (*irq_fn_t)(void);
@@ -64,6 +66,7 @@ const irq_fn_t g_vectors[16 + 120] = {
     [16 + 20]  = LPUART1_IRQHandler,
     [16 + 30]  = LPI2C3_IRQHandler,
     [16 + 80]  = GPIO1_Combined_0_15_IRQHandler,
+    [16 + 92]  = WDOG1_IRQHandler,
     [16 + 113] = USB_OTG1_IRQHandler,
 };
 
@@ -200,7 +203,10 @@ void Reset_Handler(void) {
 }
 
 void Fault_Recovery_Handler(void) {
-    /* Record fault in SNVS LPGPR so 3 consecutive crashes auto-enter USB Recovery */
+    /* Mute amp and reset DAC immediately to avoid a loud pop on fault reset. */
+    ks01_bsp_set_amp_mute(true);
+    ks01_bsp_set_dac_reset(false);
+    /* Record fault in SRC_GPR4 so 3 consecutive crashes auto-enter USB Recovery. */
     ks01_safety_record_fault();
     SCB_AIRCR = 0x05FA0004u; /* SYSRESETREQ */
     for (;;) {

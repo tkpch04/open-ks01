@@ -18,6 +18,8 @@ OCRAM_BSS static bool                   g_in_recovery = false;
 OCRAM_BSS static sdp_state_t            g_sdp;
 OCRAM_BSS static sdp_reply_t            g_sdp_pending_rep;
 static uint32_t                         g_current_fs = 48000u;
+static uint32_t                         g_last_audio_read_cyc = 0u;
+static bool                             g_last_audio_read_valid = false;
 static int16_t                g_uac_vol[3] = { -6400, -6400, -6400 };
 static int8_t                 g_uac_mute[3] = { 0, 0, 0 };
 static uint8_t                g_last_unmuted_atten = 50u;
@@ -101,7 +103,12 @@ bool usb_ks01_send_media_key(uint16_t usage) {
 }
 
 void usb_ks01_task(void) {
+    uint32_t t_tud0 = ks01_bsp_dwt_cycles();
     tud_task();
+    if (g_dev) {
+        uint16_t tud_us = ks01_cycles_to_us_sat(ks01_bsp_dwt_cycles() - t_tud0);
+        if (tud_us > g_dev->max_tud_task_us) g_dev->max_tud_task_us = tud_us;
+    }
     if (g_in_recovery) {
         bool tx_idle = !g_sdp_pending_rep.send_rep4 && !g_sdp_pending_rep.stream_nor_rep4 && tud_hid_n_ready(0);
         if (g_sdp.jump_pending && tx_idle) {
@@ -126,6 +133,17 @@ void usb_ks01_task(void) {
         to_read &= (uint16_t)~7u;
         uint16_t nbytes = tud_audio_read(g_pcm_i32, to_read);
         size_t frames = (size_t)nbytes / 8u;
+        if (frames > 0u) {
+            uint32_t now_cyc = ks01_bsp_dwt_cycles();
+            if (g_last_audio_read_valid) {
+                uint16_t gap_us = ks01_cycles_to_us_sat(now_cyc - g_last_audio_read_cyc);
+                if (gap_us < 25000u && gap_us > g_dev->max_audio_gap_us) {
+                    g_dev->max_audio_gap_us = gap_us;
+                }
+            }
+            g_last_audio_read_cyc = now_cyc;
+            g_last_audio_read_valid = true;
+        }
         g_dev->usb_rx_frames += (uint32_t)frames;
 
         /* Bit-perfect DoP64/128/256 auto-detection (top byte alternates 0x05 / 0xFA at >= 176.4 kHz) */
@@ -155,11 +173,12 @@ void usb_ks01_task(void) {
         bool dop_active = (s_dop_streak >= 8u);
         if (dop_active != g_dev->is_dsd) {
             g_dev->is_dsd = dop_active;
-            g_dev->peq.dsd_bypass = dop_active;
+            peq_set_dsd_bypass(&g_dev->peq, dop_active);
             g_dev->oled_dirty = true;
         }
 
-        if (!dop_active) {
+        if (!dop_active && frames > 0u) {
+            uint32_t t0_cyc = ks01_bsp_dwt_cycles();
             const float inv = 1.0f / 2147483648.0f;
             const bool true_bypass = (
                 !g_dev->peq.enabled &&
@@ -219,6 +238,22 @@ void usb_ks01_task(void) {
                 for (size_t i = 0; i < frames * 2u; ++i) {
                     g_pcm_i32[i] = (int32_t)(g_pcm_f32[i] * 2147483520.0f);
                 }
+            }
+
+            /* Measure DSP audio-block execution time as permille (0.1%) of buffer duration */
+            uint32_t elapsed_cyc = ks01_bsp_dwt_cycles() - t0_cyc;
+            uint16_t pm = ks01_dsp_cycles_to_permille(elapsed_cyc, (uint32_t)frames, g_current_fs);
+            if (!g_dev->dsp_load_valid) {
+                g_dev->dsp_load_avg_q4 = (uint32_t)pm << 4;
+                g_dev->dsp_load_valid = true;
+            } else {
+                int32_t cur_pm = (int32_t)(g_dev->dsp_load_avg_q4 >> 4);
+                int32_t next_q4 = (int32_t)g_dev->dsp_load_avg_q4 + ((int32_t)pm - cur_pm);
+                g_dev->dsp_load_avg_q4 = (next_q4 > 0) ? (uint32_t)next_q4 : 0u;
+            }
+            if (pm > g_dev->dsp_load_peak_pm) {
+                g_dev->dsp_load_peak_pm = pm;
+                g_dev->dsp_load_peak_frames = (frames > 65535u) ? 65535u : (uint16_t)frames;
             }
         }
         if (g_dma) {
@@ -325,6 +360,7 @@ void tud_hid_set_report_cb(
     }
 
     if (!g_dev) return;
+    uint32_t t_hid0 = ks01_bsp_dwt_cycles();
     if (report_id == 0u && bufsize > 1u && buffer[0] == 1u) {
         report_id = 1u;
         buffer++;
@@ -339,6 +375,8 @@ void tud_hid_set_report_cb(
     if (tud_hid_n_ready(0)) {
         tud_hid_n_report(0, report_id ? report_id : 1u, resp, KS01_HID_PAYLOAD_LEN);
     }
+    uint16_t hid_us = ks01_cycles_to_us_sat(ks01_bsp_dwt_cycles() - t_hid0);
+    if (hid_us > g_dev->max_hid_cb_us) g_dev->max_hid_cb_us = hid_us;
 }
 
 /* ---- UAC2 Control Callbacks (Full KS01 spec: PCM 44.1k..768k + DoP64/128/256) ---- */
@@ -399,9 +437,9 @@ void usb_ks01_force_sample_rate(uint32_t new_fs) {
     if (g_dev) {
         g_dev->sample_rate_hz = new_fs;
         g_dev->is_dsd = false;
-        g_dev->peq.dsd_bypass = false;
+        peq_set_dsd_bypass(&g_dev->peq, false);
         g_dev->last_atten = 0xFFu;
-        g_dev->rate_unmute_at_ms = ks01_millis() + 60u;
+        g_dev->rate_unmute_at_ms = ks01_millis() + 120u;
         peq_set_sample_rate(&g_dev->peq, new_fs);
         g_dev->rate_changed_dirty = true;
         g_dev->eq_curve_dirty = true;
@@ -485,6 +523,7 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
     (void)rhport;
     uint8_t alt = (uint8_t)tu_u16_low(p_request->wValue);
     if (alt == 1u) {
+        g_last_audio_read_valid = false;
         if (g_dma) {
             g_dma->wr_idx = g_dma->rd_idx;
             g_dma->priming = 1u;
