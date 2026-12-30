@@ -134,11 +134,11 @@ internal fun MainActivity.renderButtonsTab() {
             if (pos == 4) {
                 showColorPickerSheet("Custom Background Color", Palette.customBg) { picked ->
                     Palette.save(this, 4, Palette.accentIdx, Palette.highContrast, customBgColor = picked)
-                    recreate()
+                    recreatePreservingState()
                 }
             } else {
                 Palette.save(this, pos, Palette.accentIdx, Palette.highContrast)
-                recreate()
+                recreatePreservingState()
             }
         }
     })
@@ -147,7 +147,7 @@ internal fun MainActivity.renderButtonsTab() {
     tabContent.addView(makeValueRow("Custom Background Picker", Palette.hex(Palette.BG)) {
         showColorPickerSheet("Custom Background Color", Palette.BG) { picked ->
             Palette.save(this, 4, Palette.accentIdx, Palette.highContrast, customBgColor = picked)
-            recreate()
+            recreatePreservingState()
         }
     })
     tabContent.addView(makeHairline())
@@ -158,11 +158,11 @@ internal fun MainActivity.renderButtonsTab() {
             if (pos == 6) {
                 showColorPickerSheet("Custom Accent Color", Palette.customAccent) { picked ->
                     Palette.save(this, Palette.mode, 6, Palette.highContrast, customAccentColor = picked)
-                    recreate()
+                    recreatePreservingState()
                 }
             } else {
                 Palette.save(this, Palette.mode, pos, Palette.highContrast)
-                recreate()
+                recreatePreservingState()
             }
         }
     })
@@ -171,14 +171,14 @@ internal fun MainActivity.renderButtonsTab() {
     tabContent.addView(makeValueRow("Custom Accent Picker", Palette.hex(Palette.ACCENT), accentValue = true) {
         showColorPickerSheet("Custom Accent Color", Palette.ACCENT) { picked ->
             Palette.save(this, Palette.mode, 6, Palette.highContrast, customAccentColor = picked)
-            recreate()
+            recreatePreservingState()
         }
     })
     tabContent.addView(makeHairline())
 
     tabContent.addView(makeSwitchRow("High Contrast", Palette.highContrast) { c ->
         Palette.save(this, Palette.mode, Palette.accentIdx, c)
-        recreate()
+        recreatePreservingState()
     })
     tabContent.addView(makeHairline())
 

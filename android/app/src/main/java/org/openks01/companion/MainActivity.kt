@@ -212,12 +212,187 @@ class MainActivity : AppCompatActivity() {
         Ks01Service.statusListener = { st -> uiHandler.post { applyLiveStatusTick(st) } }
         MediaBridgeService.listener = { _ -> uiHandler.post { updateOnboardRow() } }
 
+        val restored = pendingSnapshot != null
+        restoreSessionSnapshot()
         buildRootUi()
         connectAsync(requestPermission = true)
-        if (Updater.shouldShowWelcome(this)) {
+        if (!welcomeShownThisSession && Updater.shouldShowWelcome(this)) {
+            welcomeShownThisSession = true
             uiHandler.post { Updater.showWelcomeDialog(this) }
         }
-        Updater.checkInBackground(this, manual = false)
+        if (!restored) {
+            Updater.checkInBackground(this, manual = false)
+        }
+    }
+
+    internal fun recreatePreservingState() {
+        pendingSnapshot = captureSessionSnapshot()
+        recreate()
+    }
+
+    private fun captureSessionSnapshot(): SessionSnapshot = SessionSnapshot(
+        slots = Array(slots.size) { i ->
+            val s = slots[i]
+            PresetSlot(
+                name = s.name,
+                preampDb = s.preampDb,
+                balanceDb = s.balanceDb,
+                softClip = s.softClip,
+                autoHeadroom = s.autoHeadroom,
+                crossfeed = s.crossfeed,
+                bands = Array(s.bands.size) { j -> s.bands[j].copy() }
+            )
+        },
+        shortSlotNames = shortSlotNames.copyOf(),
+        activeSlot = activeSlot,
+        selectedBand = selectedBand,
+        visibleBands = visibleBands,
+        peqEnabled = peqEnabled,
+        protectSlots = protectSlots,
+        stereoWidthPct = stereoWidthPct,
+        loudnessPct = loudnessPct,
+        rateProfileEn = rateProfileEn,
+        profFilter = profFilter.copyOf(),
+        profDpll = profDpll.copyOf(),
+        fwVersion = fwVersion,
+        flashDirty = flashDirty,
+        liveSampleRateHz = liveSampleRateHz,
+        liveIsDsd = liveIsDsd,
+        liveTempC = liveTempC,
+        liveThermalFlags = liveThermalFlags,
+        liveBitDepth = liveBitDepth,
+        liveStreaming = liveStreaming,
+        liveUnderruns = liveUnderruns,
+        liveLevelValid = liveLevelValid,
+        liveLevelDsd = liveLevelDsd,
+        livePeakL = livePeakL,
+        livePeakR = livePeakR,
+        lastRxFrames = lastRxFrames,
+        hwVolPct = hwVolPct,
+        hwMuted = hwMuted,
+        dacFilter = dacFilter,
+        lastAutoTrimDb = lastAutoTrimDb,
+        dpllBw = dpllBw,
+        antiStandby = antiStandby,
+        thdC2 = thdC2,
+        thdC3 = thdC3,
+        volMode = volMode,
+        maxVol = maxVol,
+        startupVol = startupVol,
+        softRamp = softRamp,
+        oledEnabled = oledEnabled,
+        oledMode = oledMode,
+        oledTimeout = oledTimeout,
+        oledBrightness = oledBrightness,
+        oledFlip = oledFlip,
+        oledMarquee = oledMarquee,
+        btnMap = btnMap.copyOf(),
+        currentTab = currentTab
+    )
+
+    private fun restoreSessionSnapshot() {
+        val snap = pendingSnapshot ?: return
+        pendingSnapshot = null
+        snap.slots.copyInto(slots)
+        snap.shortSlotNames.copyInto(shortSlotNames)
+        activeSlot = snap.activeSlot
+        selectedBand = snap.selectedBand
+        visibleBands = snap.visibleBands
+        peqEnabled = snap.peqEnabled
+        protectSlots = snap.protectSlots
+        stereoWidthPct = snap.stereoWidthPct
+        loudnessPct = snap.loudnessPct
+        rateProfileEn = snap.rateProfileEn
+        snap.profFilter.copyInto(profFilter)
+        snap.profDpll.copyInto(profDpll)
+        fwVersion = snap.fwVersion
+        flashDirty = snap.flashDirty
+        liveSampleRateHz = snap.liveSampleRateHz
+        liveIsDsd = snap.liveIsDsd
+        liveTempC = snap.liveTempC
+        liveThermalFlags = snap.liveThermalFlags
+        liveBitDepth = snap.liveBitDepth
+        liveStreaming = snap.liveStreaming
+        liveUnderruns = snap.liveUnderruns
+        liveLevelValid = snap.liveLevelValid
+        liveLevelDsd = snap.liveLevelDsd
+        livePeakL = snap.livePeakL
+        livePeakR = snap.livePeakR
+        lastRxFrames = snap.lastRxFrames
+        hwVolPct = snap.hwVolPct
+        hwMuted = snap.hwMuted
+        dacFilter = snap.dacFilter
+        lastAutoTrimDb = snap.lastAutoTrimDb
+        dpllBw = snap.dpllBw
+        antiStandby = snap.antiStandby
+        thdC2 = snap.thdC2
+        thdC3 = snap.thdC3
+        volMode = snap.volMode
+        maxVol = snap.maxVol
+        startupVol = snap.startupVol
+        softRamp = snap.softRamp
+        oledEnabled = snap.oledEnabled
+        oledMode = snap.oledMode
+        oledTimeout = snap.oledTimeout
+        oledBrightness = snap.oledBrightness
+        oledFlip = snap.oledFlip
+        oledMarquee = snap.oledMarquee
+        snap.btnMap.copyInto(btnMap)
+        currentTab = snap.currentTab.coerceIn(0, 3)
+    }
+
+    private data class SessionSnapshot(
+        val slots: Array<PresetSlot>,
+        val shortSlotNames: Array<String>,
+        val activeSlot: Int,
+        val selectedBand: Int,
+        val visibleBands: Int,
+        val peqEnabled: Boolean,
+        val protectSlots: Boolean,
+        val stereoWidthPct: Int,
+        val loudnessPct: Int,
+        val rateProfileEn: Boolean,
+        val profFilter: IntArray,
+        val profDpll: IntArray,
+        val fwVersion: Int,
+        val flashDirty: Boolean,
+        val liveSampleRateHz: Long,
+        val liveIsDsd: Boolean,
+        val liveTempC: Int,
+        val liveThermalFlags: Int,
+        val liveBitDepth: Int,
+        val liveStreaming: Boolean?,
+        val liveUnderruns: Long?,
+        val liveLevelValid: Boolean,
+        val liveLevelDsd: Boolean,
+        val livePeakL: Float,
+        val livePeakR: Float,
+        val lastRxFrames: Long?,
+        val hwVolPct: Int,
+        val hwMuted: Boolean,
+        val dacFilter: Int,
+        val lastAutoTrimDb: Float?,
+        val dpllBw: Int,
+        val antiStandby: Boolean,
+        val thdC2: Int,
+        val thdC3: Int,
+        val volMode: Int,
+        val maxVol: Int,
+        val startupVol: Int,
+        val softRamp: Boolean,
+        val oledEnabled: Boolean,
+        val oledMode: Int,
+        val oledTimeout: Int,
+        val oledBrightness: Int,
+        val oledFlip: Boolean,
+        val oledMarquee: Int,
+        val btnMap: IntArray,
+        val currentTab: Int
+    )
+
+    companion object {
+        private var pendingSnapshot: SessionSnapshot? = null
+        private var welcomeShownThisSession = false
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -145,7 +145,8 @@ object Palette {
             HAIRLINE = if (isLight) Color.parseColor("#404044") else Color.parseColor("#6E6E76")
             SECONDARY = if (isLight) Color.parseColor("#222226") else Color.parseColor("#C8C8CE")
         }
-        ACCENT = if (this.accentIdx >= accentInts.size) customAccent else accentInts[this.accentIdx]
+        val rawAccent = if (this.accentIdx >= accentInts.size) customAccent else accentInts[this.accentIdx]
+        ACCENT = readable(rawAccent, BG, 4.5)
     }
 
     fun withAlpha(color: Int, alpha: Int): Int =
