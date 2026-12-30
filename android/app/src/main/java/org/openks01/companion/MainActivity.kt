@@ -596,7 +596,7 @@ class MainActivity : AppCompatActivity() {
                     val now = System.currentTimeMillis()
                     if (now - lastVolSendMs >= 30L) {
                         lastVolSendMs = now
-                        if (volMode == 0) Ks01Service.syncPhoneVolumeFromApp(this@MainActivity, p, false)
+                        if ((volMode and 0x01) == 0) Ks01Service.syncPhoneVolumeFromApp(this@MainActivity, p, false)
                         Ks01Service.usbExec.execute { hid.setHwVolume(p, 0) }
                     }
                 }
@@ -604,7 +604,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     draggingVol = false
                     val p = sb?.progress ?: hwVolPct
-                    if (volMode == 0) Ks01Service.syncPhoneVolumeFromApp(this@MainActivity, p, false)
+                    if ((volMode and 0x01) == 0) Ks01Service.syncPhoneVolumeFromApp(this@MainActivity, p, false)
                     Ks01Service.usbExec.execute {
                         hid.setHwVolume(p, 0)
                         Ks01Service.refreshNotification()
@@ -641,7 +641,7 @@ class MainActivity : AppCompatActivity() {
                 updateVolumeRow()
                 val v = hwVolPct
                 val m = if (hwMuted) 1 else 0
-                if (volMode == 0) Ks01Service.syncPhoneVolumeFromApp(this@MainActivity, v, hwMuted)
+                if ((volMode and 0x01) == 0) Ks01Service.syncPhoneVolumeFromApp(this@MainActivity, v, hwMuted)
                 Ks01Service.usbExec.execute {
                     hid.setHwVolume(v, m)
                     Ks01Service.refreshNotification()

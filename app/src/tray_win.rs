@@ -123,8 +123,8 @@ mod imp {
                 show_main_window();
                 return false;
             }
-            // Intentionally leak mutex handle for process lifetime so OS releases it on exit.
-            core::mem::forget(_h);
+            // Keep mutex handle leaked for process lifetime so OS releases it on exit.
+            let _ = _h;
             true
         }
     }

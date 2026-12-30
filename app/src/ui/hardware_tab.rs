@@ -194,9 +194,26 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             ui.end_row();
 
             ui.label(egui::RichText::new("Volume Mode").color(crate::theme::dim()));
-            ui.horizontal(|ui| {
-                vol_changed |= ui.radio_value(&mut app.vol_mode, 0, "Synced OS Volume").changed();
-                vol_changed |= ui.radio_value(&mut app.vol_mode, 1, "Independent HW").changed();
+            ui.horizontal_wrapped(|ui| {
+                let mut is_indep = (app.vol_mode & 0x01) != 0;
+                let mut is_log = (app.vol_mode & 0x80) != 0;
+                if ui.radio_value(&mut is_indep, false, "Synced OS Volume").changed() {
+                    app.vol_mode = u8::from(is_log) * 0x80;
+                    vol_changed = true;
+                }
+                if ui.radio_value(&mut is_indep, true, "Independent HW").changed() {
+                    app.vol_mode = 0x01 | (u8::from(is_log) * 0x80);
+                    vol_changed = true;
+                }
+                ui.add_space(8.0);
+                if ui
+                    .checkbox(&mut is_log, "Logarithmic (IEM -80 dB)")
+                    .on_hover_text("FW v52+: linear-in-dB curve down to -80 dB for finer control on sensitive IEMs")
+                    .changed()
+                {
+                    app.vol_mode = u8::from(is_indep) | (u8::from(is_log) * 0x80);
+                    vol_changed = true;
+                }
                 ui.add_space(8.0);
                 vol_changed |= ui.checkbox(&mut app.soft_ramp, "Soft Ramp").changed();
             });

@@ -234,7 +234,7 @@ class Ks01UsbHid(private val context: Context) {
         val peqOn = r[6].toInt() != 0
         val preampDb = (bb.getShort(7).toInt() / 10f).coerceIn(-15f, 6f)
         val filter = (r[9].toInt() and 0xFF).coerceIn(0, 6)
-        val volMode = if (r[10].toInt() != 0) 1 else 0
+        val volMode = r[10].toInt() and 0x81
         val maxVol = (r[11].toInt() and 0xFF).coerceIn(10, 100)
         val startVol = (r[12].toInt() and 0xFF).coerceIn(0, 100)
         val oledOn = r[13].toInt() != 0
@@ -448,7 +448,7 @@ class Ks01UsbHid(private val context: Context) {
     fun setVolumeCfg(volMode: Int, maxVolPct: Int, startupVolPct: Int, softRamp: Boolean): Boolean {
         val p = ByteArray(63)
         p[0] = CMD_SET_VOLUME_CFG.toByte()
-        p[1] = volMode.coerceIn(0, 1).toByte()
+        p[1] = (volMode and 0x81).toByte()
         p[2] = maxVolPct.coerceIn(10, 100).toByte()
         p[3] = startupVolPct.coerceIn(0, maxVolPct).toByte()
         p[4] = if (softRamp) 1 else 0

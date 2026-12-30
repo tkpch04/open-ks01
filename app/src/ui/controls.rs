@@ -199,20 +199,37 @@ pub fn precision_slider_ex(
         {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll.abs() > 0.1 {
-                let d_step = if step > 0.0 {
-                    if shift { step } else { step * 2.0 }
+                let acc_id = resp.id.with("scroll_acc");
+                let mut acc = ui.ctx().data(|d| d.get_temp::<f32>(acc_id)).unwrap_or(0.0);
+                // Reset accumulator on direction change so reversal feels immediate
+                if acc * scroll < 0.0 {
+                    acc = 0.0;
+                }
+                acc += scroll;
+                let threshold = if shift { 28.0 } else { 18.0 };
+                let ticks = (acc / threshold).trunc() as i32;
+                let eff_ticks = if ticks != 0 {
+                    acc -= ticks as f32 * threshold;
+                    ticks
+                } else if scroll.abs() >= 10.0 && acc.abs() >= 10.0 {
+                    acc = 0.0;
+                    scroll.signum() as i32
                 } else {
-                    span * if shift { 0.005 } else { 0.02 }
+                    0
                 };
-                let raw = (*value + scroll.signum() * d_step).clamp(lo, hi);
-                let next = if snap_radius > 0.0 && (raw - default_val).abs() <= d_step * 0.4 {
-                    default_val
-                } else {
-                    raw
-                };
-                if (next - *value).abs() > 1e-4 {
-                    *value = next;
-                    changed = true;
+                ui.ctx().data_mut(|d| d.insert_temp(acc_id, acc));
+                if eff_ticks != 0 {
+                    let d_step = if step > 0.0 { step } else { span * if shift { 0.005 } else { 0.01 } };
+                    let raw = (*value + eff_ticks as f32 * d_step).clamp(lo, hi);
+                    let next = if snap_radius > 0.0 && (raw - default_val).abs() <= d_step * 0.4 {
+                        default_val
+                    } else {
+                        raw
+                    };
+                    if (next - *value).abs() > 1e-4 {
+                        *value = next;
+                        changed = true;
+                    }
                 }
                 ui.ctx().input_mut(|i| {
                     i.raw_scroll_delta.y = 0.0;

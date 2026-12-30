@@ -80,7 +80,7 @@ fn serialize_settings(app: &OpenKs01App) -> String {
     s.push_str(&format!("thd_c2={}\n", app.thd_c2));
     s.push_str(&format!("thd_c3={}\n", app.thd_c3));
     s.push_str(&format!("anti_standby={}\n", if app.anti_standby { 1 } else { 0 }));
-    s.push_str(&format!("vol_mode={}\n", app.vol_mode.min(1)));
+    s.push_str(&format!("vol_mode={}\n", app.vol_mode & 0x81));
     s.push_str(&format!("max_vol_pct={}\n", app.max_vol_pct.min(100)));
     s.push_str(&format!("startup_vol_pct={}\n", app.startup_vol_pct.min(100)));
     s.push_str(&format!("soft_ramp={}\n", if app.soft_ramp { 1 } else { 0 }));
@@ -167,7 +167,7 @@ fn apply_settings_text(app: &mut OpenKs01App, txt: &str) -> Result<usize, String
             "thd_c2" => if let Ok(n) = v.parse::<i16>() { app.thd_c2 = n; },
             "thd_c3" => if let Ok(n) = v.parse::<i16>() { app.thd_c3 = n; },
             "anti_standby" => app.anti_standby = as_bool,
-            "vol_mode" => if let Ok(n) = v.parse::<u8>() { app.vol_mode = n.min(1); },
+            "vol_mode" => if let Ok(n) = v.parse::<u8>() { app.vol_mode = n & 0x81; },
             "max_vol_pct" => if let Ok(n) = v.parse::<u8>() { app.max_vol_pct = n.min(100); },
             "startup_vol_pct" => if let Ok(n) = v.parse::<u8>() { app.startup_vol_pct = n.min(100); },
             "soft_ramp" => app.soft_ramp = as_bool,

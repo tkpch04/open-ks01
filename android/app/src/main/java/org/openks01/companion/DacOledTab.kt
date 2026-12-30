@@ -25,10 +25,14 @@ internal fun MainActivity.renderDacOledTab() {
     tabContent.addView(makeSectionLabel("Volume"))
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("Volume Mode", volModeNames.getOrElse(volMode) { "Independent HW" }) {
-        showChoiceSheet("Volume Mode", volModeNames, volMode) { pos ->
-            volMode = pos; sendVolCfgAsync(); renderCurrentTab()
+    tabContent.addView(makeValueRow("Volume Mode", volModeNames.getOrElse(volMode and 0x01) { "Independent HW" }) {
+        showChoiceSheet("Volume Mode", volModeNames, volMode and 0x01) { pos ->
+            volMode = (pos and 0x01) or (volMode and 0x80); sendVolCfgAsync(); renderCurrentTab()
         }
+    })
+    tabContent.addView(makeHairline())
+    tabContent.addView(makeSwitchRow("Logarithmic Curve (IEM -80 dB)", (volMode and 0x80) != 0) { on ->
+        volMode = (volMode and 0x01) or (if (on) 0x80 else 0); sendVolCfgAsync()
     })
     tabContent.addView(makeHairline())
 
@@ -169,7 +173,7 @@ internal fun MainActivity.renderDacOledTab() {
     tabContent.addView(makeSwitchRow("Show Title (Now Playing)", showTitleOn) { c ->
         MediaBridgeService.setShowTitleEnabled(this, c)
         if (c && !MediaBridgeService.isEnabled(this)) {
-            Toast.makeText(this, "Enable OpenKS01 in Notification Access", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Enable OpenKS01 in Notification Access (Android 13+: App Info > ... > Allow restricted settings)", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
         updateOnboardRow()

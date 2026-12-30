@@ -111,14 +111,81 @@ pub fn rotary_knob(
         };
         p.line_segment([ptr_start, ptr_end], Stroke::new(1.8_f32, ptr_col));
 
-        // Numeric values always use primary text color (or dim when bypassed)
-        p.text(
-            Pos2::new(rect.center().x, center.y + r + 5.0),
-            egui::Align2::CENTER_TOP,
-            val_text,
-            egui::FontId::proportional(11.0),
-            if active { crate::theme::text_on_surface() } else { crate::theme::dim_on_surface() },
+        // Numeric values always use primary text color (or dim when bypassed).
+        // Clicking the numeric text opens an inline TextEdit for exact keyboard entry.
+        let edit_id = resp.id.with("knob_edit_active");
+        let buf_id = resp.id.with("knob_edit_buf");
+        let val_rect = egui::Rect::from_min_max(
+            Pos2::new(rect.left() - 4.0, center.y + r + 3.0),
+            Pos2::new(rect.right() + 4.0, center.y + r + 18.0),
         );
+        let editing = ui.ctx().data(|d| d.get_temp::<bool>(edit_id).unwrap_or(false));
+        if editing {
+            let mut buf = ui.ctx().data(|d| d.get_temp::<String>(buf_id)).unwrap_or_else(|| format!("{:.2}", *value));
+            let te_resp = ui.put(
+                val_rect,
+                egui::TextEdit::singleline(&mut buf)
+                    .horizontal_align(egui::Align::Center)
+                    .font(egui::FontId::proportional(11.0))
+                    .margin(egui::Margin::symmetric(1.0, 0.0)),
+            );
+            if !te_resp.has_focus() {
+                te_resp.request_focus();
+            }
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if esc {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(edit_id, false);
+                    d.remove::<String>(buf_id);
+                });
+            } else if enter || te_resp.lost_focus() {
+                let s = buf.trim().to_ascii_lowercase();
+                let (num_str, mult) = if let Some(prefix) = s.strip_suffix("khz").or_else(|| s.strip_suffix('k')) {
+                    (prefix.trim(), 1000.0_f32)
+                } else {
+                    (s.trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '-'), 1.0_f32)
+                };
+                if let Ok(parsed) = num_str.parse::<f32>() {
+                    let next = (parsed * mult).clamp(lo, hi);
+                    if (next - *value).abs() > 1e-4 {
+                        *value = next;
+                        resp.mark_changed();
+                    }
+                }
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(edit_id, false);
+                    d.remove::<String>(buf_id);
+                });
+            } else {
+                ui.ctx().data_mut(|d| d.insert_temp(buf_id, buf));
+            }
+        } else {
+            let val_resp = ui.interact(val_rect, resp.id.with("knob_val_hit"), Sense::click());
+            if val_resp.clicked() {
+                let init_txt = if *value >= 1000.0 && hi > 500.0 {
+                    format!("{:.0}", *value)
+                } else if span > 100.0 {
+                    format!("{:.1}", *value)
+                } else {
+                    format!("{:.2}", *value)
+                };
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(edit_id, true);
+                    d.insert_temp(buf_id, init_txt);
+                });
+            }
+            if val_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            }
+            p.text(
+                Pos2::new(rect.center().x, center.y + r + 5.0),
+                egui::Align2::CENTER_TOP,
+                val_text,
+                egui::FontId::proportional(11.0),
+                if active { crate::theme::text_on_surface() } else { crate::theme::dim_on_surface() },
+            );
+        }
         p.text(
             Pos2::new(rect.center().x, center.y + r + 17.0),
             egui::Align2::CENTER_TOP,

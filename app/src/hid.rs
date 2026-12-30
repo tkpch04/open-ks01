@@ -596,7 +596,7 @@ impl Ks01HidClient {
             is_dsd,
             peq_enabled: r[6] != 0,
             dac_filter: r[9].min(6),
-            vol_mode: u8::from(r[10] != 0),
+            vol_mode: r[10] & 0x81,
             max_vol_pct: r[11].clamp(10, 100),
             startup_vol_pct: r[12].min(100),
             oled_enabled: r[13] != 0,

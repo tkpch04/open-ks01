@@ -83,7 +83,7 @@ class Ks01Service : Service() {
 
     private fun handleOsVolumeChanged() {
         val st = latestStatus ?: return
-        if (st.volMode != 0 || !hid.isConnected) return
+        if ((st.volMode and 0x01) != 0 || !hid.isConnected) return
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         val muted = cur == 0 || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC))
