@@ -204,11 +204,22 @@ size_t audio_dma_push_stereo_i32(audio_dma_engine_t *eng, const int32_t *interle
  */
 void audio_dma_fill_half(audio_dma_engine_t *eng, uint8_t half_idx) {
     if (!eng) return;
+    static int32_t s_fade_l = 0;
+    static int32_t s_fade_r = 0;
     int32_t *dst = &eng->dma_buf[(size_t)(half_idx & 1u) * AUDIO_DMA_HALF * 2u];
     uint32_t avail = eng->wr_idx - eng->rd_idx;
     if (eng->priming) {
         if (avail < eng->prime_frames) {
-            memset(dst, 0, AUDIO_DMA_HALF * 2u * sizeof(int32_t));
+            for (size_t i = 0; i < AUDIO_DMA_HALF; ++i) {
+                if (s_fade_l != 0 || s_fade_r != 0) {
+                    s_fade_l -= (s_fade_l >> 4) + ((s_fade_l > 0) ? 1 : (s_fade_l < 0 ? -1 : 0));
+                    s_fade_r -= (s_fade_r >> 4) + ((s_fade_r > 0) ? 1 : (s_fade_r < 0 ? -1 : 0));
+                    if (s_fade_l > -16 && s_fade_l < 16) s_fade_l = 0;
+                    if (s_fade_r > -16 && s_fade_r < 16) s_fade_r = 0;
+                }
+                dst[i * 2u]      = s_fade_l;
+                dst[i * 2u + 1u] = s_fade_r;
+            }
             return;
         }
         eng->priming = 0u;
@@ -216,12 +227,18 @@ void audio_dma_fill_half(audio_dma_engine_t *eng, uint8_t half_idx) {
     for (size_t i = 0; i < AUDIO_DMA_HALF; ++i) {
         if (eng->rd_idx != eng->wr_idx) {
             uint32_t slot = eng->rd_idx & (AUDIO_RING_FRAMES - 1u);
-            dst[i * 2u]      = eng->ring[slot * 2u];
-            dst[i * 2u + 1u] = eng->ring[slot * 2u + 1u];
+            s_fade_l = eng->ring[slot * 2u];
+            s_fade_r = eng->ring[slot * 2u + 1u];
+            dst[i * 2u]      = s_fade_l;
+            dst[i * 2u + 1u] = s_fade_r;
             eng->rd_idx++;
         } else {
-            dst[i * 2u]      = 0;
-            dst[i * 2u + 1u] = 0;
+            s_fade_l -= (s_fade_l >> 4) + ((s_fade_l > 0) ? 1 : (s_fade_l < 0 ? -1 : 0));
+            s_fade_r -= (s_fade_r >> 4) + ((s_fade_r > 0) ? 1 : (s_fade_r < 0 ? -1 : 0));
+            if (s_fade_l > -16 && s_fade_l < 16) s_fade_l = 0;
+            if (s_fade_r > -16 && s_fade_r < 16) s_fade_r = 0;
+            dst[i * 2u]      = s_fade_l;
+            dst[i * 2u + 1u] = s_fade_r;
             eng->underrun_count++;
             eng->priming = 1u;
         }

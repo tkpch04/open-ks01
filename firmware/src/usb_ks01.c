@@ -60,6 +60,7 @@ OCRAM_BSS static bool                   g_in_recovery = false;
 OCRAM_BSS static sdp_state_t            g_sdp;
 OCRAM_BSS static sdp_reply_t            g_sdp_pending_rep;
 static uint32_t                         g_current_fs = 48000u;
+static int32_t                          g_buf_ema_q4 = 0;
 static uint8_t                          g_active_alt = KS01_UAC2_ALT_PCM32;
 static bool                             g_hw_is_dsd = false;
 static uint8_t                          g_dop_streak = 0u;
@@ -360,13 +361,12 @@ void usb_ks01_task(void) {
         if (g_dma) {
             (void)audio_dma_push_stereo_i32(g_dma, g_pcm_i32, frames);
             /* Smooth EMA-filtered UAC2 HS async feedback (strictly within USB +-976 PPM spec -> 0 Android/Win drops!) */
-            static int32_t s_buf_ema_q4 = 0;
             uint32_t nom = (uint32_t)(((uint64_t)g_current_fs << 16) / 8000u);
             int32_t target = (g_current_fs > 192000u) ? 2048 : ((g_current_fs > 96000u) ? 1536 : 1024);
             int32_t buf = (int32_t)audio_dma_buffered_frames(g_dma);
-            if (s_buf_ema_q4 == 0) s_buf_ema_q4 = buf << 4;
-            s_buf_ema_q4 += (buf - (s_buf_ema_q4 >> 4));
-            int32_t err = target - (s_buf_ema_q4 >> 4);
+            if (g_buf_ema_q4 == 0) g_buf_ema_q4 = buf << 4;
+            g_buf_ema_q4 += (buf - (g_buf_ema_q4 >> 4));
+            int32_t err = target - (g_buf_ema_q4 >> 4);
             int32_t adj = 0;
             if (err > 32)       err -= 32;
             else if (err < -32) err += 32;
@@ -537,6 +537,7 @@ bool tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
 void usb_ks01_force_sample_rate(uint32_t new_fs) {
     if (!is_supported_rate(new_fs) || new_fs == g_current_fs) return;
     g_current_fs = new_fs;
+    g_buf_ema_q4 = 0;
     bool native_dsd = (g_active_alt == KS01_UAC2_ALT_DSD);
     g_dop_streak = 0u;
     g_dop_prev = 0u;
@@ -582,8 +583,8 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
     if (req->bEntityID == UAC2_ENTITY_FEATURE_UNIT && req->bChannelNumber < 3) {
         if (req->bControlSelector == AUDIO_FU_CTRL_MUTE) {
             g_uac_mute[req->bChannelNumber] = ((audio_control_cur_1_t *)pBuff)->bCur;
-            /* In Independent HW mode (vol_mode == 1), ignore OS UAC2 mute so Android/Apple Music never hijacks DAC */
-            if (g_dev && g_dev->cfg.vol_mode == 0u) {
+            /* In Independent HW mode (vol_mode bit 0 == 1), ignore OS UAC2 mute so Android/Apple Music never hijacks DAC */
+            if (g_dev && (g_dev->cfg.vol_mode & 0x01u) == 0u) {
                 bool muted = (g_uac_mute[0] || (g_uac_mute[1] && g_uac_mute[2]));
                 if (muted) {
                     g_dev->target_atten = 0xFFu;
@@ -599,8 +600,8 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
         if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME) {
             int16_t new_vol = ((audio_control_cur_2_t *)pBuff)->bCur;
             g_uac_vol[req->bChannelNumber] = new_vol;
-            /* In Independent HW mode (vol_mode == 1), ignore OS UAC2 volume so Apple Music never jumps volume */
-            if (g_dev && g_dev->cfg.vol_mode == 0u && req->bChannelNumber <= 1u) {
+            /* In Independent HW mode (vol_mode bit 0 == 1), ignore OS UAC2 volume so Apple Music never jumps volume */
+            if (g_dev && (g_dev->cfg.vol_mode & 0x01u) == 0u && req->bChannelNumber <= 1u) {
                 g_uac_vol[0] = new_vol;
                 g_uac_vol[1] = new_vol;
                 g_uac_vol[2] = new_vol;
@@ -640,6 +641,7 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
     g_active_alt = alt;
     g_dop_streak = 0u;
     g_dop_prev = 0u;
+    g_buf_ema_q4 = 0;
     g_last_audio_read_valid = false;
     if (alt != KS01_UAC2_ALT_IDLE) {
         if (g_dev) {

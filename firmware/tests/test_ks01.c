@@ -344,7 +344,11 @@ static void test_audio_pll_and_dma(void) {
     audio_dma_fill_half(&eng, 0u);
     assert(eng.dma_buf[0] == 100 && eng.dma_buf[1] == -100);
     assert(eng.dma_buf[6] == 400 && eng.dma_buf[7] == -400);
-    assert(eng.dma_buf[8] == 0 && eng.dma_buf[9] == 0);
+    /* Micro-fade anti-pop: decays smoothly from last sample toward 0 instead of hard-stepping */
+    assert(eng.dma_buf[8] > 0 && eng.dma_buf[8] < 400);
+    assert(eng.dma_buf[9] < 0 && eng.dma_buf[9] > -400);
+    assert(eng.dma_buf[(AUDIO_DMA_HALF - 1u) * 2u] == 0);
+    assert(eng.dma_buf[(AUDIO_DMA_HALF - 1u) * 2u + 1u] == 0);
     assert(eng.underrun_count == (AUDIO_DMA_HALF - 4u));
     assert(eng.priming == 1u);
 }
@@ -825,6 +829,25 @@ static void test_uac2_alt_unpack_and_dac_mode(void) {
     assert(mi.regs[0x01] == 0x83u);
     assert(es9038_set_input_mode(&ops, false) == 0);
     assert(mi.regs[0x01] == 0x80u);
+
+    /* Logarithmic IEM volume curve (-80..0 dB, 160 steps) + safe curve-switch guard */
+    assert(ks01_pct_to_atten_curve(0u, true) == 0xFFu);
+    assert(ks01_pct_to_atten_curve(50u, true) == 80u);
+    assert(ks01_pct_to_atten_curve(100u, true) == 0u);
+    assert(ks01_pct_to_atten_curve(4u, true) > ks01_pct_to_atten_curve(4u, false));
+
+    ks01_device_state_t dv;
+    ks01_device_init_state(&dv, NULL);
+    dv.cfg.vol_mode = 1u | KS01_VOL_CURVE_LOG;
+    dv.cfg.max_vol_pct = 100u;
+    dv.current_vol_pct = 50u;
+    dv.target_atten = ks01_pct_to_atten_curve(50u, true); /* 80 = -40 dB */
+    uint8_t vreq[KS01_HID_PAYLOAD_LEN] = { HID_CMD_SET_VOLUME_CFG, 1u, 100u, 20u, 1u };
+    uint8_t vresp[KS01_HID_PAYLOAD_LEN] = { 0 };
+    assert(ks01_hid_handle_packet(&dv, vreq, vresp) == 0);
+    /* Must NOT jump from -40 dB to -10.5 dB when turning off Log curve! */
+    assert(dv.target_atten >= 74u && dv.target_atten <= 86u);
+    assert(dv.current_vol_pct <= 10u);
 }
 
 int main(void) {

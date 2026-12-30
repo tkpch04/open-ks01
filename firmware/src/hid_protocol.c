@@ -124,13 +124,21 @@ uint8_t ks01_atten_to_pct(uint8_t atten) {
     return (atten <= 100u) ? k_atten_to_win_pct[atten] : 0u;
 }
 
-uint8_t ks01_pct_to_atten(uint8_t pct) {
+uint8_t ks01_pct_to_atten_curve(uint8_t pct, bool log_curve) {
     if (pct == 0u) return 0xFFu;
     if (pct >= 100u) return 0u;
+    if (log_curve) {
+        /* Perceptual linear-in-dB curve: 1% = -79.5 dB, 50% = -40 dB (matches V25 80/160), 100% = 0 dB */
+        return (uint8_t)(((uint32_t)(100u - pct) * 160u + 50u) / 100u);
+    }
     for (uint8_t a = 0u; a <= 100u; ++a) {
         if (k_atten_to_win_pct[a] <= pct) return a;
     }
     return 100u;
+}
+
+uint8_t ks01_pct_to_atten(uint8_t pct) {
+    return ks01_pct_to_atten_curve(pct, false);
 }
 
 void ks01_device_apply_config(ks01_device_state_t *dev) {
@@ -139,7 +147,7 @@ void ks01_device_apply_config(ks01_device_state_t *dev) {
     }
     dev->oled_sleeping = false;
     dev->last_ui_activity_ms = ks01_millis();
-    dev->target_atten = ks01_pct_to_atten(dev->current_vol_pct);
+    dev->target_atten = ks01_pct_to_atten_curve(dev->current_vol_pct, (dev->cfg.vol_mode & KS01_VOL_CURVE_LOG) != 0u);
     dev->last_atten = dev->target_atten;
     load_active_slot_into_peq(dev, true);
     if (dev->cfg.rate_profile_en) {
@@ -441,13 +449,26 @@ int ks01_hid_handle_packet(
     }
 
     case HID_CMD_SET_VOLUME_CFG: {
-        dev->cfg.vol_mode = req[1] ? 1u : 0u;
+        bool old_log = (dev->cfg.vol_mode & KS01_VOL_CURVE_LOG) != 0u;
+        bool new_log = (req[1] & KS01_VOL_CURVE_LOG) != 0u;
+        dev->cfg.vol_mode = (uint8_t)((req[1] & 0x01u) | (new_log ? KS01_VOL_CURVE_LOG : 0u));
         dev->cfg.max_vol_pct = (req[2] < 10u) ? 10u : ((req[2] > 100u) ? 100u : req[2]);
         dev->cfg.startup_vol_pct = (req[3] > dev->cfg.max_vol_pct) ? dev->cfg.max_vol_pct : req[3];
         dev->cfg.soft_ramp = req[4] ? 1u : 0u;
-        if (dev->current_vol_pct > dev->cfg.max_vol_pct) {
+        if (old_log != new_log && dev->current_vol_pct > 0u) {
+            /* Keep physical attenuation constant when switching curves to prevent sudden loudness jumps */
+            uint8_t cur_att = ks01_pct_to_atten_curve(dev->current_vol_pct, old_log);
+            uint8_t new_pct = new_log
+                ? ((cur_att >= 160u) ? 1u : (uint8_t)(100u - ((uint32_t)cur_att * 100u + 80u) / 160u))
+                : ks01_atten_to_pct(cur_att);
+            if (new_pct < 1u) new_pct = 1u;
+            if (new_pct > dev->cfg.max_vol_pct) new_pct = dev->cfg.max_vol_pct;
+            dev->current_vol_pct = new_pct;
+            dev->target_atten = ks01_pct_to_atten_curve(new_pct, new_log);
+            dev->oled_dirty = true;
+        } else if (dev->current_vol_pct > dev->cfg.max_vol_pct) {
             dev->current_vol_pct = dev->cfg.max_vol_pct;
-            dev->target_atten = ks01_pct_to_atten(dev->current_vol_pct);
+            dev->target_atten = ks01_pct_to_atten_curve(dev->current_vol_pct, new_log);
             dev->oled_dirty = true;
         }
         dev->flash_dirty = true;
@@ -509,7 +530,7 @@ int ks01_hid_handle_packet(
     case HID_CMD_FACTORY_RESET:
         ks01_cfg_load_defaults(&dev->cfg);
         dev->current_vol_pct = dev->cfg.startup_vol_pct;
-        dev->target_atten = ks01_pct_to_atten(dev->current_vol_pct);
+        dev->target_atten = ks01_pct_to_atten_curve(dev->current_vol_pct, (dev->cfg.vol_mode & KS01_VOL_CURVE_LOG) != 0u);
         load_active_slot_into_peq(dev, false);
         dev->flash_dirty = true;
         dev->dac_cfg_dirty = true;
@@ -544,7 +565,7 @@ int ks01_hid_handle_packet(
         else if (mute_arg == 1u) dev->hw_muted = true;
         dev->target_atten = (dev->hw_muted || dev->current_vol_pct == 0u)
                                 ? 0xFFu
-                                : ks01_pct_to_atten(dev->current_vol_pct);
+                                : ks01_pct_to_atten_curve(dev->current_vol_pct, (dev->cfg.vol_mode & KS01_VOL_CURVE_LOG) != 0u);
         uint32_t now = ks01_millis();
         dev->last_ui_activity_ms = now;
         dev->toast_until_ms = now;

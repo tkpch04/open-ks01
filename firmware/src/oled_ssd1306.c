@@ -248,7 +248,7 @@ void oled_render_splash(oled_state_t *st) {
     oled_clear(st);
     oled_draw_rect(st, 0, 0, 128, 32);
     oled_draw_text_2x(st, 16, 4, "OPENKS01");
-    oled_draw_text(st, 3u, 7u, "V51  ES9038Q2M  DSD");
+    oled_draw_text(st, 3u, 7u, "V52  ES9038Q2M  DSD");
 }
 
 void oled_render_vol_overlay(oled_state_t *st, uint8_t vol_pct, bool muted) {

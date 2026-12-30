@@ -11,7 +11,8 @@
 #include <stdint.h>
 
 #define KS01_HID_PAYLOAD_LEN 63u
-#define KS01_FW_VERSION      51u
+#define KS01_FW_VERSION      52u
+#define KS01_VOL_CURVE_LOG   0x80u
 #define KS01_LEVEL_VALID     0x01u
 #define KS01_LEVEL_DSD       0x02u
 #define KS01_LEVEL_CLIP      0x04u
@@ -130,6 +131,7 @@ typedef struct {
 
 uint8_t  ks01_atten_to_pct(uint8_t atten);
 uint8_t  ks01_pct_to_atten(uint8_t pct);
+uint8_t  ks01_pct_to_atten_curve(uint8_t pct, bool log_curve);
 uint8_t  ks01_rate_tier(uint32_t fs_hz);
 uint16_t ks01_dsp_cycles_to_permille(uint32_t cycles, uint32_t frames, uint32_t fs_hz);
 uint16_t ks01_cycles_to_us_sat(uint32_t cycles);

@@ -523,7 +523,7 @@ static void execute_btn_action(
     switch (action) {
     case BTN_ACT_VOL_UP:
     case BTN_ACT_VOL_DOWN:
-        if (dev->cfg.vol_mode == 0u) {
+        if ((dev->cfg.vol_mode & 0x01u) == 0u) {
             if (usb_ks01_send_media_key((action == BTN_ACT_VOL_UP) ? 0x00E9u : 0x00EAu)) {
                 *media_key_down = true;
             }
@@ -534,7 +534,7 @@ static void execute_btn_action(
             } else {
                 if (dev->current_vol_pct > 0u) dev->current_vol_pct--;
             }
-            dev->target_atten = ks01_pct_to_atten(dev->current_vol_pct);
+            dev->target_atten = ks01_pct_to_atten_curve(dev->current_vol_pct, (dev->cfg.vol_mode & KS01_VOL_CURVE_LOG) != 0u);
             dev->toast_until_ms = now;
             dev->vol_overlay_until_ms = now + 1400u;
             dev->oled_dirty = true;
@@ -570,14 +570,14 @@ static void execute_btn_action(
     }
 
     case BTN_ACT_MUTE_TOGGLE:
-        if (dev->cfg.vol_mode == 0u) {
+        if ((dev->cfg.vol_mode & 0x01u) == 0u) {
             if (usb_ks01_send_media_key(0x00E2u)) *media_key_down = true;
             show_toast(dev, now, "AUDIO", "MUTE");
         } else {
             dev->hw_muted = !dev->hw_muted;
             dev->target_atten = dev->hw_muted
                                     ? 0xFFu
-                                    : ks01_pct_to_atten(dev->current_vol_pct);
+                                    : ks01_pct_to_atten_curve(dev->current_vol_pct, (dev->cfg.vol_mode & KS01_VOL_CURVE_LOG) != 0u);
             dev->toast_until_ms = now;
             dev->vol_overlay_until_ms = now + 1400u;
             dev->oled_dirty = true;
@@ -629,9 +629,9 @@ static void execute_btn_action(
         break;
 
     case BTN_ACT_TOGGLE_VOL_MODE:
-        dev->cfg.vol_mode = dev->cfg.vol_mode ? 0u : 1u;
+        dev->cfg.vol_mode ^= 0x01u;
         dev->flash_dirty = true;
-        show_toast(dev, now, "VOL MODE", dev->cfg.vol_mode ? "MEMORY HW" : "SYNC HOST");
+        show_toast(dev, now, "VOL MODE", (dev->cfg.vol_mode & 0x01u) ? "MEMORY HW" : "SYNC HOST");
         break;
 
     case BTN_ACT_OPEN_MENU:
@@ -659,7 +659,7 @@ static void get_menu_item_text(const ks01_device_state_t *dev, uint8_t idx, cons
     case 1: *label = "PARAMETRIC EQ"; snprintf(val, 20, "%s", dev->cfg.peq_enabled ? "ON" : "BYPASS"); break;
     case 2: *label = "DAC FILTER"; snprintf(val, 20, "%s", k_filts[dev->cfg.dac_filter < 7u ? dev->cfg.dac_filter : 1u]); break;
     case 3: *label = "OLED MODE"; snprintf(val, 20, "%s", k_modes[dev->cfg.oled_mode < OLED_MODE_COUNT ? dev->cfg.oled_mode : 0u]); break;
-    case 4: *label = "VOL MODE"; snprintf(val, 20, "%s", dev->cfg.vol_mode ? "MEMORY HW" : "SYNC HOST"); break;
+    case 4: *label = "VOL MODE"; snprintf(val, 20, "%s", (dev->cfg.vol_mode & 0x01u) ? "MEMORY HW" : "SYNC HOST"); break;
     case 5: *label = "ISO LOUDNESS"; snprintf(val, 20, "%u%%", (unsigned)dev->cfg.loudness_pct); break;
     case 6: *label = "STEREO WIDTH"; snprintf(val, 20, "%u%%", (unsigned)dev->cfg.stereo_width_pct); break;
     case 7: *label = "CROSSFEED"; snprintf(val, 20, "%s", k_xf[dev->cfg.slots[dev->cfg.active_slot].crossfeed & 3u]); break;
@@ -702,7 +702,7 @@ static void apply_menu_select(ks01_device_state_t *dev, uint32_t now) {
         dev->flash_dirty = true;
         break;
     case 4:
-        dev->cfg.vol_mode = dev->cfg.vol_mode ? 0u : 1u;
+        dev->cfg.vol_mode ^= 0x01u;
         dev->flash_dirty = true;
         break;
     case 5:
