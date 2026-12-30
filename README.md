@@ -10,7 +10,7 @@ Open-source bare-metal firmware, Windows desktop control app, Android companion,
 
 Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/open-ks01/releases):
 
-- `open_ks01_v49.ekf` - Bare-metal firmware (**v49**)
+- `open_ks01_v50.ekf` - Bare-metal firmware (**v50**)
 - `open-ks01-app.exe` - Native Windows desktop control app + `.ekf` firmware flasher (works from stock KS01 and OpenKS01)
 - `open-ks01-companion.apk` - Signed release Android companion (`minSdk 26`, `targetSdk 35`)
 - `ekf-tool.exe` - CLI `.ekf` inspector, unpacker, and packer
@@ -19,9 +19,9 @@ Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/ope
 
 No disassembly and no separate stock updater tool needed:
 
-1. Download `open-ks01-app.exe` and `open_ks01_v49.ekf` from Releases.
+1. Download `open-ks01-app.exe` and `open_ks01_v50.ekf` from Releases.
 2. Plug your F.Audio KS01 into Windows over USB-C and launch `open-ks01-app.exe`.
-3. Open the **Firmware & USB** tab, browse for `open_ks01_v49.ekf`, click **Verify** to confirm the firmware version and CRC, and click **Flash Firmware**.
+3. Open the **Firmware & USB** tab, browse for `open_ks01_v50.ekf`, click **Verify** to confirm the firmware version and CRC, and click **Flash Firmware**.
    `open-ks01-app.exe` automatically switches the KS01 (stock or OpenKS01) into bootloader mode, flashes and verifies every 4 KB sector, and reboots into OpenKS01.
 
 ### Android Install Note (Play Protect)
@@ -34,15 +34,15 @@ adb install -r open-ks01-companion.apk
 
 ## Components
 
-- **`firmware/`** - Bare-metal C11 firmware (**v49**) for MIMXRT1052 + host unit test suite:
+- **`firmware/`** - Bare-metal C11 firmware (**v50**) for MIMXRT1052 + host unit test suite:
   - Full UAC2 PCM `44.1 kHz - 768 kHz / 32-bit` + DoP DSD64/128/256 with DMA pre-buffer priming.
   - 16-band Parametric EQ (Peak, LowShelf, HighShelf, LowPass, HighPass, Bypass; Stereo / L-only / R-only per band) with hybrid `f64` (`<= 600 Hz @ >= 88.2 kHz`) / native Cortex-M7 `f32` fast path, single-band parallel crossfade with update coalescing, 4-cycle C1 soft limiter, Auto-Headroom, L/R Balance, Stereo Width (M/S), ISO 226 Loudness, and Crossfeed.
   - `ES9038Q2M` full control: 7 digital filters, DPLL bandwidth, Sample-Rate Auto-Profile, THD C2/C3 compensation, Anti-Standby, perceptual volume ramp, Synced OS / Independent HW volume modes, and direct `CMD_SET_HW_VOLUME` (`0x0D`).
   - `SSD1306` 128x32 OLED: 6 display modes (`Dashboard`, `Stereo VU`, `16-Band Spectrum`, `PEQ Curve`, `Oscilloscope`, `Minimal`), on-device 2-button menu, Now Playing marquee (`0x0C`), live on-die `MIMXRT1052 TEMPMON` temperature readout, flip 180, brightness, timeout, and boot splash.
   - 8-gesture physical button engine with 2-press 3-second OLED confirmation whenever toggling PEQ or cycling presets would raise output by `>= 1.5 dB`.
-  - Live `DWT->CYCCNT` DSP load telemetry (`GET_EXT_STATUS[32..45]`), CRC32-sealed 8-slot SPI NOR Flash config, built-in NXP SDP recovery bootloader, and 3-strike SNVS crash guard.
+  - Live `DWT->CYCCNT` DSP load telemetry (`GET_EXT_STATUS[32..45]`), pre-DSP device peak meters & sliced dual-band 48-band DTCM FFT RTA (`CMD_GET_LIVE_METERS` `0x11`, 10.7 Hz/bin bass + 512-pt mid/high, ~2 us slices for 0 underruns even in WASAPI Exclusive mode), CRC32-sealed 8-slot SPI NOR Flash config, built-in NXP SDP recovery bootloader, and 3-strike SNVS crash guard.
 - **`app/`** - Native Windows desktop app in Rust (`eframe`/`egui` + `hidapi` + Win32 WASAPI/SMTC):
-  - **Parametric EQ** tab: interactive 16-band EQ graph + rotary knobs (`3 / 5 / 7 / 10 / 16` bands), optional real-time WASAPI loopback RTA spectrum behind the curve (`Input spectrum (before KS01 DSP)` + optional `Predicted` trace), Squiglink / AutoEQ APO import & paste, APO / Wavelet export, and preset files.
+  - **Parametric EQ** tab: interactive 16-band EQ graph + rotary knobs (`3 / 5 / 7 / 10 / 16` bands), real-time 60 FPS RTA behind the curve (`Input spectrum (before KS01 DSP)` + `Predicted` trace) that automatically switches to threaded 60 Hz device-side 48-band RTA during WASAPI Exclusive / ASIO playback, Squiglink / AutoEQ APO import & paste, APO / Wavelet export, and preset files.
   - **Signal Path** tab: studio-rack view of Input > DSP > Output with inline bypass switches, console detail editor, live `DSP load` / `Temp` / `Underruns` telemetry, and an optional `Diagnostics` toggle.
   - Loudness-jump confirmations (`>= 1.5 dB`) on PEQ Off, Preamp double-click/typed raise, slot switch, preset load, and APO import; 4 themes (including Paper Light) with automatic WCAG 4.5:1 readable text contrast; native Win32 file picker; direct `.ekf` flasher with `vX > vY` Verify readout; and zero-API-limit GitHub updater.
 - **`android/`** - Native Kotlin Android Companion (`minSdk 26`, `targetSdk 35`):

@@ -32,6 +32,21 @@ DTCM_BSS static float g_cos64[64];
 DTCM_BSS static float g_sin64[64];
 DTCM_BSS static float g_eq_freqs[OLED_WIDTH];
 
+/* Sliced dual-band FFT buffers in 0-wait-state DTCM (~2 us per sub-slice -> 0 USB drops!) */
+DTCM_BSS static float g_rta_cap[KS01_RTA_FFT_N];
+DTCM_BSS static float g_rta_lo_ring[KS01_RTA_LO_N];
+DTCM_BSS static float g_rta_re[KS01_RTA_FFT_N];
+DTCM_BSS static float g_rta_im[KS01_RTA_FFT_N];
+DTCM_BSS static float g_rta_hann[KS01_RTA_FFT_N];
+DTCM_BSS static float g_rta_lo_hann[KS01_RTA_LO_N];
+DTCM_BSS static float g_rta_tw_c[KS01_RTA_FFT_N / 2u];
+DTCM_BSS static float g_rta_tw_s[KS01_RTA_FFT_N / 2u];
+DTCM_BSS static float g_rta_band_hz[KS01_RTA_BANDS + 1u];
+static uint8_t  g_rta_stage = 0u;
+static uint16_t g_rta_sub = 0u;
+static uint8_t  g_rta_lo_snap_wr = 0u;
+static uint32_t g_rta_last_done_ms = 0u;
+
 static void init_spectrum_luts(void) {
     for (int n = 0; n < 64; ++n) {
         g_hann64[n] = 0.5f - 0.5f * cosf((float)(2.0 * M_PI * n / 63.0));
@@ -44,6 +59,223 @@ static void init_spectrum_luts(void) {
     for (int x = 0; x < (int)OLED_WIDTH; ++x) {
         g_eq_freqs[x] = powf(10.0f, f_min + ((float)x / (float)(OLED_WIDTH - 1u)) * (f_max - f_min));
     }
+    for (uint32_t n = 0; n < KS01_RTA_FFT_N; ++n) {
+        g_rta_hann[n] = 0.5f - 0.5f * cosf((float)(2.0 * M_PI * n / (double)(KS01_RTA_FFT_N - 1u)));
+    }
+    for (uint32_t n = 0; n < KS01_RTA_LO_N; ++n) {
+        g_rta_lo_hann[n] = 0.5f - 0.5f * cosf((float)(2.0 * M_PI * n / (double)(KS01_RTA_LO_N - 1u)));
+    }
+    for (uint32_t k = 0; k < KS01_RTA_FFT_N / 2u; ++k) {
+        float a = (float)(2.0 * M_PI * k / (double)KS01_RTA_FFT_N);
+        g_rta_tw_c[k] = cosf(a);
+        g_rta_tw_s[k] = sinf(a);
+    }
+    for (uint32_t b = 0; b <= KS01_RTA_BANDS; ++b) {
+        g_rta_band_hz[b] = powf(10.0f, f_min + ((float)b / (float)KS01_RTA_BANDS) * (f_max - f_min));
+    }
+}
+
+static void step_hid_rta(ks01_device_state_t *dev, uint32_t now) {
+    if (dev->hid_spec_active_until_ms == 0u ||
+        (int32_t)(dev->hid_spec_active_until_ms - now) <= 0) {
+        dev->hid_spec_active_until_ms = 0u;
+        dev->rta_ready = 0u;
+        g_rta_stage = 0u;
+        g_rta_sub = 0u;
+        return;
+    }
+    if (dev->is_dsd) {
+        memset(dev->hid_rta, 0, sizeof(dev->hid_rta));
+        dev->rta_ready = 0u;
+        g_rta_stage = 0u;
+        g_rta_sub = 0u;
+        return;
+    }
+    if (dev->rta_ready == 0u) return;
+
+    if (g_rta_stage == 0u) {
+        if ((now - g_rta_last_done_ms) < 12u) return; /* Smooth ~50-60 FPS (~2 us DTCM sub-slices) */
+        dev->rta_ready = 2u;
+        /* Sub-slice: 64 samples per pass (~1.5 us in DTCM) */
+        uint32_t end = (uint32_t)g_rta_sub + 64u;
+        if (end > KS01_RTA_FFT_N) end = KS01_RTA_FFT_N;
+        for (uint32_t i = g_rta_sub; i < end; ++i) {
+            uint32_t r = 0u, v = i;
+            for (int b = 0; b < 9; ++b) { r = (r << 1) | (v & 1u); v >>= 1; }
+            g_rta_re[r] = g_rta_cap[i] * g_rta_hann[i];
+            g_rta_im[r] = 0.0f;
+        }
+        g_rta_sub = (uint16_t)end;
+        if (g_rta_sub >= KS01_RTA_FFT_N) {
+            g_rta_sub = 0u;
+            g_rta_stage = 1u;
+        }
+        return;
+    }
+
+    if (g_rta_stage <= 9u) {
+        /* 9 stages of 512-pt FFT, 64 butterflies per pass (~1.5 us in DTCM) */
+        uint32_t s = (uint32_t)(g_rta_stage - 1u);
+        uint32_t half = 1u << s;
+        uint32_t len = half << 1;
+        uint32_t step = (KS01_RTA_FFT_N / 2u) >> s;
+        uint32_t done = 0u;
+        uint32_t bf_idx = g_rta_sub;
+        while (done < 64u && bf_idx < (KS01_RTA_FFT_N / 2u)) {
+            uint32_t grp = bf_idx >> s;
+            uint32_t j = bf_idx & (half - 1u);
+            uint32_t u = grp * len + j;
+            uint32_t v = u + half;
+            uint32_t tw = j * step;
+            float wr = g_rta_tw_c[tw];
+            float wi = -g_rta_tw_s[tw];
+            float tr = g_rta_re[v] * wr - g_rta_im[v] * wi;
+            float ti = g_rta_re[v] * wi + g_rta_im[v] * wr;
+            g_rta_re[v] = g_rta_re[u] - tr;
+            g_rta_im[v] = g_rta_im[u] - ti;
+            g_rta_re[u] += tr;
+            g_rta_im[u] += ti;
+            bf_idx++;
+            done++;
+        }
+        g_rta_sub = (uint16_t)bf_idx;
+        if (g_rta_sub >= (KS01_RTA_FFT_N / 2u)) {
+            g_rta_sub = 0u;
+            g_rta_stage++;
+        }
+        return;
+    }
+
+    /* Stage 10: map high-band bins (>= 260 Hz) into hid_rta, 8 bands per pass (~2 us) */
+    if (g_rta_stage == 10u) {
+        uint32_t fs = dev->sample_rate_hz ? dev->sample_rate_hz : 48000u;
+        uint8_t dec = dev->rta_decim ? dev->rta_decim : 1u;
+        float bin_hz = ((float)fs / (float)dec) / (float)KS01_RTA_FFT_N;
+        const float inv_norm = 1.0f / 128.0f;
+        uint32_t end_b = (uint32_t)g_rta_sub + 8u;
+        if (end_b > KS01_RTA_BANDS) end_b = KS01_RTA_BANDS;
+        for (uint32_t b = g_rta_sub; b < end_b; ++b) {
+            float f0 = g_rta_band_hz[b];
+            float f1 = g_rta_band_hz[b + 1u];
+            if (0.5f * (f0 + f1) < 260.0f) continue;
+            int k0 = (int)(f0 / bin_hz);
+            int k1 = (int)(f1 / bin_hz + 0.5f);
+            if (k0 < 1) k0 = 1;
+            if (k1 < k0) k1 = k0;
+            if (k1 > 255) k1 = 255;
+            float max_p2 = 0.0f;
+            for (int k = k0; k <= k1; ++k) {
+                float p2 = g_rta_re[k] * g_rta_re[k] + g_rta_im[k] * g_rta_im[k];
+                if (p2 > max_p2) max_p2 = p2;
+            }
+            float mag = sqrtf(max_p2) * inv_norm;
+            float db = (mag > 1.5849e-5f) ? (20.0f * log10f(mag)) : -96.0f;
+            float q = (db + 96.0f) * (255.0f / 96.0f);
+            if (q < 0.0f) q = 0.0f;
+            if (q > 255.0f) q = 255.0f;
+            dev->hid_rta[b] = (uint8_t)q;
+        }
+        g_rta_sub = (uint16_t)end_b;
+        if (g_rta_sub >= KS01_RTA_BANDS) {
+            g_rta_sub = 0u;
+            g_rta_lo_snap_wr = dev->rta_lo_wr;
+            g_rta_stage = 11u;
+        }
+        return;
+    }
+
+    /* Stage 11: low-band 256-pt bit-reverse copy + Hann (64 samples/pass, ~1.5 us) */
+    if (g_rta_stage == 11u) {
+        uint32_t end = (uint32_t)g_rta_sub + 64u;
+        if (end > KS01_RTA_LO_N) end = KS01_RTA_LO_N;
+        for (uint32_t i = g_rta_sub; i < end; ++i) {
+            uint32_t r = 0u, v = i;
+            for (int b = 0; b < 8; ++b) { r = (r << 1) | (v & 1u); v >>= 1; }
+            uint8_t src_idx = (uint8_t)(g_rta_lo_snap_wr + i);
+            g_rta_re[r] = g_rta_lo_ring[src_idx] * g_rta_lo_hann[i];
+            g_rta_im[r] = 0.0f;
+        }
+        g_rta_sub = (uint16_t)end;
+        if (g_rta_sub >= KS01_RTA_LO_N) {
+            g_rta_sub = 0u;
+            g_rta_stage = 12u;
+        }
+        return;
+    }
+
+    /* Stages 12..19: 8 radix-2 stages of 256-pt low-band FFT (64 bf/pass, ~1.5 us) */
+    if (g_rta_stage <= 19u) {
+        uint32_t s = (uint32_t)(g_rta_stage - 12u);
+        uint32_t half = 1u << s;
+        uint32_t len = half << 1;
+        /* Reuse 512-pt twiddle table with 2x stride */
+        uint32_t step = (KS01_RTA_FFT_N / 2u) >> s;
+        uint32_t done = 0u;
+        uint32_t bf_idx = g_rta_sub;
+        while (done < 64u && bf_idx < (KS01_RTA_LO_N / 2u)) {
+            uint32_t grp = bf_idx >> s;
+            uint32_t j = bf_idx & (half - 1u);
+            uint32_t u = grp * len + j;
+            uint32_t v = u + half;
+            uint32_t tw = j * step;
+            float wr = g_rta_tw_c[tw];
+            float wi = -g_rta_tw_s[tw];
+            float tr = g_rta_re[v] * wr - g_rta_im[v] * wi;
+            float ti = g_rta_re[v] * wi + g_rta_im[v] * wr;
+            g_rta_re[v] = g_rta_re[u] - tr;
+            g_rta_im[v] = g_rta_im[u] - ti;
+            g_rta_re[u] += tr;
+            g_rta_im[u] += ti;
+            bf_idx++;
+            done++;
+        }
+        g_rta_sub = (uint16_t)bf_idx;
+        if (g_rta_sub >= (KS01_RTA_LO_N / 2u)) {
+            g_rta_sub = 0u;
+            g_rta_stage++;
+        }
+        return;
+    }
+
+    /* Stage 20: map low-band bins (< 260 Hz, 10.77 Hz/bin!) into hid_rta, 8 bands/pass */
+    uint32_t fs = dev->sample_rate_hz ? dev->sample_rate_hz : 48000u;
+    uint8_t dec = dev->rta_decim ? dev->rta_decim : 1u;
+    float bin_hz_lo = ((float)fs / (float)(dec * 16u)) / (float)KS01_RTA_LO_N;
+    const float inv_norm_lo = 1.0f / 64.0f; /* Hann 0.5 * 256/2 = 64 */
+    uint32_t end_b = (uint32_t)g_rta_sub + 8u;
+    if (end_b > KS01_RTA_BANDS) end_b = KS01_RTA_BANDS;
+    for (uint32_t b = g_rta_sub; b < end_b; ++b) {
+        float f0 = g_rta_band_hz[b];
+        float f1 = g_rta_band_hz[b + 1u];
+        if (0.5f * (f0 + f1) >= 260.0f) {
+            g_rta_sub = KS01_RTA_BANDS;
+            break;
+        }
+        int k0 = (int)(f0 / bin_hz_lo + 0.5f);
+        int k1 = (int)(f1 / bin_hz_lo + 0.5f);
+        if (k0 < 1) k0 = 1;
+        if (k1 < k0) k1 = k0;
+        if (k1 > 127) k1 = 127;
+        float max_p2 = 0.0f;
+        for (int k = k0; k <= k1; ++k) {
+            float p2 = g_rta_re[k] * g_rta_re[k] + g_rta_im[k] * g_rta_im[k];
+            if (p2 > max_p2) max_p2 = p2;
+        }
+        float mag = sqrtf(max_p2) * inv_norm_lo;
+        float db = (mag > 1.5849e-5f) ? (20.0f * log10f(mag)) : -96.0f;
+        float q = (db + 96.0f) * (255.0f / 96.0f);
+        if (q < 0.0f) q = 0.0f;
+        if (q > 255.0f) q = 255.0f;
+        dev->hid_rta[b] = (uint8_t)q;
+    }
+    if (g_rta_sub < KS01_RTA_BANDS) g_rta_sub = (uint16_t)end_b;
+    if (g_rta_sub >= KS01_RTA_BANDS) {
+        dev->rta_idx = 0u;
+        dev->rta_ready = 0u;
+        g_rta_stage = 0u;
+        g_rta_sub = 0u;
+        g_rta_last_done_ms = now;
+    }
 }
 
 static uint8_t lin_to_vu_pct(float pk) {
@@ -54,6 +286,40 @@ static uint8_t lin_to_vu_pct(float pk) {
     if (pct < 0.0f) return 0u;
     if (pct > 100.0f) return 100u;
     return (uint8_t)pct;
+}
+
+static void compute_oled_spec_16(ks01_device_state_t *dev) {
+    static const uint8_t k_bins[OLED_SPEC_BINS] = {
+        1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 18, 22, 25, 28, 31
+    };
+    float x[64];
+    for (int n = 0; n < 64; ++n) {
+        x[n] = dev->spec_buf[n] * g_hann64[n];
+    }
+    dev->spec_ready = 0u;
+    for (int b = 0; b < (int)OLED_SPEC_BINS; ++b) {
+        uint32_t k = k_bins[b];
+        float re = 0.0f, im = 0.0f;
+        for (uint32_t n = 0; n < 64u; ++n) {
+            uint32_t idx = (k * n) & 63u;
+            re += x[n] * g_cos64[idx];
+            im -= x[n] * g_sin64[idx];
+        }
+        float mag = sqrtf(re * re + im * im) * (1.0f / 8.0f);
+        uint8_t h = 0u;
+        if (mag > 1e-4f) {
+            float db = 20.0f * log10f(mag) + (float)b * 0.7f + 6.0f;
+            float norm = (db + 42.0f) * (22.0f / 42.0f);
+            if (norm > 22.0f) norm = 22.0f;
+            if (norm > 0.0f) h = (uint8_t)norm;
+        }
+        dev->vis.spec[b] = (h >= dev->vis.spec[b])
+                               ? h
+                               : ((dev->vis.spec[b] > 2u) ? (uint8_t)(dev->vis.spec[b] - 2u) : 0u);
+        dev->vis.spec_peak[b] = (dev->vis.spec[b] >= dev->vis.spec_peak[b])
+                                    ? dev->vis.spec[b]
+                                    : ((dev->vis.spec_peak[b] > 1u) ? (uint8_t)(dev->vis.spec_peak[b] - 1u) : 0u);
+    }
 }
 
 static void update_oled_visuals(ks01_device_state_t *dev) {
@@ -93,37 +359,7 @@ static void update_oled_visuals(ks01_device_state_t *dev) {
     /* 16-band real-time log-spaced spectrum analyzer (LUT-accelerated 64-pt DFT: ~8 us total!) */
     if (dev->cfg.oled_mode == OLED_MODE_SPECTRUM) {
         if (dev->spec_ready) {
-            static const uint8_t k_bins[OLED_SPEC_BINS] = {
-                1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 18, 22, 25, 28, 31
-            };
-            float x[64];
-            for (int n = 0; n < 64; ++n) {
-                x[n] = dev->spec_buf[n] * g_hann64[n];
-            }
-            dev->spec_ready = 0u;
-            for (int b = 0; b < (int)OLED_SPEC_BINS; ++b) {
-                uint32_t k = k_bins[b];
-                float re = 0.0f, im = 0.0f;
-                for (uint32_t n = 0; n < 64u; ++n) {
-                    uint32_t idx = (k * n) & 63u;
-                    re += x[n] * g_cos64[idx];
-                    im -= x[n] * g_sin64[idx];
-                }
-                float mag = sqrtf(re * re + im * im) * (1.0f / 8.0f);
-                uint8_t h = 0u;
-                if (mag > 1e-4f) {
-                    float db = 20.0f * log10f(mag) + (float)b * 0.7f + 6.0f;
-                    float norm = (db + 42.0f) * (22.0f / 42.0f);
-                    if (norm > 22.0f) norm = 22.0f;
-                    if (norm > 0.0f) h = (uint8_t)norm;
-                }
-                dev->vis.spec[b] = (h >= dev->vis.spec[b])
-                                       ? h
-                                       : ((dev->vis.spec[b] > 2u) ? (uint8_t)(dev->vis.spec[b] - 2u) : 0u);
-                dev->vis.spec_peak[b] = (dev->vis.spec[b] >= dev->vis.spec_peak[b])
-                                            ? dev->vis.spec[b]
-                                            : ((dev->vis.spec_peak[b] > 1u) ? (uint8_t)(dev->vis.spec_peak[b] - 1u) : 0u);
-            }
+            compute_oled_spec_16(dev);
         } else {
             for (int b = 0; b < (int)OLED_SPEC_BINS; ++b) {
                 if (dev->vis.spec[b] > 1u) dev->vis.spec[b]--;
@@ -590,6 +826,8 @@ int main(void) {
     load_saved_config_from_nor(&g_dev);
     ks01_device_apply_config(&g_dev);
     init_spectrum_luts();
+    g_dev.rta_buf = g_rta_cap;
+    g_dev.rta_lo_ring = g_rta_lo_ring;
     recompute_eq_curve_preview(&g_dev);
 
     /* Show sleek full-pixel boot splash banner AFTER apply_config (respects saved rotate/brightness) */
@@ -955,6 +1193,9 @@ int main(void) {
             s_prev_valid = false;
             (void)oled_set_power(&g_dev.oled, &i2c, true);
         }
+
+        /* Advance 1 micro-slice (~2 us) of dual-band DTCM HID RTA FFT when host polls it */
+        step_hid_rta(&g_dev, now);
 
         if ((now - last_poll_ms) >= 20u) {
             last_poll_ms = now;

@@ -1,6 +1,10 @@
 use crate::peq::PeqBand;
 use hidapi::{HidApi, HidDevice};
 use std::ffi::CString;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 pub const HID_REPORT_ID: u8 = 0x01;
 
@@ -18,7 +22,19 @@ pub const CMD_SET_NOW_PLAYING: u8 = 0x0C;
 pub const CMD_GET_EXT_STATUS: u8 = 0x0E;
 pub const CMD_SET_EXT_DSP: u8 = 0x0F;
 pub const CMD_SET_SLOT_NAME: u8 = 0x10;
+pub const CMD_GET_LIVE_METERS: u8 = 0x11;
 pub const CMD_REBOOT_BOOTLOADER: u8 = 0x7F;
+
+#[derive(Debug, Clone)]
+pub struct LiveMeters {
+    pub level_valid: bool,
+    pub level_dsd: bool,
+    pub level_clip: bool,
+    pub peak_lr: Option<(f32, f32)>,
+    pub spec_valid: bool,
+    pub spec_db: [f32; 48],
+    pub usb_rx_frames: u32,
+}
 
 #[derive(Debug, Clone)]
 pub struct ExtStatus {
@@ -34,6 +50,10 @@ pub struct ExtStatus {
     pub dsp_load_peak_frames: Option<u16>,
     pub timing_us: Option<[u16; 4]>,
     pub thermal_flags: u8,
+    pub level_valid: bool,
+    pub level_dsd: bool,
+    pub level_clip: bool,
+    pub level_peak_lr: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,10 +101,87 @@ pub struct HidEntry {
 
 pub struct Ks01HidClient {
     api: Option<HidApi>,
-    device: Option<HidDevice>,
+    device: Option<Arc<Mutex<HidDevice>>>,
+    live_stop: Option<Arc<AtomicBool>>,
+    live_want: Arc<AtomicBool>,
+    live_latest: Arc<Mutex<Option<LiveMeters>>>,
     pub connected_label: Option<String>,
     pub scanned_devices: Vec<HidEntry>,
     pub last_status: String,
+}
+
+fn drain_dev(dev: &HidDevice) {
+    let mut junk = [0u8; 64];
+    for _ in 0..32 {
+        match dev.read_timeout(&mut junk, 0) {
+            Ok(n) if n > 0 => continue,
+            _ => break,
+        }
+    }
+}
+
+fn read_matching_dev(
+    dev: &HidDevice,
+    expected_cmd: u8,
+    min_payload: usize,
+    timeout_ms: i32,
+) -> Option<([u8; 64], usize, usize)> {
+    let mut resp = [0u8; 64];
+    for _ in 0..8 {
+        let n = dev.read_timeout(&mut resp, timeout_ms).ok()?;
+        if n == 0 {
+            return None;
+        }
+        let off = if resp[0] == HID_REPORT_ID { 1 } else { 0 };
+        if n >= off + min_payload && resp[off] == expected_cmd {
+            if resp[off + 1] != 0 {
+                return None;
+            }
+            return Some((resp, off, n));
+        }
+    }
+    None
+}
+
+fn query_live_meters_dev(dev: &HidDevice) -> Option<LiveMeters> {
+    let mut pkt = [0u8; 64];
+    pkt[0] = HID_REPORT_ID;
+    pkt[1] = CMD_GET_LIVE_METERS;
+    drain_dev(dev);
+    dev.write(&pkt).ok()?;
+    let (resp, off, n) = read_matching_dev(dev, CMD_GET_LIVE_METERS, 60, 20)?;
+    let r = &resp[off..];
+    if n < off + 60 {
+        return None;
+    }
+    let flags = r[6];
+    let level_valid = (flags & 0x01) != 0;
+    let level_dsd = level_valid && (flags & 0x02) != 0;
+    let level_clip = level_valid && (flags & 0x04) != 0;
+    let spec_valid = level_valid && !level_dsd && (flags & 0x08) != 0 && r[7] == 48;
+    let peak_lr = if level_valid && !level_dsd {
+        let pl = u16::from_le_bytes([r[2], r[3]]) as f32 / 65535.0;
+        let pr = u16::from_le_bytes([r[4], r[5]]) as f32 / 65535.0;
+        Some((pl, pr))
+    } else {
+        None
+    };
+    let mut spec_db = [-96.0_f32; 48];
+    if spec_valid {
+        for i in 0..48 {
+            spec_db[i] = -96.0 + (r[8 + i] as f32) * (96.0 / 255.0);
+        }
+    }
+    let usb_rx_frames = u32::from_le_bytes([r[56], r[57], r[58], r[59]]);
+    Some(LiveMeters {
+        level_valid,
+        level_dsd,
+        level_clip,
+        peak_lr,
+        spec_valid,
+        spec_db,
+        usb_rx_frames,
+    })
 }
 
 impl Ks01HidClient {
@@ -92,6 +189,9 @@ impl Ks01HidClient {
         let mut client = Self {
             api: HidApi::new().ok(),
             device: None,
+            live_stop: None,
+            live_want: Arc::new(AtomicBool::new(false)),
+            live_latest: Arc::new(Mutex::new(None)),
             connected_label: None,
             scanned_devices: Vec::new(),
             last_status: "Demo Mode (no OpenKS01 HID device open)".to_string(),
@@ -154,11 +254,37 @@ impl Ks01HidClient {
     }
 
     pub fn connect_entry(&mut self, entry: &HidEntry) {
+        self.stop_live_thread();
         let Some(api) = &self.api else { return };
         let label = if entry.product.is_empty() { "HID" } else { &entry.product };
         match api.open_path(&entry.path) {
             Ok(dev) => {
-                self.device = Some(dev);
+                let dev_arc = Arc::new(Mutex::new(dev));
+                let stop = Arc::new(AtomicBool::new(false));
+                let stop_bg = Arc::clone(&stop);
+                let want_bg = Arc::clone(&self.live_want);
+                let latest_bg = Arc::clone(&self.live_latest);
+                let dev_bg = Arc::clone(&dev_arc);
+                let _ = thread::Builder::new()
+                    .name("openks01-live-hid".to_string())
+                    .spawn(move || {
+                        while !stop_bg.load(Ordering::Relaxed) {
+                            if !want_bg.load(Ordering::Relaxed) {
+                                thread::sleep(Duration::from_millis(40));
+                                continue;
+                            }
+                            if let Ok(guard) = dev_bg.try_lock() {
+                                if let Some(lm) = query_live_meters_dev(&guard) {
+                                    if let Ok(mut slot) = latest_bg.lock() {
+                                        *slot = Some(lm);
+                                    }
+                                }
+                            }
+                            thread::sleep(Duration::from_millis(8));
+                        }
+                    });
+                self.device = Some(dev_arc);
+                self.live_stop = Some(stop);
                 self.connected_label = Some(format!(
                     "{label} ({:04X}:{:04X} 0x{:04X})",
                     entry.vid, entry.pid, entry.usage_page
@@ -172,6 +298,23 @@ impl Ks01HidClient {
                 self.last_status = format!("Open failed ({:04X}:{:04X}): {e}", entry.vid, entry.pid);
             }
         }
+    }
+
+    fn stop_live_thread(&mut self) {
+        if let Some(stop) = self.live_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Ok(mut slot) = self.live_latest.lock() {
+            *slot = None;
+        }
+    }
+
+    pub fn set_live_poll_wanted(&self, wanted: bool) {
+        self.live_want.store(wanted, Ordering::Relaxed);
+    }
+
+    pub fn take_latest_live_meters(&self) -> Option<LiveMeters> {
+        self.live_latest.lock().ok()?.take()
     }
 
     pub fn try_auto_reconnect(&mut self) -> bool {
@@ -192,6 +335,7 @@ impl Ks01HidClient {
     }
 
     pub fn disconnect(&mut self) {
+        self.stop_live_thread();
         self.device = None;
         self.connected_label = None;
         self.last_status = "Disconnected (waiting for KS01...)".to_string();
@@ -199,19 +343,22 @@ impl Ks01HidClient {
 
     fn send_packet(&mut self, payload: &[u8; 63]) {
         let mut failed = false;
-        if let Some(dev) = &self.device {
-            let mut pkt = [0u8; 64];
-            pkt[0] = HID_REPORT_ID;
-            pkt[1..].copy_from_slice(payload);
-            match dev.write(&pkt) {
-                Ok(_) => self.last_status = format!("TX cmd 0x{:02X} OK", payload[0]),
-                Err(e) => {
-                    self.last_status = format!("Disconnected (TX 0x{:02X} err: {e})", payload[0]);
-                    failed = true;
+        if let Some(dev_arc) = &self.device {
+            if let Ok(dev) = dev_arc.lock() {
+                let mut pkt = [0u8; 64];
+                pkt[0] = HID_REPORT_ID;
+                pkt[1..].copy_from_slice(payload);
+                match dev.write(&pkt) {
+                    Ok(_) => self.last_status = format!("TX cmd 0x{:02X} OK", payload[0]),
+                    Err(e) => {
+                        self.last_status = format!("Disconnected (TX 0x{:02X} err: {e})", payload[0]);
+                        failed = true;
+                    }
                 }
             }
         }
         if failed {
+            self.stop_live_thread();
             self.device = None;
             self.connected_label = None;
         }
@@ -259,44 +406,16 @@ impl Ks01HidClient {
         self.send_packet(&p);
     }
 
-    fn drain_input(&self) {
-        if let Some(dev) = &self.device {
-            let mut junk = [0u8; 64];
-            for _ in 0..32 {
-                match dev.read_timeout(&mut junk, 0) {
-                    Ok(n) if n > 0 => continue,
-                    _ => break,
-                }
-            }
-        }
-    }
-
-    fn read_matching_reply(&self, expected_cmd: u8, min_payload: usize, timeout_ms: i32) -> Option<([u8; 64], usize, usize)> {
-        let dev = self.device.as_ref()?;
-        let mut resp = [0u8; 64];
-        for _ in 0..8 {
-            let n = dev.read_timeout(&mut resp, timeout_ms).ok()?;
-            if n == 0 {
-                return None;
-            }
-            let off = if resp[0] == HID_REPORT_ID { 1 } else { 0 };
-            if n >= off + min_payload && resp[off] == expected_cmd {
-                if resp[off + 1] != 0 {
-                    return None;
-                }
-                return Some((resp, off, n));
-            }
-        }
-        None
-    }
-
     pub fn get_ext_status(&mut self) -> Option<ExtStatus> {
         let mut pkt = [0u8; 64];
         pkt[0] = HID_REPORT_ID;
         pkt[1] = CMD_GET_EXT_STATUS;
-        self.drain_input();
-        self.device.as_ref()?.write(&pkt).ok()?;
-        let (resp, off, n) = self.read_matching_reply(CMD_GET_EXT_STATUS, 32, 120)?;
+        let (resp, off, n) = {
+            let dev = self.device.as_ref()?.lock().ok()?;
+            drain_dev(&dev);
+            dev.write(&pkt).ok()?;
+            read_matching_dev(&dev, CMD_GET_EXT_STATUS, 32, 120)?
+        };
         let r = &resp[off..];
         let name_end = r[16..32].iter().position(|&b| b == 0).unwrap_or(16);
         let active_slot_name = String::from_utf8_lossy(&r[16..16 + name_end]).trim().to_string();
@@ -325,6 +444,17 @@ impl Ks01HidClient {
             None
         };
         let thermal_flags = if r[2] >= 49 && n >= off + 47 { r[46] } else { 0 };
+        let level_flags = if n >= off + 52 { r[51] } else { 0 };
+        let level_valid = (level_flags & 0x01) != 0;
+        let level_dsd = level_valid && (level_flags & 0x02) != 0;
+        let level_clip = level_valid && (level_flags & 0x04) != 0;
+        let level_peak_lr = if level_valid && !level_dsd {
+            let pl = u16::from_le_bytes([r[47], r[48]]) as f32 / 65535.0;
+            let pr = u16::from_le_bytes([r[49], r[50]]) as f32 / 65535.0;
+            Some((pl, pr))
+        } else {
+            None
+        };
         Some(ExtStatus {
             fw_version: r[2],
             stereo_width_pct: r[6].min(200),
@@ -338,6 +468,10 @@ impl Ks01HidClient {
             dsp_load_peak_frames,
             timing_us,
             thermal_flags,
+            level_valid,
+            level_dsd,
+            level_clip,
+            level_peak_lr,
         })
     }
 
@@ -413,14 +547,25 @@ impl Ks01HidClient {
         let mut pkt = [0u8; 64];
         pkt[0] = HID_REPORT_ID;
         pkt[1] = CMD_GET_STATUS;
-        self.drain_input();
-        let write_ok = self.device.as_ref().map(|d| d.write(&pkt).is_ok()).unwrap_or(false);
+        let write_ok = self
+            .device
+            .as_ref()
+            .and_then(|a| a.lock().ok())
+            .map(|d| {
+                drain_dev(&d);
+                d.write(&pkt).is_ok()
+            })
+            .unwrap_or(false);
         if !write_ok {
+            self.stop_live_thread();
             self.device = None;
             self.connected_label = None;
             return None;
         }
-        let (resp, off, n) = self.read_matching_reply(CMD_GET_STATUS, 52, 150)?;
+        let (resp, off, n) = {
+            let dev = self.device.as_ref()?.lock().ok()?;
+            read_matching_dev(&dev, CMD_GET_STATUS, 52, 150)?
+        };
         let r = &resp[off..];
         let mut btn_map = [1, 4, 6, 2, 5, 3, 9, 10];
         if n >= off + 60 {

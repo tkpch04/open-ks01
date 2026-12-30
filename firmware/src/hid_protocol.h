@@ -11,7 +11,14 @@
 #include <stdint.h>
 
 #define KS01_HID_PAYLOAD_LEN 63u
-#define KS01_FW_VERSION      49u
+#define KS01_FW_VERSION      50u
+#define KS01_LEVEL_VALID     0x01u
+#define KS01_LEVEL_DSD       0x02u
+#define KS01_LEVEL_CLIP      0x04u
+#define KS01_LEVEL_SPEC      0x08u
+#define KS01_RTA_FFT_N       512u
+#define KS01_RTA_LO_N        256u
+#define KS01_RTA_BANDS       48u
 #define KS01_CAP_LR_PEQ      0x01u
 #define KS01_CAP_WIDTH       0x02u
 #define KS01_CAP_LOUDNESS    0x04u
@@ -39,6 +46,7 @@ typedef enum {
     HID_CMD_GET_EXT_STATUS     = 0x0E,
     HID_CMD_SET_EXT_DSP        = 0x0F,
     HID_CMD_SET_SLOT_NAME      = 0x10,
+    HID_CMD_GET_LIVE_METERS    = 0x11,
     HID_CMD_REBOOT_BOOTLOADER  = 0x7F
 } ks01_hid_cmd_t;
 
@@ -94,10 +102,25 @@ typedef struct {
     uint16_t             max_main_other_us;
     float                live_peak_l;
     float                live_peak_r;
+    float                hid_peak_l;
+    float                hid_peak_r;
     float                spec_buf[64];
+    float                spec_accum;
     uint8_t              spec_idx;
     uint8_t              spec_decim_cnt;
     uint8_t              spec_ready;
+    uint8_t              hid_rta[KS01_RTA_BANDS];
+    float               *rta_buf;
+    float               *rta_lo_ring;
+    float                rta_accum;
+    float                rta_lo_accum;
+    uint16_t             rta_idx;
+    uint8_t              rta_lo_wr;
+    uint8_t              rta_lo_cnt;
+    uint8_t              rta_decim_cnt;
+    uint8_t              rta_decim;
+    uint8_t              rta_ready;
+    uint32_t             hid_spec_active_until_ms;
     char                 now_playing[64];
     uint16_t             marquee_px;
     const audio_dma_engine_t *dma_eng;

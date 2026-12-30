@@ -407,6 +407,22 @@ pub fn draw_softclip_visual(p: &egui::Painter, rect: Rect, soft_clip_on: bool, d
 
 /// Real measured Windows endpoint stereo peak meter (IAudioMeterInformation)
 pub fn draw_os_peak_meter(p: &egui::Painter, rect: Rect, peak_lr: Option<(f32, f32)>) {
+    let caption = if peak_lr.is_some() {
+        "Meter: Windows output"
+    } else {
+        "Meter: unknown"
+    };
+    draw_os_peak_meter_ex(p, rect, peak_lr, None, caption, None);
+}
+
+pub fn draw_os_peak_meter_ex(
+    p: &egui::Painter,
+    rect: Rect,
+    peak_lr: Option<(f32, f32)>,
+    hold_lr: Option<(f32, f32)>,
+    caption: &str,
+    empty_note: Option<&str>,
+) {
     let bg = theme::bg();
     let line = theme::hairline();
     let rail_bg = theme::blend(bg, theme::text(), 0.08);
@@ -416,11 +432,6 @@ pub fn draw_os_peak_meter(p: &egui::Painter, rect: Rect, peak_lr: Option<(f32, f
 
     let inner = rect.shrink2(Vec2::new(6.0, 4.0));
     let header_h = 15.0_f32;
-    let caption = if peak_lr.is_some() {
-        "Meter: Windows output"
-    } else {
-        "Meter: unknown"
-    };
     p.text(
         Pos2::new(inner.left(), inner.top()),
         Align2::LEFT_TOP,
@@ -430,6 +441,15 @@ pub fn draw_os_peak_meter(p: &egui::Painter, rect: Rect, peak_lr: Option<(f32, f
     );
 
     let Some((pl, pr)) = peak_lr else {
+        if let Some(note) = empty_note {
+            p.text(
+                Pos2::new(inner.center().x, inner.top() + header_h + (inner.height() - header_h) * 0.5),
+                Align2::CENTER_CENTER,
+                note,
+                FontId::proportional(MIN_FONT),
+                theme::dim(),
+            );
+        }
         return;
     };
 
@@ -448,6 +468,7 @@ pub fn draw_os_peak_meter(p: &egui::Painter, rect: Rect, peak_lr: Option<(f32, f
     let avail_h = (inner.height() - header_h - tick_h).max(16.0);
     let bar_h = ((avail_h - 4.0) * 0.5).clamp(6.0, 11.0);
 
+    let holds = hold_lr.map(|(hl, hr)| [hl, hr]);
     for (idx, (lbl, pk)) in [("L", pl), ("R", pr)].iter().enumerate() {
         let y = inner.top() + header_h + 2.0 + (idx as f32) * (bar_h + 4.0);
         p.text(
@@ -466,6 +487,17 @@ pub fn draw_os_peak_meter(p: &egui::Painter, rect: Rect, peak_lr: Option<(f32, f
             let col = if *pk >= 0.98 { theme::danger_col() } else { theme::accent() };
             let fill = Rect::from_min_size(Pos2::new(bar_x0, y), Vec2::new(bar_w * n, bar_h));
             p.rect_filled(fill, Rounding::same(1.0), col);
+        }
+        if let Some(h_arr) = holds {
+            let hn = lin_to_norm(h_arr[idx]);
+            if hn > 0.01 {
+                let hx = bar_x0 + (bar_w * hn).min(bar_w - 1.5);
+                let hcol = if h_arr[idx] >= 0.98 { theme::danger_col() } else { theme::text() };
+                p.line_segment(
+                    [Pos2::new(hx, y + 0.5), Pos2::new(hx, y + bar_h - 0.5)],
+                    Stroke::new(2.0_f32, hcol),
+                );
+            }
         }
     }
 

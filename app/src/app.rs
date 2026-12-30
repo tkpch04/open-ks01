@@ -120,6 +120,15 @@ pub struct OpenKs01App {
     pub dsp_load_peak_hold_at: Option<Instant>,
     pub timing_max_us: Option<[u16; 4]>,
     pub thermal_flags: u8,
+    pub dev_level_valid: bool,
+    pub dev_level_dsd: bool,
+    pub dev_level_clip: bool,
+    pub dev_peak_lr: Option<(f32, f32)>,
+    pub dev_spec_valid: bool,
+    pub dev_spec_db: [f32; 48],
+    pub dev_spec_smooth_db: [f32; 48],
+    pub last_live_meter_anim: Instant,
+    pub live_meters_supported: Option<bool>,
     pub show_diagnostics: bool,
     pub pending_hid_bands: VecDeque<(usize, PeqBand)>,
     pub last_paced_send: Instant,
@@ -242,6 +251,15 @@ impl OpenKs01App {
             dsp_load_peak_hold_at: None,
             timing_max_us: None,
             thermal_flags: 0,
+            dev_level_valid: false,
+            dev_level_dsd: false,
+            dev_level_clip: false,
+            dev_peak_lr: None,
+            dev_spec_valid: false,
+            dev_spec_db: [-96.0; 48],
+            dev_spec_smooth_db: [-96.0; 48],
+            last_live_meter_anim: Instant::now(),
+            live_meters_supported: None,
             show_diagnostics: false,
             pending_hid_bands: VecDeque::new(),
             last_paced_send: Instant::now(),
@@ -383,6 +401,11 @@ impl OpenKs01App {
                 );
                 update_timing_max_us(&mut self.timing_max_us, ext.timing_us);
                 self.thermal_flags = ext.thermal_flags;
+                self.dev_level_valid = ext.level_valid;
+                self.dev_level_dsd = ext.level_dsd;
+                self.dev_level_clip = ext.level_clip;
+                self.dev_peak_lr = ext.level_peak_lr;
+                self.live_meters_supported = if ext.level_valid { None } else { Some(false) };
                 if !ext.active_slot_name.is_empty() && self.active_slot < NUM_SLOTS {
                     self.slots[self.active_slot].name = ext.active_slot_name.clone();
                     self.slot_rename_buf = ext.active_slot_name;
@@ -641,6 +664,12 @@ impl OpenKs01App {
                     self.dsp_load_avg_pct = ext.dsp_load_avg_pct;
                     self.dsp_load_peak_pct = ext.dsp_load_peak_pct;
                     self.thermal_flags = ext.thermal_flags;
+                    if self.live_meters_supported == Some(false) {
+                        self.dev_level_valid = ext.level_valid;
+                        self.dev_level_dsd = ext.level_dsd;
+                        self.dev_level_clip = ext.level_clip;
+                        self.dev_peak_lr = ext.level_peak_lr;
+                    }
                     update_dsp_load_peak_hold(
                         &mut self.dsp_load_peak_hold_pct,
                         &mut self.dsp_load_peak_hold_frames,
@@ -699,7 +728,52 @@ impl eframe::App for OpenKs01App {
         self.poll_audio_and_guard(ctx);
         self.pump_paced_hid(ctx);
 
+        // Consume background HID live meters & animate at true 60 FPS (outside 250ms poll_audio_and_guard!)
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let want_live = !minimized
+            && self.hid.is_connected()
+            && (self.tab == Tab::SignalPath || (self.tab == Tab::Eq && self.rta_enabled));
+        self.hid.set_live_poll_wanted(want_live && self.live_meters_supported != Some(false));
+        if want_live && self.live_meters_supported != Some(false) {
+            if let Some(lm) = self.hid.take_latest_live_meters() {
+                self.live_meters_supported = Some(true);
+                self.dev_level_valid = lm.level_valid;
+                self.dev_level_dsd = lm.level_dsd;
+                self.dev_level_clip = lm.level_clip;
+                self.dev_peak_lr = lm.peak_lr;
+                self.dev_spec_valid = lm.spec_valid;
+                if lm.spec_valid {
+                    self.dev_spec_db = lm.spec_db;
+                }
+                self.usb_streaming = self
+                    .prev_rx_frames
+                    .map(|prev| lm.usb_rx_frames != prev)
+                    .unwrap_or(self.usb_streaming);
+                self.prev_rx_frames = Some(lm.usb_rx_frames);
+            }
+            let dt = self.last_live_meter_anim.elapsed().as_secs_f32().clamp(0.001, 0.05);
+            self.last_live_meter_anim = Instant::now();
+            let atk = 1.0 - (-dt / 0.015).exp();
+            let rel_drop = 20.0 * dt;
+            for i in 0..48 {
+                let tgt = if self.dev_spec_valid && !self.dev_level_dsd {
+                    self.dev_spec_db[i]
+                } else {
+                    -96.0
+                };
+                let cur = self.dev_spec_smooth_db[i];
+                self.dev_spec_smooth_db[i] = if tgt >= cur {
+                    (cur + (tgt - cur) * atk).clamp(-96.0, 0.0)
+                } else {
+                    (cur - rel_drop).max(tgt).clamp(-96.0, 0.0)
+                };
+            }
+            if ctx.input(|i| i.focused) {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(33));
+            }
+        }
         let eq_graph_visible = !minimized
             && (self.tab == Tab::Eq
                 || (self.tab == Tab::SignalPath

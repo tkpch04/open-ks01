@@ -251,12 +251,102 @@ pub fn draw_eq_graph(app: &mut OpenKs01App, ui: &mut egui::Ui, height: f32) {
         }
 
         let silent_while_streaming = app.usb_streaming && snap.silent_ms >= 1500;
-        if matches!(snap.status, crate::rta::RtaStatus::Unavailable(_)) || silent_while_streaming {
+        let win_rta_dead = matches!(snap.status, crate::rta::RtaStatus::Unavailable(_)) || silent_while_streaming;
+        if win_rta_dead && app.hid.is_connected() && app.dev_spec_valid && !app.dev_level_dsd {
+            let inv_n = 1.0 / (RTA_CURVE_PTS - 1) as f32;
+            let mut rta_pts: Vec<Pos2> = Vec::with_capacity(RTA_CURVE_PTS);
+            for i in 0..RTA_CURVE_PTS {
+                let frac = i as f32 * inv_n;
+                let pos = frac * 47.0;
+                let idx = (pos.floor() as usize).min(46);
+                let t = pos - idx as f32;
+                let p0 = app.dev_spec_smooth_db[idx.saturating_sub(1)];
+                let p1 = app.dev_spec_smooth_db[idx];
+                let p2 = app.dev_spec_smooth_db[idx + 1];
+                let p3 = app.dev_spec_smooth_db[(idx + 2).min(47)];
+                let t2 = t * t;
+                let t3 = t2 * t;
+                let db = 0.5
+                    * ((2.0 * p1)
+                        + (-p0 + p2) * t
+                        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+                let x = rect.left() + frac * rect.width();
+                rta_pts.push(Pos2::new(x, rta_db_to_y(db.clamp(RTA_MIN_DB, RTA_MAX_DB))));
+            }
+            if rta_pts.len() >= 2 {
+                let txt_c = crate::theme::text();
+                let fill_top = egui::Color32::from_rgba_unmultiplied(txt_c.r(), txt_c.g(), txt_c.b(), 18);
+                let fill_bot = egui::Color32::from_rgba_unmultiplied(txt_c.r(), txt_c.g(), txt_c.b(), 0);
+                let stroke_c = egui::Color32::from_rgba_unmultiplied(txt_c.r(), txt_c.g(), txt_c.b(), 54);
+                let mut mesh = egui::Mesh::default();
+                let y_bot = rect.bottom();
+                for w in rta_pts.windows(2) {
+                    let base = mesh.vertices.len() as u32;
+                    mesh.colored_vertex(w[0], fill_top);
+                    mesh.colored_vertex(w[1], fill_top);
+                    mesh.colored_vertex(Pos2::new(w[1].x, y_bot), fill_bot);
+                    mesh.colored_vertex(Pos2::new(w[0].x, y_bot), fill_bot);
+                    mesh.add_triangle(base, base + 1, base + 2);
+                    mesh.add_triangle(base, base + 2, base + 3);
+                }
+                painter.add(egui::Shape::mesh(mesh));
+                painter.add(egui::Shape::line(rta_pts, Stroke::new(1.0_f32, stroke_c)));
+
+                if app.rta_show_predicted {
+                    let pred_pts: Vec<Pos2> = (0..RTA_CURVE_PTS)
+                        .map(|i| {
+                            let frac = i as f32 * inv_n;
+                            let pos = frac * 47.0;
+                            let idx = (pos.floor() as usize).min(46);
+                            let t = pos - idx as f32;
+                            let p0 = app.dev_spec_smooth_db[idx.saturating_sub(1)];
+                            let p1 = app.dev_spec_smooth_db[idx];
+                            let p2 = app.dev_spec_smooth_db[idx + 1];
+                            let p3 = app.dev_spec_smooth_db[(idx + 2).min(47)];
+                            let t2 = t * t;
+                            let t3 = t2 * t;
+                            let base_db = 0.5
+                                * ((2.0 * p1)
+                                    + (-p0 + p2) * t
+                                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+                            let pred = (base_db + app.eq_graph_cache.pred_eq_db[i])
+                                .clamp(RTA_MIN_DB, RTA_MAX_DB);
+                            let x = rect.left() + frac * rect.width();
+                            Pos2::new(x, rta_db_to_y(pred))
+                        })
+                        .collect();
+                    let acc = crate::theme::accent();
+                    let pred_c = egui::Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 125);
+                    painter.add(egui::Shape::line(pred_pts, Stroke::new(1.0_f32, pred_c)));
+                }
+            }
+            let legend = if app.rta_show_predicted {
+                "Input spectrum (before KS01 DSP, device) | Predicted"
+            } else {
+                "Input spectrum (before KS01 DSP, device)"
+            };
             draw_backed_text(
                 &painter,
                 Pos2::new(rect.left() + 34.0, rect.top() + 6.0),
                 egui::Align2::LEFT_TOP,
-                "Spectrum unavailable",
+                legend,
+                egui::FontId::proportional(10.5),
+                crate::theme::dim(),
+                bg_col,
+            );
+        } else if win_rta_dead {
+            let msg = if app.hid.is_connected() && app.dev_level_dsd {
+                "RTA unavailable (DSD direct)"
+            } else {
+                "RTA unavailable (exclusive mode?)"
+            };
+            draw_backed_text(
+                &painter,
+                Pos2::new(rect.left() + 34.0, rect.top() + 6.0),
+                egui::Align2::LEFT_TOP,
+                msg,
                 egui::FontId::proportional(10.5),
                 crate::theme::warn_col(),
                 bg_col,

@@ -19,9 +19,11 @@ import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -31,6 +33,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlin.math.roundToInt
 
@@ -56,11 +59,22 @@ class MainActivity : AppCompatActivity() {
 
     internal var liveSampleRateHz = 48000L
     internal var liveIsDsd = false
-    private var liveTempC = 0
-    private var liveThermalFlags = 0
+    internal var liveTempC = 0
+    internal var liveThermalFlags = 0
+    internal var liveStreaming: Boolean? = null
+    internal var liveUnderruns: Long? = null
+    internal var liveLevelValid = false
+    internal var liveLevelDsd = false
+    internal var livePeakL = 0f
+    internal var livePeakR = 0f
+    private var lastRxFrames: Long? = null
+    internal var spLastWidth: Int? = null
+    internal var spLastLoud: Int? = null
+    internal var spLastXfeed: Int? = null
+    internal var spSignature = ""
 
-    private var hwVolPct = 25
-    private var hwMuted = false
+    internal var hwVolPct = 25
+    internal var hwMuted = false
     private var draggingVol = false
     private var lastVolSendMs = 0L
 
@@ -93,16 +107,20 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var tabContent: LinearLayout
 
     internal var eqView: EqCurveView? = null
-    internal var gainCell: ScrubValueCell? = null
-    internal var freqCell: ScrubValueCell? = null
-    internal var qCell: ScrubValueCell? = null
+    internal var gainKnob: RotaryKnobView? = null
+    internal var freqKnob: RotaryKnobView? = null
+    internal var qKnob: RotaryKnobView? = null
+    internal var bandChipScroll: HorizontalScrollView? = null
+    internal var bandHeaderTv: TextView? = null
+    internal var filterTypePillTv: TextView? = null
+    internal var chPillTv: TextView? = null
     internal var preampCell: ScrubValueCell? = null
     internal var balanceCell: ScrubValueCell? = null
     internal var slotTabViews: Array<TextView?> = arrayOfNulls(PeqDefaults.NUM_SLOTS)
     internal var bandCellViews: Array<View?> = arrayOfNulls(PeqDefaults.NUM_BANDS)
     internal var oledTiles: Array<OledPreviewTile?> = arrayOfNulls(6)
 
-    private var currentTab = 0
+    internal var currentTab = 0
 
     internal val filterNames = arrayOf(
         "Apodizing Fast",
@@ -204,6 +222,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (currentTab == 1 && ::tabContent.isInitialized) renderCurrentTab()
         updateOnboardRow()
         if (!hid.isConnected) {
             connectAsync(requestPermission = false)
@@ -212,14 +231,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        SpAnim.stop()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        SpAnim.stop()
         super.onDestroy()
         Ks01Service.statusListener = null
         MediaBridgeService.listener = null
         try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
     }
 
-    private fun connectAsync(requestPermission: Boolean) {
+    internal fun connectAsync(requestPermission: Boolean) {
         Ks01Service.usbExec.execute {
             val msg = hid.tryConnect(requestPermission)
             uiHandler.post { updateHeaderLine(if (hid.isConnected) null else msg) }
@@ -245,9 +270,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyLiveStatusTick(st: DeviceStatus?) {
         if (st == null) {
+            liveStreaming = null
+            liveLevelValid = false
+            liveLevelDsd = false
+            lastRxFrames = null
             if (!hid.isConnected) updateHeaderLine()
+            if (currentTab == 1) refreshSignalPathIfChanged()
             return
         }
+        val rx = st.usbRxFrames
+        val prev = lastRxFrames
+        liveStreaming = if (rx != null && prev != null) rx != prev else null
+        lastRxFrames = rx
+        liveUnderruns = st.underrunCount
         liveSampleRateHz = st.sampleRateHz
         liveIsDsd = st.isDsd
         liveTempC = st.tempC
@@ -263,6 +298,20 @@ class MainActivity : AppCompatActivity() {
             Ks01Service.usbExec.execute { pullFullStateFromDongle() }
         }
         refreshOledPreviewTiles()
+        if (currentTab == 1) {
+            refreshSignalPathIfChanged()
+            Ks01Service.usbExec.execute {
+                val ext = hid.getExtStatus() ?: return@execute
+                uiHandler.post {
+                    liveThermalFlags = ext.thermalFlags
+                    liveLevelValid = ext.levelValid
+                    liveLevelDsd = ext.levelDsd
+                    livePeakL = ext.levelPeakL
+                    livePeakR = ext.levelPeakR
+                    if (currentTab == 1) refreshSignalPathIfChanged()
+                }
+            }
+        }
     }
 
     private fun applyFullStatus(st: DeviceStatus, ext: ExtStatus?, bands: Array<PeqBand?>) {
@@ -290,6 +339,10 @@ class MainActivity : AppCompatActivity() {
         if (ext != null) {
             fwVersion = ext.fwVersion
             liveThermalFlags = ext.thermalFlags
+            liveLevelValid = ext.levelValid
+            liveLevelDsd = ext.levelDsd
+            livePeakL = ext.levelPeakL
+            livePeakR = ext.levelPeakR
             stereoWidthPct = ext.stereoWidthPct
             loudnessPct = ext.loudnessPct
             rateProfileEn = ext.rateProfileEn
@@ -334,7 +387,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun refreshOledPreviewTiles() {
-        if (currentTab != 1) return
+        if (currentTab != 2) return
         val live = buildOledLiveState()
         for (i in 0..5) oledTiles[i]?.bind(live, i == oledMode)
     }
@@ -349,11 +402,14 @@ class MainActivity : AppCompatActivity() {
     private fun updateSaveStatus() {
         if (flashDirty) {
             saveStatusTv.text = "SAVE"
-            saveStatusTv.setTextColor(Palette.ACCENT)
+            val fill = Palette.withAlpha(Palette.ACCENT, if (Palette.isLight) 42 else 48)
+            saveStatusTv.background = pillBox(fill, Palette.ACCENT, strokeDp = 1)
+            saveStatusTv.setTextColor(Palette.readable(Palette.ACCENT, Palette.SURFACE))
             saveStatusTv.applyTabular(bold = true)
             saveStatusTv.isClickable = true
         } else {
             saveStatusTv.text = "Saved"
+            saveStatusTv.background = pillBox(Palette.SURFACE_ALT, Palette.HAIRLINE, strokeDp = 1)
             saveStatusTv.setTextColor(Palette.SECONDARY)
             saveStatusTv.applyTabular(bold = false)
             saveStatusTv.isClickable = false
@@ -376,13 +432,13 @@ class MainActivity : AppCompatActivity() {
                 (liveThermalFlags and 0x04) != 0 -> "  TEMP ERR"
                 else -> ""
             }
-            statusLineTv.text = "OPENKS01  $mode $rate$temp$therm"
+            statusLineTv.text = "OpenKS01  $mode $rate$temp$therm"
             statusLineTv.setTextColor(
-                if ((liveThermalFlags and 0x07) != 0) android.graphics.Color.parseColor("#E05263") else Palette.TEXT
+                if ((liveThermalFlags and 0x07) != 0) Color.parseColor("#E05263") else Palette.TEXT
             )
         } else {
-            val hint = offlineHint?.takeIf { it.isNotBlank() && !it.startsWith("No OpenKS01") } ?: "OFFLINE  -  Tap to connect"
-            statusLineTv.text = "OPENKS01  $hint"
+            val hint = offlineHint?.takeIf { it.isNotBlank() && !it.startsWith("No OpenKS01") } ?: "Offline - tap to connect"
+            statusLineTv.text = "OpenKS01  $hint"
             statusLineTv.setTextColor(Palette.SECONDARY)
         }
     }
@@ -398,18 +454,30 @@ class MainActivity : AppCompatActivity() {
         volPctTv.text = "%3d%%".format(hwVolPct)
         volPctTv.setTextColor(if (hwMuted) Palette.SECONDARY else Palette.TEXT)
         muteBtn.text = if (hwMuted) "MUTED" else "MUTE"
-        muteBtn.setTextColor(if (hwMuted) Palette.ACCENT else Palette.SECONDARY)
+        if (hwMuted) {
+            muteBtn.background = pillBox(Palette.withAlpha(Palette.ACCENT, 40), Palette.ACCENT, strokeDp = 1)
+            muteBtn.setTextColor(Palette.readable(Palette.ACCENT, Palette.SURFACE_ALT))
+        } else {
+            muteBtn.background = pillBox(Palette.SURFACE, Palette.HAIRLINE, strokeDp = 1)
+            muteBtn.setTextColor(Palette.SECONDARY)
+        }
         muteBtn.applyTabular(bold = hwMuted)
     }
 
     internal fun computeGraphHeightPx(): Int {
         val screenDp = resources.displayMetrics.heightPixels / resources.displayMetrics.density
-        val chromeDp = if (visibleBands <= 5) 438f else 486f
-        val availForGraph = (screenDp - chromeDp).coerceIn(170f, 268f)
+        val availForGraph = (screenDp * 0.33f).coerceIn(220f, 310f)
         return (availForGraph * resources.displayMetrics.density).roundToInt()
     }
 
     private fun buildRootUi() {
+        window?.statusBarColor = Palette.SURFACE
+        window?.navigationBarColor = Palette.SURFACE
+        WindowCompat.getInsetsController(window, window.decorView)?.apply {
+            isAppearanceLightStatusBars = Palette.isLight
+            isAppearanceLightNavigationBars = Palette.isLight
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Palette.BG)
@@ -421,23 +489,35 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        // Compact Merged Header Row 1: status + rate + temp + Saved/SAVE
+        // Compact Sticky Mixer Header (surface-elevated, no spreadsheet dividers)
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                val r = dp(18).toFloat()
+                cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r)
+                setColor(Palette.SURFACE)
+            }
+            setPadding(dp(12), dp(6), dp(12), dp(10))
+            elevation = dp(2).toFloat()
+        }
+
+        // Row 1: connection status + Save pill
         val statusRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(48)
-            setPadding(dp(14), 0, dp(10), 0)
             setOnClickListener { if (!hid.isConnected) connectAsync(requestPermission = true) }
         }
         statusDot = View(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Palette.MUTED_DIM) }
         }
-        statusRow.addView(statusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(8) })
+        statusRow.addView(statusDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(8) })
 
         statusLineTv = TextView(this).apply {
-            text = "OPENKS01  OFFLINE  -  Tap to connect"
-            textSize = 12.5f
-            applyTabular()
+            text = "OpenKS01  Offline - tap to connect"
+            textSize = 13f
+            applyTabular(bold = true)
             setTextColor(Palette.SECONDARY)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -446,15 +526,17 @@ class MainActivity : AppCompatActivity() {
 
         saveStatusTv = TextView(this).apply {
             text = "Saved"
-            textSize = 12.5f
+            textSize = 12f
+            letterSpacing = 0.04f
             applyTabular()
             setTextColor(Palette.SECONDARY)
             gravity = Gravity.CENTER
-            minWidth = dp(52)
+            minWidth = dp(68)
             minimumHeight = dp(48)
-            setPadding(dp(8), 0, dp(8), 0)
+            setPadding(dp(14), 0, dp(14), 0)
             setOnClickListener {
                 if (!flashDirty) return@setOnClickListener
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 Ks01Service.usbExec.execute {
                     val ok = hid.saveToFlash()
                     uiHandler.post {
@@ -469,23 +551,24 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        statusRow.addView(saveStatusTv)
-        root.addView(statusRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
+        statusRow.addView(saveStatusTv, LinearLayout.LayoutParams(WRAP_CONTENT, dp(36)))
+        header.addView(statusRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
 
-        // Compact Merged Header Row 2: always-reachable HW volume slider + % + MUTE
+        // Row 2: rounded volume pill strip
         val volRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            background = roundedBox(Palette.SURFACE_ALT, Palette.HAIRLINE, radiusDp = 14)
             minimumHeight = dp(48)
-            setPadding(dp(14), 0, dp(8), 0)
+            setPadding(dp(12), dp(2), dp(6), dp(2))
         }
         volRow.addView(TextView(this).apply {
             text = "VOL"
-            textSize = 11f
+            textSize = 10.5f
             letterSpacing = 0.08f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(Palette.SECONDARY)
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(4) })
 
         volSeek = SeekBar(this).apply {
             max = 100
@@ -528,19 +611,20 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             minWidth = dp(40)
         }
-        volRow.addView(volPctTv, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(4) })
+        volRow.addView(volPctTv, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(8) })
 
         muteBtn = TextView(this).apply {
             text = "MUTE"
-            textSize = 11.5f
-            letterSpacing = 0.06f
+            textSize = 11f
+            letterSpacing = 0.05f
             applyTabular()
             setTextColor(Palette.SECONDARY)
             gravity = Gravity.CENTER
-            minWidth = dp(56)
+            minWidth = dp(60)
             minimumHeight = dp(48)
-            setPadding(dp(8), 0, dp(8), 0)
+            setPadding(dp(10), 0, dp(10), 0)
             setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 hwMuted = !hwMuted
                 updateVolumeRow()
                 val v = hwVolPct
@@ -552,15 +636,15 @@ class MainActivity : AppCompatActivity() {
                 refreshOledPreviewTiles()
             }
         }
-        volRow.addView(muteBtn)
-        root.addView(volRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
-        root.addView(makeHairline())
+        volRow.addView(muteBtn, LinearLayout.LayoutParams(WRAP_CONTENT, dp(36)))
+        header.addView(volRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
+        root.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        // Auto-hiding Notification Access prompt
+        // Auto-hiding Notification Access banner pill
         onboardRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Palette.SURFACE)
+            background = roundedBox(Palette.SURFACE, Palette.HAIRLINE, radiusDp = 12)
             minimumHeight = dp(48)
             setPadding(dp(14), 0, dp(8), 0)
         }
@@ -576,22 +660,18 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             letterSpacing = 0.06f
             applyTabular(bold = true)
-            setTextColor(Palette.ACCENT)
+            setTextColor(Palette.readable(Palette.ACCENT, Palette.SURFACE))
             gravity = Gravity.CENTER
             minWidth = dp(64)
             minimumHeight = dp(48)
             setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         })
-        root.addView(onboardRow)
+        root.addView(onboardRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            setMargins(dp(12), dp(8), dp(12), 0)
+        })
         updateOnboardRow()
 
-        tabBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Palette.BG)
-        }
-        root.addView(tabBar, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
-        root.addView(makeHairline())
-
+        // Main scrollable content area
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             isFillViewport = true
@@ -603,6 +683,21 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(tabContent, MATCH_PARENT, WRAP_CONTENT)
         root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
+        // Bottom Navigation Bar: EQ | Signal Path | Device | Buttons
+        tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                val r = dp(18).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setColor(Palette.SURFACE)
+            }
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            elevation = dp(4).toFloat()
+        }
+        root.addView(tabBar, LinearLayout.LayoutParams(MATCH_PARENT, dp(64)))
+
         setContentView(root)
         updateSaveStatus()
         updateVolumeRow()
@@ -612,14 +707,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderTabs() {
         tabBar.removeAllViews()
-        listOf("EQ", "DAC & OLED", "BUTTONS").forEachIndexed { idx, name ->
+        listOf("EQ", "Signal Path", "Device", "Buttons").forEachIndexed { idx, name ->
             val active = idx == currentTab
             val cell = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 minimumHeight = dp(48)
+                background = if (active) {
+                    pillBox(
+                        Palette.withAlpha(Palette.ACCENT, if (Palette.isLight) 34 else 38),
+                        Palette.withAlpha(Palette.ACCENT, 110),
+                        strokeDp = 1
+                    )
+                } else {
+                    null
+                }
                 setOnClickListener {
                     if (currentTab != idx) {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         currentTab = idx
                         renderTabs()
                         renderCurrentTab()
@@ -628,31 +733,45 @@ class MainActivity : AppCompatActivity() {
             }
             cell.addView(TextView(this).apply {
                 text = name
-                textSize = 12.5f
-                letterSpacing = 0.06f
+                textSize = 12f
                 gravity = Gravity.CENTER
                 applyTabular(bold = active)
-                setTextColor(if (active) Palette.ACCENT else Palette.SECONDARY)
-            }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            cell.addView(View(this).apply {
-                setBackgroundColor(if (active) Palette.ACCENT else Color.TRANSPARENT)
-            }, LinearLayout.LayoutParams(MATCH_PARENT, dp(2)))
-            tabBar.addView(cell, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                setTextColor(
+                    if (active) Palette.readable(Palette.ACCENT, Palette.SURFACE)
+                    else Palette.SECONDARY
+                )
+                maxLines = 1
+            })
+            tabBar.addView(cell, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            })
         }
     }
 
+    internal fun switchToTab(idx: Int) {
+        if (currentTab == idx) return
+        currentTab = idx
+        renderTabs()
+        renderCurrentTab()
+    }
+
     internal fun renderCurrentTab() {
+        SpAnim.stop()
         eqView = null
-        gainCell = null; freqCell = null; qCell = null
+        gainKnob = null; freqKnob = null; qKnob = null
+        bandChipScroll = null
+        bandHeaderTv = null; filterTypePillTv = null; chPillTv = null
         preampCell = null; balanceCell = null
         slotTabViews = arrayOfNulls(PeqDefaults.NUM_SLOTS)
         bandCellViews = arrayOfNulls(PeqDefaults.NUM_BANDS)
         oledTiles = arrayOfNulls(6)
         tabContent.removeAllViews()
+        tabContent.setPadding(0, 0, 0, 0)
         when (currentTab) {
             0 -> renderEqTab()
-            1 -> renderDacOledTab()
-            2 -> renderButtonsTab()
+            1 -> renderSignalPathTab()
+            2 -> renderDacOledTab()
+            3 -> renderButtonsTab()
         }
     }
 
@@ -734,8 +853,13 @@ class MainActivity : AppCompatActivity() {
             val tv = slotTabViews[i] ?: continue
             val active = i == activeSlot
             tv.applyTabular(bold = active)
-            tv.setTextColor(if (active) Palette.ACCENT else Palette.SECONDARY)
-            tv.setBackgroundColor(if (active) Palette.SURFACE else Palette.BG)
+            if (active) {
+                tv.background = pillBox(Palette.withAlpha(Palette.ACCENT, if (Palette.isLight) 34 else 40), Palette.ACCENT, strokeDp = 1)
+                tv.setTextColor(Palette.readable(Palette.ACCENT, Palette.SURFACE))
+            } else {
+                tv.background = pillBox(Palette.SURFACE, Palette.HAIRLINE, strokeDp = 1)
+                tv.setTextColor(Palette.SECONDARY)
+            }
         }
     }
 

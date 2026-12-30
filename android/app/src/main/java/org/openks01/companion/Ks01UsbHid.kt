@@ -41,7 +41,9 @@ data class DeviceStatus(
     val autoHeadroom: Boolean,
     val crossfeed: Int,
     val volPct: Int,
-    val autoTrimDb: Float?
+    val autoTrimDb: Float?,
+    val usbRxFrames: Long? = null,
+    val underrunCount: Long? = null
 )
 
 data class ExtStatus(
@@ -54,7 +56,11 @@ data class ExtStatus(
     val profFilter: IntArray,
     val profDpll: IntArray,
     val activeSlotName: String,
-    val thermalFlags: Int = 0
+    val thermalFlags: Int = 0,
+    val levelValid: Boolean = false,
+    val levelDsd: Boolean = false,
+    val levelPeakL: Float = 0f,
+    val levelPeakR: Float = 0f
 )
 
 class Ks01UsbHid(private val context: Context) {
@@ -286,7 +292,9 @@ class Ks01UsbHid(private val context: Context) {
             autoHeadroom = autoHr,
             crossfeed = xfeed,
             volPct = volPct,
-            autoTrimDb = autoTrimDb
+            autoTrimDb = autoTrimDb,
+            usbRxFrames = if (r.size >= 32) bb.getInt(28).toLong() and 0xFFFFFFFFL else null,
+            underrunCount = if (r.size >= 49) bb.getInt(45).toLong() and 0xFFFFFFFFL else null
         )
     }
 
@@ -312,6 +320,11 @@ class Ks01UsbHid(private val context: Context) {
         val name = String(rawName, 0, endIdx, Charsets.US_ASCII).trim()
         val fwVer = r[2].toInt() and 0xFF
         val thermFlags = if (fwVer >= 49 && r.size >= 47) (r[46].toInt() and 0xFF) else 0
+        val lvlFlags = if (r.size >= 52) (r[51].toInt() and 0xFF) else 0
+        val lvlValid = (lvlFlags and 0x01) != 0
+        val lvlDsd = lvlValid && (lvlFlags and 0x02) != 0
+        val lvlL = if (lvlValid && !lvlDsd) (((r[47].toInt() and 0xFF) or ((r[48].toInt() and 0xFF) shl 8)) / 65535f) else 0f
+        val lvlR = if (lvlValid && !lvlDsd) (((r[49].toInt() and 0xFF) or ((r[50].toInt() and 0xFF) shl 8)) / 65535f) else 0f
         return ExtStatus(
             fwVersion = fwVer,
             slotCount = (r[3].toInt() and 0xFF).coerceAtLeast(4),
@@ -322,7 +335,11 @@ class Ks01UsbHid(private val context: Context) {
             profFilter = pf,
             profDpll = pd,
             activeSlotName = name,
-            thermalFlags = thermFlags
+            thermalFlags = thermFlags,
+            levelValid = lvlValid,
+            levelDsd = lvlDsd,
+            levelPeakL = lvlL,
+            levelPeakR = lvlR
         )
     }
 

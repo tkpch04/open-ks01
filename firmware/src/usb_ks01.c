@@ -192,6 +192,8 @@ void usb_ks01_task(void) {
             uint32_t peak = g_dev->usb_audio_peak;
             float pk_l = g_dev->live_peak_l;
             float pk_r = g_dev->live_peak_r;
+            float hpk_l = g_dev->hid_peak_l;
+            float hpk_r = g_dev->hid_peak_r;
             for (size_t n = 0; n < frames; ++n) {
                 int32_t sl = g_pcm_i32[n * 2u];
                 int32_t sr = g_pcm_i32[n * 2u + 1u];
@@ -205,26 +207,63 @@ void usb_ks01_task(void) {
                 float afr = (fr < 0.0f) ? -fr : fr;
                 if (afl > pk_l) pk_l = afl;
                 if (afr > pk_r) pk_r = afr;
+                if (afl > hpk_l) hpk_l = afl;
+                if (afr > hpk_r) hpk_r = afr;
                 g_pcm_f32[n * 2u]      = fl;
                 g_pcm_f32[n * 2u + 1u] = fr;
             }
             g_dev->usb_audio_peak = peak;
             g_dev->live_peak_l = pk_l;
             g_dev->live_peak_r = pk_r;
+            g_dev->hid_peak_l = hpk_l;
+            g_dev->hid_peak_r = hpk_r;
+
+            /* Capture pre-DSP 512 (~44.1/48 kHz) + 16x decimated (~2.75/3 kHz) bass ring for HID 48-band RTA */
+            if (g_dev->rta_buf && g_dev->hid_spec_active_until_ms != 0u) {
+                uint8_t rdec = (uint8_t)(g_current_fs / 44100u);
+                if (rdec < 1u) rdec = 1u;
+                float rinv = 1.0f / (float)rdec;
+                for (size_t n = 0; n < frames; ++n) {
+                    g_dev->rta_accum += 0.5f * (g_pcm_f32[n * 2u] + g_pcm_f32[n * 2u + 1u]);
+                    if (++g_dev->rta_decim_cnt >= rdec) {
+                        g_dev->rta_decim_cnt = 0u;
+                        float s_hi = g_dev->rta_accum * rinv;
+                        g_dev->rta_accum = 0.0f;
+                        if (g_dev->rta_lo_ring) {
+                            g_dev->rta_lo_accum += s_hi;
+                            if (++g_dev->rta_lo_cnt >= 16u) {
+                                g_dev->rta_lo_cnt = 0u;
+                                g_dev->rta_lo_ring[g_dev->rta_lo_wr++] = g_dev->rta_lo_accum * (1.0f / 16.0f);
+                                g_dev->rta_lo_accum = 0.0f;
+                            }
+                        }
+                        if (g_dev->rta_ready == 0u) {
+                            g_dev->rta_buf[g_dev->rta_idx++] = s_hi;
+                            if (g_dev->rta_idx >= KS01_RTA_FFT_N) {
+                                g_dev->rta_idx = 0u;
+                                g_dev->rta_decim = rdec;
+                                g_dev->rta_ready = 1u;
+                            }
+                        }
+                    }
+                }
+            }
 
             if (!true_bypass) {
                 peq_process_stereo_f32(&g_dev->peq, g_pcm_f32, frames);
             }
 
-            /* Accumulate 64 decimated (~24 kHz) mono samples across USB microframes for 16-band FFT */
+            /* Accumulate 64 boxcar-averaged (~24 kHz) mono samples across USB microframes for OLED 16-band DFT */
             if (!g_dev->spec_ready) {
                 uint8_t decim = (uint8_t)(g_current_fs / 24000u);
                 if (decim < 1u) decim = 1u;
+                float inv_decim = 1.0f / (float)decim;
                 for (size_t n = 0; n < frames && !g_dev->spec_ready; ++n) {
+                    g_dev->spec_accum += 0.5f * (g_pcm_f32[n * 2u] + g_pcm_f32[n * 2u + 1u]);
                     if (++g_dev->spec_decim_cnt >= decim) {
                         g_dev->spec_decim_cnt = 0u;
-                        g_dev->spec_buf[g_dev->spec_idx++] =
-                            0.5f * (g_pcm_f32[n * 2u] + g_pcm_f32[n * 2u + 1u]);
+                        g_dev->spec_buf[g_dev->spec_idx++] = g_dev->spec_accum * inv_decim;
+                        g_dev->spec_accum = 0.0f;
                         if (g_dev->spec_idx >= 64u) {
                             g_dev->spec_idx = 0u;
                             g_dev->spec_ready = 1u;

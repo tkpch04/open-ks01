@@ -3,21 +3,45 @@ package org.openks01.companion
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.ViewOutlineProvider
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.roundToInt
 
-private fun peqOffConfirmReason(preampDb: Float, autoHeadroom: Boolean, autoTrimDb: Float?): String? {
+private const val Q_MIN = 0.20f
+private const val Q_MAX = 12.0f
+
+private fun qToNorm(q: Float): Float {
+    val clamped = q.coerceIn(Q_MIN, Q_MAX)
+    return (ln(clamped / Q_MIN) / ln(Q_MAX / Q_MIN)).coerceIn(0f, 1f)
+}
+
+private fun normToQ(norm: Float): Float {
+    val q = Q_MIN * exp(norm.coerceIn(0f, 1f) * ln(Q_MAX / Q_MIN))
+    return ((q * 100f).roundToInt() / 100f).coerceIn(Q_MIN, Q_MAX)
+}
+
+private fun gainToNorm(db: Float): Float = ((db.coerceIn(-15f, 15f) + 15f) / 30f).coerceIn(0f, 1f)
+private fun normToGain(norm: Float): Float =
+    (((norm.coerceIn(0f, 1f) * 30f - 15f) * 10f).roundToInt() / 10f).coerceIn(-15f, 15f)
+
+internal fun peqOffConfirmReason(preampDb: Float, autoHeadroom: Boolean, autoTrimDb: Float?): String? {
     return if (autoHeadroom) {
         if (autoTrimDb != null) {
             val eff = minOf(preampDb, autoTrimDb)
@@ -32,14 +56,14 @@ private fun peqOffConfirmReason(preampDb: Float, autoHeadroom: Boolean, autoTrim
     }
 }
 
-private fun preampRaiseConfirmReason(currentDb: Float, targetDb: Float): String? {
+internal fun preampRaiseConfirmReason(currentDb: Float, targetDb: Float): String? {
     val delta = targetDb - currentDb
     return if (delta >= 1.5f) {
         "Raising preamp from %+.1f dB to %+.1f dB increases level by +%.1f dB.".format(currentDb, targetDb, delta)
     } else null
 }
 
-private fun preampTransitionConfirmReason(
+internal fun preampTransitionConfirmReason(
     action: String,
     peqEnabled: Boolean,
     curPreampDb: Float,
@@ -67,24 +91,30 @@ private fun preampTransitionConfirmReason(
 
 internal fun MainActivity.renderEqTab() {
     val s = slots[activeSlot]
+    tabContent.setPadding(dp(12), dp(10), dp(12), dp(14))
 
-    // 1. PEQ toggle + 4 flat Preset slots (48dp)
+    // 1. Top Strip: PEQ ON/OFF pill + horizontally scrolling Preset Slot chips
     val topStrip = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(48)
     }
     val peqToggle = TextView(this).apply {
         text = if (peqEnabled) "PEQ ON" else "PEQ OFF"
         textSize = 12f
-        letterSpacing = 0.06f
-        applyTabular(bold = peqEnabled)
-        setTextColor(if (peqEnabled) Palette.ACCENT else Palette.SECONDARY)
+        letterSpacing = 0.05f
+        applyTabular(bold = true)
+        background = if (peqEnabled) {
+            pillBox(Palette.withAlpha(Palette.ACCENT, if (Palette.isLight) 38 else 46), Palette.ACCENT, strokeDp = 1)
+        } else {
+            pillBox(Palette.SURFACE, Palette.HAIRLINE, strokeDp = 1)
+        }
+        setTextColor(if (peqEnabled) Palette.readable(Palette.ACCENT, Palette.SURFACE) else Palette.SECONDARY)
         gravity = Gravity.CENTER
-        minWidth = dp(76)
+        minWidth = dp(82)
         minimumHeight = dp(48)
-        setPadding(dp(12), 0, dp(12), 0)
+        setPadding(dp(14), 0, dp(14), 0)
         setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             if (!peqEnabled) {
                 peqEnabled = true
                 sendPreampAsync()
@@ -112,26 +142,33 @@ internal fun MainActivity.renderEqTab() {
             }
         }
     }
-    topStrip.addView(peqToggle)
-    topStrip.addView(makeHairline(vertical = true))
+    topStrip.addView(peqToggle, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)).apply { rightMargin = dp(8) })
 
-    val slotScroll = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-    val slotRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    val slotScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+    val slotRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
     shortSlotNames.forEachIndexed { idx, name ->
         val active = idx == activeSlot
         val slotTv = TextView(this).apply {
             text = name
             textSize = 11.5f
-            letterSpacing = 0.05f
+            letterSpacing = 0.04f
             gravity = Gravity.CENTER
             applyTabular(bold = active)
-            setTextColor(if (active) Palette.ACCENT else Palette.SECONDARY)
-            setBackgroundColor(if (active) Palette.SURFACE else Palette.BG)
-            minWidth = dp(68)
+            background = if (active) {
+                pillBox(Palette.withAlpha(Palette.ACCENT, if (Palette.isLight) 34 else 40), Palette.ACCENT, strokeDp = 1)
+            } else {
+                pillBox(Palette.SURFACE, Palette.HAIRLINE, strokeDp = 1)
+            }
+            setTextColor(if (active) Palette.readable(Palette.ACCENT, Palette.SURFACE) else Palette.SECONDARY)
+            minWidth = dp(66)
             minimumHeight = dp(48)
-            setPadding(dp(10), 0, dp(10), 0)
+            setPadding(dp(12), 0, dp(12), 0)
             setOnClickListener {
                 if (activeSlot == idx) return@setOnClickListener
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 val doSwitch = {
                     activeSlot = idx
                     markDirty()
@@ -166,24 +203,32 @@ internal fun MainActivity.renderEqTab() {
             }
         }
         slotTabViews[idx] = slotTv
-        slotRow.addView(slotTv, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)))
+        slotRow.addView(slotTv, LinearLayout.LayoutParams(WRAP_CONTENT, dp(42)).apply {
+            if (idx < shortSlotNames.lastIndex) rightMargin = dp(6)
+        })
     }
-    slotScroll.addView(slotRow, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48)))
+    slotScroll.addView(slotRow, LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
     topStrip.addView(slotScroll, LinearLayout.LayoutParams(0, dp(48), 1f))
-    tabContent.addView(topStrip, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
-    tabContent.addView(makeHairline())
+    tabContent.addView(topStrip, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { bottomMargin = dp(10) })
 
+    // 768 kHz warning pill
     if (!liveIsDsd && liveSampleRateHz >= 705600L && peqEnabled) {
+        val warnCol = Color.parseColor("#E05263")
         tabContent.addView(TextView(this).apply {
             text = "Warning: 768 kHz with many bands may crackle"
             textSize = 12f
-            setTextColor(Color.parseColor("#E05263"))
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-        })
-        tabContent.addView(makeHairline())
+            setTextColor(Palette.readable(warnCol, Palette.SURFACE))
+            background = roundedBox(Palette.withAlpha(warnCol, 28), warnCol, radiusDp = 12)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
     }
 
-    // 2. Hero Edge-to-Edge Response Graph
+    // 2. Hero EQ Graph Card (rounded surface, centerpiece)
+    val graphCard = FrameLayout(this).apply {
+        background = roundedBox(Palette.SURFACE, Palette.HAIRLINE, radiusDp = 16)
+        outlineProvider = ViewOutlineProvider.BACKGROUND
+        clipToOutline = true
+    }
     val curve = EqCurveView(this).apply {
         bands = s.bands
         visibleBands = this@renderEqTab.visibleBands
@@ -209,41 +254,186 @@ internal fun MainActivity.renderEqTab() {
         }
     }
     eqView = curve
-    tabContent.addView(curve, LinearLayout.LayoutParams(MATCH_PARENT, computeGraphHeightPx()))
-    tabContent.addView(makeHairline())
+    graphCard.addView(curve, FrameLayout.LayoutParams(MATCH_PARENT, computeGraphHeightPx()))
+    tabContent.addView(graphCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
 
-    // 3. Adaptive Band Selector Grid (1 row for 3/5, 2 rows for 7/10, 4 rows of 4 for 16; all >= 48dp)
-    val bandRows: List<IntRange> = when (visibleBands) {
-        3 -> listOf(0..2)
-        5 -> listOf(0..4)
-        7 -> listOf(0..3, 4..6)
-        16 -> listOf(0..3, 4..7, 8..11, 12..15)
-        else -> listOf(0..4, 5..9)
+    // 3. Horizontally Scrolling 16-Band Chip Row (one-handed thumb strip)
+    val chipScroll = HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
     }
-    for (range in bandRows) {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val count = range.last - range.first + 1
-        for ((pos, bIdx) in range.withIndex()) {
-            val cell = makeBandCell(bIdx)
-            bandCellViews[bIdx] = cell
-            row.addView(cell, LinearLayout.LayoutParams(0, dp(48), 1f))
-            if (pos < count - 1) row.addView(makeHairline(vertical = true))
+    val chipRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    val vis = visibleBands.coerceIn(1, PeqDefaults.NUM_BANDS)
+    for (bIdx in 0 until vis) {
+        val chip = makeBandChip(bIdx)
+        bandCellViews[bIdx] = chip
+        chipRow.addView(chip, LinearLayout.LayoutParams(dp(64), dp(54)).apply {
+            if (bIdx < vis - 1) rightMargin = dp(6)
+        })
+    }
+    chipScroll.addView(chipRow, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+    bandChipScroll = chipScroll
+    tabContent.addView(chipScroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+    // 4. Selected Band Console Card (Allen & Heath SQ7 channel strip)
+    val consoleCard = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundedBox(Palette.SURFACE, Palette.HAIRLINE, radiusDp = 16)
+        setPadding(dp(12), dp(10), dp(12), dp(12))
+    }
+
+    val curBand = s.bands[selectedBand]
+    val consoleHeader = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    val hdrTv = TextView(this).apply {
+        text = "B${selectedBand + 1}"
+        textSize = 13f
+        letterSpacing = 0.06f
+        applyTabular(bold = true)
+        setTextColor(Palette.readable(Palette.ACCENT, Palette.SURFACE))
+        minWidth = dp(32)
+    }
+    bandHeaderTv = hdrTv
+    consoleHeader.addView(hdrTv, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+
+    val typePill = TextView(this).apply {
+        text = curBand.type.label
+        textSize = 12.5f
+        applyTabular(bold = true)
+        setTextColor(Palette.TEXT)
+        gravity = Gravity.CENTER
+        background = pillBox(Palette.SURFACE_ALT, Palette.HAIRLINE, strokeDp = 1)
+        minimumHeight = dp(48)
+        setPadding(dp(14), 0, dp(14), 0)
+        setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            val b = slots[activeSlot].bands[selectedBand]
+            val types = BandType.entries.map { it.label }.toTypedArray()
+            showChoiceSheet("Band ${selectedBand + 1} Filter Type", types, b.type.id) { pos ->
+                ensureEditableSlot()
+                slots[activeSlot].bands[selectedBand].type = BandType.fromId(pos)
+                onBandEditedLive()
+                refreshBandGridHighlight()
+            }
         }
-        tabContent.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
-        tabContent.addView(makeHairline())
     }
+    filterTypePillTv = typePill
+    consoleHeader.addView(typePill, LinearLayout.LayoutParams(0, dp(42), 1f).apply { rightMargin = dp(6) })
 
-    // 4. Large Scrub / Tap-to-Type Parameter Row: GAIN | FREQ | Q (74dp)
-    val paramRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
-    val gCell = ScrubValueCell(this, "Gain").apply {
-        onScrubDelta = { dx ->
+    val chPill = TextView(this).apply {
+        val chVal = curBand.ch.coerceIn(0, 2)
+        text = chLabels[chVal]
+        textSize = 12f
+        letterSpacing = 0.04f
+        applyTabular(bold = chVal != 0)
+        gravity = Gravity.CENTER
+        minWidth = dp(48)
+        minimumHeight = dp(48)
+        setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             ensureEditableSlot()
-            val cur = slots[activeSlot].bands[selectedBand]
-            cur.gainDb = (((cur.gainDb + dx * 0.04f) * 10f).roundToInt() / 10f).coerceIn(-15f, 15f)
+            val b = slots[activeSlot].bands[selectedBand]
+            b.ch = (b.ch + 1) % 3
             onBandEditedLive()
         }
-        onScrubEnd = { refreshBandGridHighlight() }
+    }
+    chPillTv = chPill
+    consoleHeader.addView(chPill, LinearLayout.LayoutParams(dp(48), dp(42)).apply { rightMargin = dp(6) })
+
+    val zeroPill = TextView(this).apply {
+        text = "0 dB"
+        textSize = 11.5f
+        applyTabular()
+        setTextColor(Palette.SECONDARY)
+        background = pillBox(Palette.SURFACE_ALT, Palette.HAIRLINE, strokeDp = 1)
+        gravity = Gravity.CENTER
+        minWidth = dp(52)
+        minimumHeight = dp(48)
+        setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            ensureEditableSlot()
+            slots[activeSlot].bands[selectedBand].gainDb = 0f
+            onBandEditedLive()
+            refreshBandGridHighlight()
+        }
+    }
+    consoleHeader.addView(zeroPill, LinearLayout.LayoutParams(dp(52), dp(42)).apply { rightMargin = dp(6) })
+
+    val defPill = TextView(this).apply {
+        text = "DEF"
+        textSize = 11.5f
+        applyTabular(bold = true)
+        setTextColor(Palette.readable(Palette.ACCENT, Palette.SURFACE_ALT))
+        background = pillBox(Palette.SURFACE_ALT, Palette.HAIRLINE, strokeDp = 1)
+        gravity = Gravity.CENTER
+        minWidth = dp(50)
+        minimumHeight = dp(48)
+        setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            ensureEditableSlot()
+            val defFreq = PeqDefaults.defaultFreqs[selectedBand]
+            val defBand = PeqBand(BandType.PEAK, defFreq, 0f, 1.41f, 0)
+            slots[activeSlot].bands[selectedBand] = defBand
+            eqView?.bands = slots[activeSlot].bands
+            eqView?.invalidate()
+            sendBandAsync(selectedBand, defBand)
+            refreshEqParamCells()
+            refreshBandGridHighlight()
+            Toast.makeText(context, "B${selectedBand + 1} reset to ${defFreq.toInt()} Hz", Toast.LENGTH_SHORT).show()
+        }
+    }
+    consoleHeader.addView(defPill, LinearLayout.LayoutParams(dp(50), dp(42)))
+    consoleCard.addView(consoleHeader, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { bottomMargin = dp(6) })
+
+    // 3 Desktop-style Rotary Knobs: FREQ | GAIN | Q
+    val knobRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+    }
+
+    val fKnob = RotaryKnobView(this).apply {
+        label = "Freq"
+        bipolar = false
+        onNormalizedChange = { norm, finished ->
+            ensureEditableSlot()
+            val cur = slots[activeSlot].bands[selectedBand]
+            cur.freqHz = PeqDefaults.normToFreq(norm).roundToInt().toFloat().coerceIn(20f, 20000f)
+            onBandEditedLive()
+            if (finished) refreshBandGridHighlight()
+        }
+        onTap = {
+            val cur = slots[activeSlot].bands[selectedBand]
+            showNumericInputDialog("Band ${selectedBand + 1} Frequency", "Hz", cur.freqHz, 20f, 20000f, 0) { v ->
+                ensureEditableSlot()
+                slots[activeSlot].bands[selectedBand].freqHz = v
+                onBandEditedLive()
+                refreshBandGridHighlight()
+            }
+        }
+        onDoubleTap = {
+            ensureEditableSlot()
+            slots[activeSlot].bands[selectedBand].freqHz = PeqDefaults.defaultFreqs[selectedBand]
+            onBandEditedLive()
+            refreshBandGridHighlight()
+        }
+    }
+
+    val gKnob = RotaryKnobView(this).apply {
+        label = "Gain"
+        bipolar = true
+        detentNorm = 0.5f
+        onNormalizedChange = { norm, finished ->
+            ensureEditableSlot()
+            val cur = slots[activeSlot].bands[selectedBand]
+            cur.gainDb = normToGain(norm)
+            onBandEditedLive()
+            if (finished) refreshBandGridHighlight()
+        }
         onTap = {
             val cur = slots[activeSlot].bands[selectedBand]
             showNumericInputDialog("Band ${selectedBand + 1} Gain", "dB", cur.gainDb, -15f, 15f, 1) { v ->
@@ -253,136 +443,65 @@ internal fun MainActivity.renderEqTab() {
                 refreshBandGridHighlight()
             }
         }
-    }
-    val fCell = ScrubValueCell(this, "Freq").apply {
-        onScrubDelta = { dx ->
-            ensureEditableSlot()
-            val cur = slots[activeSlot].bands[selectedBand]
-            val norm = (PeqDefaults.freqToNorm(cur.freqHz.toDouble()) + dx * 0.0018f).coerceIn(0f, 1f)
-            cur.freqHz = PeqDefaults.normToFreq(norm).roundToInt().toFloat().coerceIn(20f, 20000f)
-            onBandEditedLive()
-        }
-        onTap = {
-            val cur = slots[activeSlot].bands[selectedBand]
-            showNumericInputDialog("Band ${selectedBand + 1} Frequency", "Hz", cur.freqHz, 20f, 20000f, 0) { v ->
-                ensureEditableSlot()
-                slots[activeSlot].bands[selectedBand].freqHz = v
-                onBandEditedLive()
-            }
-        }
-    }
-    val qC = ScrubValueCell(this, "Q").apply {
-        onScrubDelta = { dx ->
-            ensureEditableSlot()
-            val cur = slots[activeSlot].bands[selectedBand]
-            val next = (cur.q * (1f + dx * 0.004f)).coerceIn(0.20f, 12.0f)
-            cur.q = (next * 100f).roundToInt() / 100f
-            onBandEditedLive()
-        }
-        onTap = {
-            val cur = slots[activeSlot].bands[selectedBand]
-            showNumericInputDialog("Band ${selectedBand + 1} Q Factor", "", cur.q, 0.20f, 12.0f, 2) { v ->
-                ensureEditableSlot()
-                slots[activeSlot].bands[selectedBand].q = v
-                onBandEditedLive()
-            }
-        }
-    }
-    gainCell = gCell; freqCell = fCell; qCell = qC
-
-    paramRow.addView(gCell, LinearLayout.LayoutParams(0, dp(74), 1f))
-    paramRow.addView(makeHairline(vertical = true))
-    paramRow.addView(fCell, LinearLayout.LayoutParams(0, dp(74), 1f))
-    paramRow.addView(makeHairline(vertical = true))
-    paramRow.addView(qC, LinearLayout.LayoutParams(0, dp(74), 1f))
-    tabContent.addView(paramRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(74)))
-    tabContent.addView(makeHairline())
-
-    // 5. Filter Type (opens bottom sheet) + Zero Band (48dp)
-    val typeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    val curBand = s.bands[selectedBand]
-    val typeBtn = makeValueRow("Filter Type", curBand.type.label) {
-        val b = slots[activeSlot].bands[selectedBand]
-        val types = BandType.entries.map { it.label }.toTypedArray()
-        showChoiceSheet("Band ${selectedBand + 1} Filter Type", types, b.type.id) { pos ->
-            ensureEditableSlot()
-            slots[activeSlot].bands[selectedBand].type = BandType.fromId(pos)
-            sendBandAsync(selectedBand, slots[activeSlot].bands[selectedBand])
-            renderCurrentTab()
-        }
-    }
-    val zeroBtn = TextView(this).apply {
-        text = "ZERO"
-        textSize = 11.5f
-        letterSpacing = 0.05f
-        applyTabular()
-        setTextColor(Palette.SECONDARY)
-        gravity = Gravity.CENTER
-        minWidth = dp(58)
-        minimumHeight = dp(48)
-        setOnClickListener {
+        onDoubleTap = {
             ensureEditableSlot()
             slots[activeSlot].bands[selectedBand].gainDb = 0f
             onBandEditedLive()
             refreshBandGridHighlight()
         }
     }
-    val defBtn = TextView(this).apply {
-        text = "DEF"
-        textSize = 11.5f
-        letterSpacing = 0.05f
-        applyTabular()
-        setTextColor(Palette.ACCENT)
-        gravity = Gravity.CENTER
-        minWidth = dp(52)
-        minimumHeight = dp(48)
-        setOnClickListener {
+
+    val qK = RotaryKnobView(this).apply {
+        label = "Q"
+        bipolar = false
+        onNormalizedChange = { norm, finished ->
             ensureEditableSlot()
-            val defFreq = PeqDefaults.defaultFreqs[selectedBand]
-            val defBand = PeqBand(BandType.PEAK, defFreq, 0f, 1.41f, 0)
-            slots[activeSlot].bands[selectedBand] = defBand
-            eqView?.bands = slots[activeSlot].bands
-            eqView?.invalidate()
-            sendBandAsync(selectedBand, defBand)
-            renderCurrentTab()
-            Toast.makeText(context, "B${selectedBand + 1} reset to ${defFreq.toInt()} Hz default", Toast.LENGTH_SHORT).show()
+            val cur = slots[activeSlot].bands[selectedBand]
+            cur.q = normToQ(norm)
+            onBandEditedLive()
+            if (finished) refreshBandGridHighlight()
+        }
+        onTap = {
+            val cur = slots[activeSlot].bands[selectedBand]
+            showNumericInputDialog("Band ${selectedBand + 1} Q Factor", "", cur.q, Q_MIN, Q_MAX, 2) { v ->
+                ensureEditableSlot()
+                slots[activeSlot].bands[selectedBand].q = v
+                onBandEditedLive()
+            }
+        }
+        onDoubleTap = {
+            ensureEditableSlot()
+            slots[activeSlot].bands[selectedBand].q = 1.41f
+            onBandEditedLive()
         }
     }
-    val chBtn = TextView(this).apply {
-        val chVal = curBand.ch.coerceIn(0, 2)
-        text = chLabels[chVal]
-        textSize = 12f
-        letterSpacing = 0.06f
-        applyTabular(bold = chVal != 0)
-        setTextColor(if (chVal != 0) Palette.ACCENT else Palette.SECONDARY)
-        gravity = Gravity.CENTER
-        minWidth = dp(48)
-        minimumHeight = dp(48)
-        setOnClickListener {
-            ensureEditableSlot()
-            val b = slots[activeSlot].bands[selectedBand]
-            b.ch = (b.ch + 1) % 3
-            sendBandAsync(selectedBand, b)
-            renderCurrentTab()
-        }
-    }
-    typeRow.addView(typeBtn, LinearLayout.LayoutParams(0, dp(48), 1f))
-    typeRow.addView(makeHairline(vertical = true))
-    typeRow.addView(chBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
-    typeRow.addView(makeHairline(vertical = true))
-    typeRow.addView(zeroBtn, LinearLayout.LayoutParams(dp(58), dp(48)))
-    typeRow.addView(makeHairline(vertical = true))
-    typeRow.addView(defBtn, LinearLayout.LayoutParams(dp(52), dp(48)))
-    tabContent.addView(typeRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
-    tabContent.addView(makeHairline())
+
+    freqKnob = fKnob; gainKnob = gKnob; qKnob = qK
+    knobRow.addView(fKnob, LinearLayout.LayoutParams(0, dp(128), 1f))
+    knobRow.addView(gKnob, LinearLayout.LayoutParams(0, dp(128), 1f))
+    knobRow.addView(qK, LinearLayout.LayoutParams(0, dp(128), 1f))
+    consoleCard.addView(knobRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    tabContent.addView(consoleCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
 
     refreshEqParamCells()
 
-    // 6. Secondary DSP Section
-    tabContent.addView(makeSectionLabel("DSP"))
-    tabContent.addView(makeHairline())
+    // 5. Secondary Mixer & DSP Card (subordinate hierarchy, rounded tiles, zero dividers)
+    val dspCard = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundedBox(Palette.SURFACE, Palette.HAIRLINE, radiusDp = 16)
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+    }
+    dspCard.addView(TextView(this).apply {
+        text = "MIXER & DSP"
+        textSize = 11f
+        letterSpacing = 0.08f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(Palette.SECONDARY)
+    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
 
-    val preC = ScrubValueCell(this, "Preamp", horizontalRow = true).apply {
+    // Preamp + L/R Balance rounded scrub tiles
+    val preBalRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    val preC = ScrubValueCell(this, "Preamp", horizontalRow = false, roundedSurface = true).apply {
         onScrubDelta = { dx ->
             ensureEditableSlot()
             val slot = slots[activeSlot]
@@ -422,10 +541,8 @@ internal fun MainActivity.renderEqTab() {
     }
     preC.setValue("%+.1f dB".format(s.preampDb))
     preampCell = preC
-    tabContent.addView(preC)
-    tabContent.addView(makeHairline())
 
-    val balC = ScrubValueCell(this, "L/R Balance", horizontalRow = true).apply {
+    val balC = ScrubValueCell(this, "L/R Bal", horizontalRow = false, roundedSurface = true).apply {
         onScrubDelta = { dx ->
             ensureEditableSlot()
             val slot = slots[activeSlot]
@@ -447,81 +564,68 @@ internal fun MainActivity.renderEqTab() {
     }
     balC.setValue("%+.1f dB".format(s.balanceDb))
     balanceCell = balC
-    tabContent.addView(balC)
-    tabContent.addView(makeHairline())
 
-    val wLabel = when (stereoWidthPct) {
-        0 -> "0% (Mono)"
-        100 -> "100% (Normal)"
-        else -> "$stereoWidthPct%"
-    }
-    tabContent.addView(makeValueRow("Stereo Width (Default 100%)", wLabel) {
+    preBalRow.addView(preC, LinearLayout.LayoutParams(0, dp(58), 1f).apply { rightMargin = dp(8) })
+    preBalRow.addView(balC, LinearLayout.LayoutParams(0, dp(58), 1f))
+    dspCard.addView(preBalRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+
+    // Width | Loudness | Crossfeed rounded selector tiles
+    val fxRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    val wVal = if (stereoWidthPct == 0) "Mono" else "$stereoWidthPct%"
+    val lVal = if (loudnessPct == 0) "Off" else "$loudnessPct%"
+    val xVal = xfeedLabels.getOrElse(s.crossfeed) { "Off" }
+
+    fxRow.addView(makeMixerTile("Width", wVal, stereoWidthPct != 100) {
         showRangeSheet("Stereo Width (0%=Mono, 100%=Normal, 200%=Wide)", stereoWidthPct, 0, 200, { "$it%" }, detentVal = 100, snapRadius = 6) { v ->
             stereoWidthPct = v; sendExtDspAsync(); renderCurrentTab()
         }
-    })
-    tabContent.addView(makeHairline())
+    }, LinearLayout.LayoutParams(0, dp(58), 1f).apply { rightMargin = dp(8) })
 
-    val lLabel = if (loudnessPct == 0) "0% (Off)" else "$loudnessPct%"
-    tabContent.addView(makeValueRow("ISO 226 Loudness (Default 0%)", lLabel) {
+    fxRow.addView(makeMixerTile("Loudness", lVal, loudnessPct > 0) {
         showRangeSheet("ISO 226 Loudness (0%=Off)", loudnessPct, 0, 100, { "$it%" }) { v ->
             loudnessPct = v; sendExtDspAsync(); renderCurrentTab()
         }
-    })
-    tabContent.addView(makeHairline())
+    }, LinearLayout.LayoutParams(0, dp(58), 1f).apply { rightMargin = dp(8) })
 
-    tabContent.addView(makeValueRow("Reset DSP Defaults", "Width 100% / Off") {
-        ensureEditableSlot()
-        val cur = slots[activeSlot]
-        cur.balanceDb = 0f
-        cur.crossfeed = 0
-        stereoWidthPct = 100
-        loudnessPct = 0
-        sendPreampAsync()
-        sendExtDspAsync()
-        renderCurrentTab()
-        Toast.makeText(this, "DSP reset: Width 100%, Loudness 0%, Crossfeed Off, Bal 0 dB", Toast.LENGTH_SHORT).show()
-    })
-    tabContent.addView(makeHairline())
-
-    tabContent.addView(makeValueRow("Crossfeed", xfeedLabels.getOrElse(s.crossfeed) { "Off" }) {
+    fxRow.addView(makeMixerTile("Crossfeed", xVal, s.crossfeed > 0) {
         showChoiceSheet("Crossfeed", xfeedLabels, slots[activeSlot].crossfeed) { pos ->
             ensureEditableSlot()
             slots[activeSlot].crossfeed = pos
             sendPreampAsync()
             renderCurrentTab()
         }
-    })
-    tabContent.addView(makeHairline())
+    }, LinearLayout.LayoutParams(0, dp(58), 1f))
+    dspCard.addView(fxRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
 
-    tabContent.addView(makeSwitchRow("Auto-HR", s.autoHeadroom) { c ->
-        ensureEditableSlot(); slots[activeSlot].autoHeadroom = c; sendPreampAsync()
-    })
-    tabContent.addView(makeHairline())
+    // Toggle pills: Auto-HR | Soft Clip | Protect Slots
+    val toggleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    toggleRow.addView(makeTogglePill("Auto-HR", s.autoHeadroom) { c ->
+        ensureEditableSlot(); slots[activeSlot].autoHeadroom = c; sendPreampAsync(); renderCurrentTab()
+    }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(8) })
+    toggleRow.addView(makeTogglePill("Soft Clip", s.softClip) { c ->
+        ensureEditableSlot(); slots[activeSlot].softClip = c; sendPreampAsync(); renderCurrentTab()
+    }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(8) })
+    toggleRow.addView(makeTogglePill("Protect", protectSlots) { c ->
+        protectSlots = c; renderCurrentTab()
+    }, LinearLayout.LayoutParams(0, dp(48), 1f))
+    dspCard.addView(toggleRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
 
-    tabContent.addView(makeSwitchRow("Soft Clip", s.softClip) { c ->
-        ensureEditableSlot(); slots[activeSlot].softClip = c; sendPreampAsync()
-    })
-    tabContent.addView(makeHairline())
-
-    tabContent.addView(makeSwitchRow("Protect Slots", protectSlots) { c -> protectSlots = c })
-    tabContent.addView(makeHairline())
-
+    // Utility actions: Bands | Import APO | Flatten | Reset DSP
+    val utilRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
     val bandLabels = PeqDefaults.bandCountChoices.map { "$it Bands" }.toTypedArray()
     val curBandChoice = PeqDefaults.bandCountChoices.indexOf(visibleBands).coerceAtLeast(0)
-    tabContent.addView(makeValueRow("Active Bands", "$visibleBands Bands") {
+
+    utilRow.addView(makeActionPill("${visibleBands}B", accent = false) {
         showChoiceSheet("Active PEQ Bands", bandLabels, curBandChoice) { pos ->
             updateVisibleBands(PeqDefaults.bandCountChoices[pos])
         }
-    })
-    tabContent.addView(makeHairline())
+    }, LinearLayout.LayoutParams(0, dp(48), 0.8f).apply { rightMargin = dp(6) })
 
-    tabContent.addView(makeValueRow("Import Squiglink / APO", "Paste", accentValue = true) {
+    utilRow.addView(makeActionPill("Import APO", accent = true) {
         showApoImportDialog()
-    })
-    tabContent.addView(makeHairline())
+    }, LinearLayout.LayoutParams(0, dp(48), 1.3f).apply { rightMargin = dp(6) })
 
-    tabContent.addView(makeValueRow("Flatten Slot", "Reset 0 dB") {
+    utilRow.addView(makeActionPill("Flatten", accent = false) {
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Flatten Slot ${activeSlot + 1}?")
             .setMessage("Reset all bands and preamp to 0.0 dB? Unsaved changes in this slot will be lost.")
@@ -541,8 +645,244 @@ internal fun MainActivity.renderEqTab() {
             }
             .setNegativeButton("Cancel", null)
             .show()
-    })
-    tabContent.addView(makeHairline())
+    }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(6) })
+
+    utilRow.addView(makeActionPill("Reset DSP", accent = false) {
+        ensureEditableSlot()
+        val cur = slots[activeSlot]
+        cur.balanceDb = 0f
+        cur.crossfeed = 0
+        stereoWidthPct = 100
+        loudnessPct = 0
+        sendPreampAsync()
+        sendExtDspAsync()
+        renderCurrentTab()
+        Toast.makeText(this, "DSP reset: Width 100%, Loudness 0%, Crossfeed Off, Bal 0 dB", Toast.LENGTH_SHORT).show()
+    }, LinearLayout.LayoutParams(0, dp(48), 1.1f))
+
+    dspCard.addView(utilRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    tabContent.addView(dspCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+    // Keep selected band chip scrolled into view
+    chipScroll.post { scrollSelectedBandChipIntoView(animate = false) }
+}
+
+private fun MainActivity.makeMixerTile(label: String, value: String, active: Boolean, onClick: () -> Unit): LinearLayout {
+    return LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        background = if (active) {
+            roundedBox(Palette.withAlpha(Palette.ACCENT, if (Palette.isLight) 24 else 30), Palette.withAlpha(Palette.ACCENT, 130), radiusDp = 12)
+        } else {
+            roundedBox(Palette.SURFACE_ALT, Palette.HAIRLINE, radiusDp = 12)
+        }
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onClick()
+        }
+        addView(TextView(context).apply {
+            text = label.uppercase()
+            textSize = 10f
+            letterSpacing = 0.06f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Palette.SECONDARY)
+            gravity = Gravity.CENTER
+        })
+        addView(TextView(context).apply {
+            text = value
+            textSize = 14.5f
+            applyTabular(bold = true)
+            setTextColor(if (active) Palette.readable(Palette.ACCENT, Palette.SURFACE_ALT) else Palette.TEXT)
+            gravity = Gravity.CENTER
+            maxLines = 1
+        })
+    }
+}
+
+private fun MainActivity.makeTogglePill(label: String, checked: Boolean, onToggle: (Boolean) -> Unit): TextView {
+    return TextView(this).apply {
+        text = label
+        textSize = 12f
+        applyTabular(bold = checked)
+        gravity = Gravity.CENTER
+        background = if (checked) {
+            pillBox(Palette.withAlpha(Palette.ACCENT, if (Palette.isLight) 34 else 40), Palette.ACCENT, strokeDp = 1)
+        } else {
+            pillBox(Palette.SURFACE_ALT, Palette.HAIRLINE, strokeDp = 1)
+        }
+        setTextColor(if (checked) Palette.readable(Palette.ACCENT, Palette.SURFACE) else Palette.SECONDARY)
+        minimumHeight = dp(48)
+        setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onToggle(!checked)
+        }
+    }
+}
+
+private fun MainActivity.makeActionPill(label: String, accent: Boolean, onClick: () -> Unit): TextView {
+    return TextView(this).apply {
+        text = label
+        textSize = 11.5f
+        applyTabular(bold = accent)
+        gravity = Gravity.CENTER
+        background = pillBox(Palette.SURFACE_ALT, if (accent) Palette.withAlpha(Palette.ACCENT, 140) else Palette.HAIRLINE, strokeDp = 1)
+        setTextColor(if (accent) Palette.readable(Palette.ACCENT, Palette.SURFACE_ALT) else Palette.TEXT)
+        minimumHeight = dp(48)
+        maxLines = 1
+        setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onClick()
+        }
+    }
+}
+
+private fun MainActivity.makeBandChip(idx: Int): LinearLayout {
+    return LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(dp(6), dp(4), dp(6), dp(4))
+        setOnClickListener {
+            if (selectedBand != idx) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                selectedBand = idx
+                eqView?.selectedBand = idx
+                eqView?.invalidate()
+                refreshBandGridHighlight()
+                refreshEqParamCells()
+            }
+        }
+
+        addView(TextView(context).apply {
+            tag = "num"
+            text = "B${idx + 1}"
+            textSize = 12f
+            applyTabular(bold = true)
+            gravity = Gravity.CENTER
+        })
+
+        addView(TextView(context).apply {
+            tag = "gain"
+            textSize = 11f
+            applyTabular()
+            gravity = Gravity.CENTER
+            maxLines = 1
+        })
+
+        addView(View(context).apply {
+            tag = "pip"
+        }, LinearLayout.LayoutParams(dp(12), dp(2.5f.roundToInt())).apply { topMargin = dp(2) })
+    }.also {
+        bindBandChipVisual(it, idx)
+    }
+}
+
+private fun MainActivity.bindBandChipVisual(chip: LinearLayout, idx: Int) {
+    val isSel = idx == selectedBand
+    val b = slots[activeSlot].bands[idx]
+    val isBypass = b.type == BandType.BYPASS
+    val isActive = !isBypass && abs(b.gainDb) >= 0.05f
+
+    chip.background = if (isSel) {
+        roundedBox(Palette.withAlpha(Palette.ACCENT, if (Palette.isLight) 34 else 40), Palette.ACCENT, radiusDp = 12, strokeDp = 1)
+    } else {
+        roundedBox(Palette.SURFACE, Palette.HAIRLINE, radiusDp = 12, strokeDp = 1)
+    }
+
+    val numCol = when {
+        isSel -> Palette.readable(Palette.ACCENT, Palette.SURFACE)
+        isActive -> Palette.TEXT
+        else -> Palette.SECONDARY
+    }
+    chip.findViewWithTag<TextView>("num")?.apply {
+        applyTabular(bold = isSel || isActive)
+        setTextColor(numCol)
+    }
+    chip.findViewWithTag<TextView>("gain")?.apply {
+        text = when {
+            isBypass -> "OFF"
+            abs(b.gainDb) < 0.05f -> "0.0"
+            else -> "%+.1f".format(b.gainDb)
+        }
+        setTextColor(if (isSel) numCol else if (isActive) Palette.TEXT else Palette.SECONDARY)
+    }
+    chip.findViewWithTag<View>("pip")?.background = if (isActive) {
+        pillBox(if (isSel) Palette.ACCENT else Palette.SECONDARY)
+    } else {
+        null
+    }
+}
+
+private fun MainActivity.scrollSelectedBandChipIntoView(animate: Boolean = true) {
+    val scroll = bandChipScroll ?: return
+    val chip = bandCellViews.getOrNull(selectedBand) ?: return
+    val targetX = (chip.left - (scroll.width - chip.width) / 2).coerceAtLeast(0)
+    if (animate) scroll.smoothScrollTo(targetX, 0) else scroll.scrollTo(targetX, 0)
+}
+
+internal fun MainActivity.refreshBandGridHighlight() {
+    for (i in 0 until PeqDefaults.NUM_BANDS) {
+        val chip = bandCellViews[i] as? LinearLayout ?: continue
+        bindBandChipVisual(chip, i)
+    }
+    scrollSelectedBandChipIntoView(animate = true)
+}
+
+internal fun MainActivity.refreshEqParamCells() {
+    val b = slots[activeSlot].bands[selectedBand]
+    val isBypass = b.type == BandType.BYPASS
+    bandHeaderTv?.text = "B${selectedBand + 1}"
+    filterTypePillTv?.text = b.type.label
+
+    val chVal = b.ch.coerceIn(0, 2)
+    chPillTv?.apply {
+        text = chLabels[chVal]
+        applyTabular(bold = chVal != 0)
+        if (chVal != 0) {
+            background = pillBox(Palette.withAlpha(Palette.ACCENT, 34), Palette.ACCENT, strokeDp = 1)
+            setTextColor(Palette.readable(Palette.ACCENT, Palette.SURFACE))
+        } else {
+            background = pillBox(Palette.SURFACE_ALT, Palette.HAIRLINE, strokeDp = 1)
+            setTextColor(Palette.SECONDARY)
+        }
+    }
+
+    freqKnob?.apply {
+        activeEnabled = !isBypass && peqEnabled
+        normalized = PeqDefaults.freqToNorm(b.freqHz.toDouble())
+        if (b.freqHz >= 1000f) {
+            valueText = "%.2f".format(b.freqHz / 1000f)
+            unitText = "kHz"
+        } else {
+            valueText = "%.0f".format(b.freqHz)
+            unitText = "Hz"
+        }
+        invalidate()
+    }
+
+    gainKnob?.apply {
+        activeEnabled = !isBypass && peqEnabled
+        normalized = gainToNorm(b.gainDb)
+        valueText = "%+.1f".format(b.gainDb)
+        unitText = "dB"
+        invalidate()
+    }
+
+    qKnob?.apply {
+        activeEnabled = !isBypass && peqEnabled
+        normalized = qToNorm(b.q)
+        valueText = "%.2f".format(b.q)
+        unitText = "Q"
+        invalidate()
+    }
+}
+
+internal fun MainActivity.onBandEditedLive() {
+    val cur = slots[activeSlot].bands[selectedBand]
+    eqView?.bands = slots[activeSlot].bands
+    eqView?.invalidate()
+    refreshEqParamCells()
+    sendBandAsync(selectedBand, cur)
 }
 
 private fun MainActivity.showApoImportDialog() {
@@ -570,10 +910,9 @@ private fun MainActivity.showApoImportDialog() {
         background = GradientDrawable().apply {
             setColor(Palette.BG)
             setStroke(dp(1), Palette.HAIRLINE)
-            cornerRadius = dp(4).toFloat()
+            cornerRadius = dp(10).toFloat()
         }
     }
-    // Auto-prefill from clipboard if it already looks like Squiglink / Equalizer APO text
     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
     if (clip.contains("Filter", ignoreCase = true) || clip.contains("Preamp:", ignoreCase = true)) {
@@ -620,86 +959,9 @@ private fun MainActivity.showApoImportDialog() {
         }
         .setNegativeButton("Cancel", null)
         .create()
-    dlg.window?.setBackgroundDrawable(GradientDrawable().apply {
-        setColor(Palette.SURFACE)
-        setStroke(dp(1), Palette.HAIRLINE)
-        cornerRadius = dp(4).toFloat()
-    })
+    dlg.window?.setBackgroundDrawable(roundedBox(Palette.SURFACE, Palette.HAIRLINE, radiusDp = 16))
     dlg.show()
-    dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Palette.ACCENT)
+    dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Palette.readable(Palette.ACCENT, Palette.SURFACE))
     dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(Palette.TEXT)
     dlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Palette.SECONDARY)
-}
-
-private fun MainActivity.makeBandCell(idx: Int): LinearLayout {
-    val isSel = idx == selectedBand
-    val b = slots[activeSlot].bands[idx]
-    val isActive = b.type != BandType.BYPASS && abs(b.gainDb) >= 0.05f
-    return LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
-        setBackgroundColor(if (isSel) Palette.SURFACE else Palette.BG)
-        setOnClickListener {
-            if (selectedBand != idx) {
-                selectedBand = idx
-                eqView?.selectedBand = idx
-                eqView?.invalidate()
-                renderCurrentTab()
-            }
-        }
-
-        addView(View(context).apply {
-            tag = "topBar"
-            setBackgroundColor(if (isSel) Palette.ACCENT else Color.TRANSPARENT)
-        }, LinearLayout.LayoutParams(MATCH_PARENT, dp(2)))
-
-        addView(TextView(context).apply {
-            tag = "num"
-            text = "${idx + 1}"
-            textSize = 14f
-            applyTabular(bold = isSel)
-            gravity = Gravity.CENTER
-            setTextColor(if (isSel) Palette.ACCENT else if (isActive) Palette.TEXT else Palette.SECONDARY)
-        }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-
-        addView(View(context).apply {
-            tag = "pip"
-            setBackgroundColor(if (isActive) (if (isSel) Palette.ACCENT else Palette.SECONDARY) else Color.TRANSPARENT)
-        }, LinearLayout.LayoutParams(dp(12), dp(2)).apply { bottomMargin = dp(5) })
-    }
-}
-
-internal fun MainActivity.refreshBandGridHighlight() {
-    val s = slots[activeSlot]
-    for (i in 0 until PeqDefaults.NUM_BANDS) {
-        val cell = bandCellViews[i] as? LinearLayout ?: continue
-        val isSel = i == selectedBand
-        val b = s.bands[i]
-        val isActive = b.type != BandType.BYPASS && abs(b.gainDb) >= 0.05f
-        cell.setBackgroundColor(if (isSel) Palette.SURFACE else Palette.BG)
-        cell.findViewWithTag<View>("topBar")?.setBackgroundColor(if (isSel) Palette.ACCENT else Color.TRANSPARENT)
-        cell.findViewWithTag<TextView>("num")?.apply {
-            applyTabular(bold = isSel)
-            setTextColor(if (isSel) Palette.ACCENT else if (isActive) Palette.TEXT else Palette.SECONDARY)
-        }
-        cell.findViewWithTag<View>("pip")?.setBackgroundColor(
-            if (isActive) (if (isSel) Palette.ACCENT else Palette.SECONDARY) else Color.TRANSPARENT
-        )
-    }
-}
-
-internal fun MainActivity.refreshEqParamCells() {
-    val b = slots[activeSlot].bands[selectedBand]
-    gainCell?.setValue("%+.1f dB".format(b.gainDb))
-    val freqStr = if (b.freqHz >= 1000f) "%.2fk".format(b.freqHz / 1000f) else "%.0f Hz".format(b.freqHz)
-    freqCell?.setValue(freqStr)
-    qCell?.setValue("%.2f".format(b.q))
-}
-
-internal fun MainActivity.onBandEditedLive() {
-    val cur = slots[activeSlot].bands[selectedBand]
-    eqView?.bands = slots[activeSlot].bands
-    eqView?.invalidate()
-    refreshEqParamCells()
-    sendBandAsync(selectedBand, cur)
 }

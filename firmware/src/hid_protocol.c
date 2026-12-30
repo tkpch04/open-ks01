@@ -268,12 +268,55 @@ int ks01_hid_handle_packet(
         wr_u16(&resp[42], dev->max_main_other_us);
         wr_u16(&resp[44], dev->dsp_load_peak_frames);
         resp[46] = dev->thermal.flags;
+        uint32_t hl = (uint32_t)((dev->hid_peak_l >= 1.0f ? 1.0f : (dev->hid_peak_l < 0.0f ? 0.0f : dev->hid_peak_l)) * 65535.0f);
+        uint32_t hr = (uint32_t)((dev->hid_peak_r >= 1.0f ? 1.0f : (dev->hid_peak_r < 0.0f ? 0.0f : dev->hid_peak_r)) * 65535.0f);
+        uint8_t lflags = KS01_LEVEL_VALID;
+        if (dev->is_dsd) {
+            lflags |= KS01_LEVEL_DSD;
+            hl = 0u;
+            hr = 0u;
+        } else if (dev->hid_peak_l >= 0.9999f || dev->hid_peak_r >= 0.9999f) {
+            lflags |= KS01_LEVEL_CLIP;
+        }
+        wr_u16(&resp[47], (uint16_t)hl);
+        wr_u16(&resp[49], (uint16_t)hr);
+        resp[51] = lflags;
+        dev->hid_peak_l = 0.0f;
+        dev->hid_peak_r = 0.0f;
         dev->max_audio_gap_us = 0u;
         dev->max_tud_task_us = 0u;
         dev->max_hid_cb_us = 0u;
         dev->max_main_other_us = 0u;
         dev->dsp_load_peak_frames = 0u;
         return 0;
+
+    case HID_CMD_GET_LIVE_METERS: {
+        uint32_t hl = (uint32_t)((dev->hid_peak_l >= 1.0f ? 1.0f : (dev->hid_peak_l < 0.0f ? 0.0f : dev->hid_peak_l)) * 65535.0f);
+        uint32_t hr = (uint32_t)((dev->hid_peak_r >= 1.0f ? 1.0f : (dev->hid_peak_r < 0.0f ? 0.0f : dev->hid_peak_r)) * 65535.0f);
+        uint8_t lflags = KS01_LEVEL_VALID;
+        if (dev->is_dsd) {
+            lflags |= KS01_LEVEL_DSD;
+            hl = 0u;
+            hr = 0u;
+        } else {
+            lflags |= KS01_LEVEL_SPEC;
+            if (dev->hid_peak_l >= 0.9999f || dev->hid_peak_r >= 0.9999f) {
+                lflags |= KS01_LEVEL_CLIP;
+            }
+        }
+        wr_u16(&resp[2], (uint16_t)hl);
+        wr_u16(&resp[4], (uint16_t)hr);
+        resp[6] = lflags;
+        resp[7] = KS01_RTA_BANDS;
+        if (!dev->is_dsd) {
+            memcpy(&resp[8], dev->hid_rta, KS01_RTA_BANDS);
+        }
+        wr_u32(&resp[56], dev->usb_rx_frames);
+        dev->hid_peak_l = 0.0f;
+        dev->hid_peak_r = 0.0f;
+        dev->hid_spec_active_until_ms = ks01_millis() + 1000u;
+        return 0;
+    }
 
     case HID_CMD_SET_PEQ_BAND: {
         uint8_t band = req[1];

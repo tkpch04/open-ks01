@@ -38,15 +38,17 @@ object Palette {
     )
 
     var BG = Color.parseColor("#000000")
-    var SURFACE = Color.parseColor("#141414")
-    var HAIRLINE = Color.parseColor("#2A2A2A")
+    var SURFACE = Color.parseColor("#121316")
+    var SURFACE_ALT = Color.parseColor("#1C1E24")
+    var HAIRLINE = Color.parseColor("#272A32")
     var TEXT = Color.parseColor("#EDEDED")
-    var SECONDARY = Color.parseColor("#8E8E8E")
+    var SECONDARY = Color.parseColor("#9499A6")
     var ACCENT = Color.parseColor("#FFB000")
-    var MUTED_DIM = Color.parseColor("#4A4A4A")
+    var MUTED_DIM = Color.parseColor("#4E5360")
     var mode = 0
     var accentIdx = 0
     var highContrast = false
+    val isLight: Boolean get() = mode == 3
 
     fun load(ctx: Context) {
         val sp = ctx.getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE)
@@ -74,23 +76,27 @@ object Palette {
         when (this.mode) {
             1 -> {
                 BG = Color.parseColor("#101216"); SURFACE = Color.parseColor("#1A1D24")
-                HAIRLINE = Color.parseColor("#303642"); TEXT = Color.parseColor("#EEF0F4")
-                SECONDARY = Color.parseColor("#98A2B3"); MUTED_DIM = Color.parseColor("#555E70")
+                SURFACE_ALT = Color.parseColor("#232732"); HAIRLINE = Color.parseColor("#2F3543")
+                TEXT = Color.parseColor("#EEF0F4"); SECONDARY = Color.parseColor("#98A2B3")
+                MUTED_DIM = Color.parseColor("#555E70")
             }
             2 -> {
                 BG = Color.parseColor("#1A1D24"); SURFACE = Color.parseColor("#242832")
-                HAIRLINE = Color.parseColor("#3B4252"); TEXT = Color.parseColor("#F2F4F8")
-                SECONDARY = Color.parseColor("#A6B0C2"); MUTED_DIM = Color.parseColor("#616B7E")
+                SURFACE_ALT = Color.parseColor("#2E3442"); HAIRLINE = Color.parseColor("#3B4252")
+                TEXT = Color.parseColor("#F2F4F8"); SECONDARY = Color.parseColor("#A6B0C2")
+                MUTED_DIM = Color.parseColor("#616B7E")
             }
             3 -> {
-                BG = Color.parseColor("#F4F4F2"); SURFACE = Color.parseColor("#FFFFFF")
-                HAIRLINE = Color.parseColor("#C8C8C0"); TEXT = Color.parseColor("#161618")
-                SECONDARY = Color.parseColor("#5A5A62"); MUTED_DIM = Color.parseColor("#9A9AA2")
+                BG = Color.parseColor("#ECEBE7"); SURFACE = Color.parseColor("#FAFAF8")
+                SURFACE_ALT = Color.parseColor("#EEEDE9"); HAIRLINE = Color.parseColor("#D5D3CD")
+                TEXT = Color.parseColor("#1A1A1A"); SECONDARY = Color.parseColor("#5F5E5A")
+                MUTED_DIM = Color.parseColor("#96948E")
             }
             else -> {
-                BG = Color.parseColor("#000000"); SURFACE = Color.parseColor("#141414")
-                HAIRLINE = Color.parseColor("#2A2A2A"); TEXT = Color.parseColor("#EDEDED")
-                SECONDARY = Color.parseColor("#8E8E8E"); MUTED_DIM = Color.parseColor("#4A4A4A")
+                BG = Color.parseColor("#000000"); SURFACE = Color.parseColor("#121316")
+                SURFACE_ALT = Color.parseColor("#1C1E24"); HAIRLINE = Color.parseColor("#272A32")
+                TEXT = Color.parseColor("#EDEDED"); SECONDARY = Color.parseColor("#9499A6")
+                MUTED_DIM = Color.parseColor("#4E5360")
             }
         }
         if (highContrast) {
@@ -98,6 +104,43 @@ object Palette {
             SECONDARY = if (isLight) Color.parseColor("#222226") else Color.parseColor("#C8C8CE")
         }
         ACCENT = accentInts[this.accentIdx]
+    }
+
+    fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun srgbToLin(c: Int): Double {
+        val v = c / 255.0
+        return if (v <= 0.03928) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4)
+    }
+
+    private fun luminance(color: Int): Double =
+        0.2126 * srgbToLin(Color.red(color)) +
+            0.7152 * srgbToLin(Color.green(color)) +
+            0.0722 * srgbToLin(Color.blue(color))
+
+    private fun contrastRatio(c1: Int, c2: Int): Double {
+        val l1 = luminance(c1)
+        val l2 = luminance(c2)
+        val hi = maxOf(l1, l2)
+        val lo = minOf(l1, l2)
+        return (hi + 0.05) / (lo + 0.05)
+    }
+
+    fun readable(fg: Int, bg: Int, minRatio: Double = 4.5): Int {
+        if (contrastRatio(fg, bg) >= minRatio) return fg
+        val target = if (contrastRatio(Color.BLACK, bg) >= contrastRatio(Color.WHITE, bg)) Color.BLACK else Color.WHITE
+        val fr = Color.red(fg); val fgb = Color.green(fg); val fb = Color.blue(fg)
+        val tr = Color.red(target); val tg = Color.green(target); val tb = Color.blue(target)
+        for (step in 1..20) {
+            val t = step / 20.0
+            val r = (fr + (tr - fr) * t).roundToInt().coerceIn(0, 255)
+            val g = (fgb + (tg - fgb) * t).roundToInt().coerceIn(0, 255)
+            val b = (fb + (tb - fb) * t).roundToInt().coerceIn(0, 255)
+            val cand = Color.rgb(r, g, b)
+            if (contrastRatio(cand, bg) >= minRatio) return cand
+        }
+        return target
     }
 }
 
@@ -112,6 +155,24 @@ fun Context.flatBox(fill: Int, stroke: Int = Color.TRANSPARENT, radiusDp: Int = 
     return GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dp(radiusDp).toFloat()
+        setColor(fill)
+        if (stroke != Color.TRANSPARENT) setStroke(dp(strokeDp), stroke)
+    }
+}
+
+fun Context.roundedBox(fill: Int, stroke: Int = Color.TRANSPARENT, radiusDp: Int = 16, strokeDp: Int = 1): GradientDrawable {
+    return GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(radiusDp).toFloat()
+        setColor(fill)
+        if (stroke != Color.TRANSPARENT) setStroke(dp(strokeDp), stroke)
+    }
+}
+
+fun Context.pillBox(fill: Int, stroke: Int = Color.TRANSPARENT, strokeDp: Int = 1): GradientDrawable {
+    return GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(999).toFloat()
         setColor(fill)
         if (stroke != Color.TRANSPARENT) setStroke(dp(strokeDp), stroke)
     }
@@ -222,12 +283,12 @@ fun Context.showChoiceSheet(
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            val r = dp(4).toFloat()
+            val r = dp(20).toFloat()
             cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             setColor(Palette.SURFACE)
             setStroke(dp(1), Palette.HAIRLINE)
         }
-        setPadding(0, dp(10), 0, dp(16))
+        setPadding(0, dp(12), 0, dp(18))
     }
 
     sheet.addView(TextView(this).apply {
@@ -294,12 +355,12 @@ fun Context.showRangeSheet(
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            val r = dp(4).toFloat()
+            val r = dp(20).toFloat()
             cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             setColor(Palette.SURFACE)
             setStroke(dp(1), Palette.HAIRLINE)
         }
-        setPadding(dp(16), dp(14), dp(16), dp(22))
+        setPadding(dp(16), dp(16), dp(16), dp(24))
     }
 
     val head = LinearLayout(this).apply {
@@ -434,7 +495,8 @@ fun Context.showNumericInputDialog(
 class ScrubValueCell(
     context: Context,
     labelText: String,
-    private val horizontalRow: Boolean = false
+    private val horizontalRow: Boolean = false,
+    private val roundedSurface: Boolean = false
 ) : LinearLayout(context) {
     private val labelTv: TextView
     private val valueTv: TextView
@@ -453,26 +515,32 @@ class ScrubValueCell(
     init {
         orientation = if (horizontalRow) HORIZONTAL else VERTICAL
         gravity = if (horizontalRow) Gravity.CENTER_VERTICAL else Gravity.CENTER
-        setBackgroundColor(if (horizontalRow) Palette.BG else Palette.SURFACE)
-        minimumHeight = if (horizontalRow) context.dp(48) else context.dp(72)
-        if (horizontalRow) {
-            setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
+        if (roundedSurface) {
+            background = context.roundedBox(Palette.SURFACE_ALT, Palette.HAIRLINE, radiusDp = 12)
+            minimumHeight = context.dp(56)
+            setPadding(context.dp(12), context.dp(8), context.dp(12), context.dp(8))
         } else {
-            setPadding(context.dp(6), context.dp(10), context.dp(6), context.dp(10))
+            setBackgroundColor(if (horizontalRow) Palette.BG else Palette.SURFACE)
+            minimumHeight = if (horizontalRow) context.dp(48) else context.dp(72)
+            if (horizontalRow) {
+                setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
+            } else {
+                setPadding(context.dp(6), context.dp(10), context.dp(6), context.dp(10))
+            }
         }
 
         labelTv = TextView(context).apply {
-            text = if (horizontalRow) labelText else labelText.uppercase()
-            textSize = if (horizontalRow) 14f else 10.5f
-            if (!horizontalRow) letterSpacing = 0.08f
-            typeface = if (horizontalRow) Typeface.SANS_SERIF else Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(if (horizontalRow) Palette.TEXT else Palette.SECONDARY)
+            text = if (horizontalRow && !roundedSurface) labelText else labelText.uppercase()
+            textSize = if (horizontalRow && !roundedSurface) 14f else 10.5f
+            if (!horizontalRow || roundedSurface) letterSpacing = 0.08f
+            typeface = if (horizontalRow && !roundedSurface) Typeface.SANS_SERIF else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(if (horizontalRow && !roundedSurface) Palette.TEXT else Palette.SECONDARY)
             gravity = if (horizontalRow) Gravity.START else Gravity.CENTER
         }
         valueTv = TextView(context).apply {
-            textSize = if (horizontalRow) 14.5f else 19f
-            applyTabular(bold = !horizontalRow)
-            setTextColor(if (horizontalRow) Palette.SECONDARY else Palette.TEXT)
+            textSize = if (roundedSurface) 16f else if (horizontalRow) 14.5f else 19f
+            applyTabular(bold = !horizontalRow || roundedSurface)
+            setTextColor(if (horizontalRow && !roundedSurface) Palette.SECONDARY else Palette.TEXT)
             gravity = if (horizontalRow) Gravity.END else Gravity.CENTER
             maxLines = 1
         }
@@ -480,17 +548,18 @@ class ScrubValueCell(
             addView(labelTv, LayoutParams(0, WRAP_CONTENT, 1f))
             addView(valueTv)
         } else {
-            addView(labelTv, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = context.dp(3) })
+            addView(labelTv, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = context.dp(2) })
             addView(valueTv, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
     }
 
     fun setValue(text: String, highlighted: Boolean = false) {
         valueTv.text = text
+        val bg = if (roundedSurface) Palette.SURFACE_ALT else if (horizontalRow) Palette.BG else Palette.SURFACE
         valueTv.setTextColor(
             when {
-                dragging || highlighted -> Palette.ACCENT
-                horizontalRow -> Palette.SECONDARY
+                dragging || highlighted -> Palette.readable(Palette.ACCENT, bg)
+                horizontalRow && !roundedSurface -> Palette.SECONDARY
                 else -> Palette.TEXT
             }
         )

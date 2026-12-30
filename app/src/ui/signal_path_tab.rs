@@ -5,7 +5,7 @@ use crate::theme::{self, section_heading};
 use crate::ui::controls::{peq_off_confirm_reason, show_level_jump_banner, LevelJumpConfirm};
 use crate::ui::signal_path_editor;
 use crate::ui::signal_path_visuals::{
-    draw_crossfeed_visual, draw_loudness_visual, draw_os_peak_meter, draw_peq_visual,
+    draw_crossfeed_visual, draw_loudness_visual, draw_os_peak_meter_ex, draw_peq_visual,
     draw_preamp_bal_visual, draw_softclip_visual, draw_width_visual,
 };
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
@@ -74,6 +74,10 @@ pub struct SignalPathState {
     last_rm_check: Instant,
     pub os_peak_lr: Option<(f32, f32)>,
     last_meter_poll: Instant,
+    meter_disp_db: [f32; 2],
+    meter_hold_db: [f32; 2],
+    meter_hold_at: [Instant; 2],
+    last_meter_anim: Instant,
     last_width_pct: Option<u8>,
     last_loudness_pct: Option<u8>,
     last_crossfeed: Option<u8>,
@@ -92,6 +96,10 @@ impl SignalPathState {
             last_rm_check: Instant::now(),
             os_peak_lr: None,
             last_meter_poll: Instant::now() - Duration::from_secs(1),
+            meter_disp_db: [-60.0; 2],
+            meter_hold_db: [-60.0; 2],
+            meter_hold_at: [Instant::now(); 2],
+            last_meter_anim: Instant::now(),
             last_width_pct: None,
             last_loudness_pct: None,
             last_crossfeed: None,
@@ -629,13 +637,16 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     }
     let reduced_motion = app.signal_path_state.reduced_motion;
 
-    if app.signal_path_state.last_meter_poll.elapsed() >= Duration::from_millis(33) {
+    if app.signal_path_state.last_meter_poll.elapsed() >= Duration::from_millis(16) {
         app.signal_path_state.last_meter_poll = Instant::now();
         app.signal_path_state.os_peak_lr = app
             .endpoints
             .iter()
             .find(|e| e.is_ks01)
             .and_then(|ep| get_endpoint_peak_lr(&ep.id));
+    }
+    if ui.ctx().input(|i| i.focused) && !ui.ctx().input(|i| i.viewport().minimized.unwrap_or(false)) {
+        ui.ctx().request_repaint();
     }
 
     let connected = app.hid.is_connected();
@@ -975,8 +986,16 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             p.rect_stroke(r_os, Rounding::same(2.0), Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { acc_col } else { line_col }));
             let left_w = r_os.width() * 0.54;
             p.text(Pos2::new(r_os.left() + 10.0, r_os.top() + 8.0), Align2::LEFT_TOP, "OS Output", FontId::proportional(13.0), theme::text_on_surface());
+            let likely_exclusive = connected
+                && app.usb_streaming
+                && (ep.as_ref().zip(hw.as_ref()).map(|(e, s)| e.sample_rate_hz > 0 && s.sample_rate_hz > 0 && e.sample_rate_hz != s.sample_rate_hz).unwrap_or(false)
+                    || (app.dev_level_valid
+                        && app.dev_peak_lr.map(|(l, r)| l > 0.002 || r > 0.002).unwrap_or(false)
+                        && os_peak_lr.map(|(l, r)| l <= 1e-4 && r <= 1e-4).unwrap_or(true)));
             let (fmt_txt, vol_txt) = if let Some(ref ep) = ep {
-                let f = if ep.sample_rate_hz > 0 {
+                let f = if likely_exclusive {
+                    "Exclusive mode (OS mixer bypassed)".to_string()
+                } else if ep.sample_rate_hz > 0 {
                     format!("Windows format: {} / {}b", fmt_rate_short(ep.sample_rate_hz), ep.bits_per_sample)
                 } else {
                     "Windows format: unknown".to_string()
@@ -997,7 +1016,56 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 Pos2::new(r_os.left() + left_w, r_os.top() + 8.0),
                 Pos2::new(r_os.right() - 8.0, r_os.bottom() - 8.0),
             );
-            draw_os_peak_meter(&p, meter_rect, os_peak_lr);
+            let (raw_peaks, m_cap, m_note) = if connected && app.dev_level_valid {
+                if app.dev_level_dsd {
+                    (None, "USB input (before DSP)", Some("no meter (DSD)"))
+                } else if app.dev_level_clip {
+                    (app.dev_peak_lr, "USB input (before DSP) [CLIP]", None)
+                } else {
+                    (app.dev_peak_lr, "USB input (before DSP)", None)
+                }
+            } else if os_peak_lr.is_some() {
+                (os_peak_lr, "Meter: Windows output", None)
+            } else {
+                (None, "Meter: unknown", None)
+            };
+            let (smooth_peaks, hold_peaks) = if let Some((rl, rr)) = raw_peaks {
+                let dt = app.signal_path_state.last_meter_anim.elapsed().as_secs_f32().clamp(0.001, 0.05);
+                app.signal_path_state.last_meter_anim = Instant::now();
+                let now = Instant::now();
+                let lin_to_db = |v: f32| if v <= 1e-4 { -60.0 } else { (20.0 * v.log10()).clamp(-60.0, 0.0) };
+                let db_to_lin = |db: f32| if db <= -59.5 { 0.0 } else { 10.0_f32.powf(db / 20.0) };
+                let raw_db = [lin_to_db(rl), lin_to_db(rr)];
+                for i in 0..2 {
+                    let cur = app.signal_path_state.meter_disp_db[i];
+                    if raw_db[i] >= cur {
+                        app.signal_path_state.meter_disp_db[i] = raw_db[i];
+                    } else {
+                        app.signal_path_state.meter_disp_db[i] = (cur - 28.0 * dt).max(raw_db[i]).max(-60.0);
+                    }
+                    if raw_db[i] >= app.signal_path_state.meter_hold_db[i] {
+                        app.signal_path_state.meter_hold_db[i] = raw_db[i];
+                        app.signal_path_state.meter_hold_at[i] = now;
+                    } else if app.signal_path_state.meter_hold_at[i].elapsed() >= Duration::from_millis(500) {
+                        app.signal_path_state.meter_hold_db[i] = (app.signal_path_state.meter_hold_db[i] - 20.0 * dt).max(-60.0);
+                    }
+                }
+                (
+                    Some((
+                        db_to_lin(app.signal_path_state.meter_disp_db[0]),
+                        db_to_lin(app.signal_path_state.meter_disp_db[1]),
+                    )),
+                    Some((
+                        db_to_lin(app.signal_path_state.meter_hold_db[0]),
+                        db_to_lin(app.signal_path_state.meter_hold_db[1]),
+                    )),
+                )
+            } else {
+                app.signal_path_state.meter_disp_db = [-60.0; 2];
+                app.signal_path_state.meter_hold_db = [-60.0; 2];
+                (None, None)
+            };
+            draw_os_peak_meter_ex(&p, meter_rect, smooth_peaks, hold_peaks, m_cap, m_note);
             resp.on_hover_text("Open OS Output volume & mute");
         }
 
