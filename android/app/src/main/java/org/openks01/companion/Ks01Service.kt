@@ -56,12 +56,15 @@ class Ks01Service : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var hid: Ks01UsbHid
     private lateinit var nm: NotificationManager
+    @Volatile private var wasConnected = false
 
     private val detachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
                 if (hid.findDevice() == null) {
                     hid.disconnect()
+                    wasConnected = false
+                    MediaBridgeService.resetSentCache()
                     latestStatus = null
                     statusListener?.invoke(null)
                     stopSelf()
@@ -77,6 +80,10 @@ class Ks01Service : Service() {
                     hid.tryConnect(requestPermissionIfNeeded = false)
                 }
                 if (hid.isConnected) {
+                    if (!wasConnected) {
+                        wasConnected = true
+                        MediaBridgeService.resyncNow(applicationContext, force = true)
+                    }
                     val st = hid.getStatus()
                     if (st != null) {
                         latestStatus = st
@@ -86,6 +93,8 @@ class Ks01Service : Service() {
                         }
                     }
                 } else if (hid.findDevice() == null) {
+                    wasConnected = false
+                    MediaBridgeService.resetSentCache()
                     latestStatus = null
                     mainHandler.post {
                         statusListener?.invoke(null)

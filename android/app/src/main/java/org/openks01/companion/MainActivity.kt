@@ -141,6 +141,7 @@ class MainActivity : AppCompatActivity() {
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     if (hid.findDevice() == null) {
                         hid.disconnect()
+                        MediaBridgeService.resetSentCache()
                         updateHeaderLine()
                     }
                 }
@@ -186,7 +187,11 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateOnboardRow()
-        if (!hid.isConnected) connectAsync(requestPermission = false)
+        if (!hid.isConnected) {
+            connectAsync(requestPermission = false)
+        } else if (MediaBridgeService.isShowTitleEnabled(this)) {
+            MediaBridgeService.resyncNow(applicationContext, force = false)
+        }
     }
 
     override fun onDestroy() {
@@ -206,7 +211,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun onConnectedSync() {
         Ks01Service.start(applicationContext)
-        MediaBridgeService.pushCurrentToOled(applicationContext, force = true)
+        MediaBridgeService.resyncNow(applicationContext, force = true)
         pullFullStateFromDongle()
     }
 
@@ -336,8 +341,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateOnboardRow() {
-        onboardRow.visibility = if (MediaBridgeService.isEnabled(this)) View.GONE else View.VISIBLE
+    internal fun updateOnboardRow() {
+        val needed = MediaBridgeService.isShowTitleEnabled(this) && !MediaBridgeService.isEnabled(this)
+        onboardRow.visibility = if (needed) View.VISIBLE else View.GONE
     }
 
     internal fun updateVolumeRow() {

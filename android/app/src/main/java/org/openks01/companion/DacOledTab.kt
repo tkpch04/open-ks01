@@ -1,5 +1,7 @@
 package org.openks01.companion
 
+import android.content.Intent
+import android.provider.Settings
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
@@ -106,6 +108,46 @@ internal fun MainActivity.renderDacOledTab() {
 
     tabContent.addView(makeSwitchRow("OLED Power", oledEnabled) { c ->
         oledEnabled = c; sendOledAsync()
+    })
+    tabContent.addView(makeHairline())
+
+    val showTitleOn = MediaBridgeService.isShowTitleEnabled(this)
+    tabContent.addView(makeSwitchRow("Show Title (Now Playing)", showTitleOn) { c ->
+        MediaBridgeService.setShowTitleEnabled(this, c)
+        if (c && !MediaBridgeService.isEnabled(this)) {
+            Toast.makeText(this, "Enable OpenKS01 in Notification Access", Toast.LENGTH_SHORT).show()
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+        updateOnboardRow()
+        renderCurrentTab()
+    })
+    tabContent.addView(makeHairline())
+
+    val hasAccess = MediaBridgeService.isEnabled(this)
+    val curTrack = MediaBridgeService.current?.oledString().orEmpty()
+    val syncLabel = when {
+        !hasAccess -> "Grant Access"
+        !showTitleOn -> "Off"
+        curTrack.isNotBlank() -> "Sync Now"
+        else -> "Sync Title"
+    }
+    val rowTitle = if (curTrack.isNotBlank() && showTitleOn) {
+        "Title: $curTrack"
+    } else {
+        "Send Title to OLED"
+    }
+    tabContent.addView(makeValueRow(rowTitle, syncLabel, accentValue = showTitleOn) {
+        if (!MediaBridgeService.isEnabled(this)) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            return@makeValueRow
+        }
+        if (!MediaBridgeService.isShowTitleEnabled(this)) {
+            MediaBridgeService.setShowTitleEnabled(this, true)
+        }
+        val sent = MediaBridgeService.resyncNow(this, force = true)
+        val msg = if (!sent.isNullOrBlank()) "Title sent: $sent" else "No active music title found"
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        renderCurrentTab()
     })
     tabContent.addView(makeHairline())
 
