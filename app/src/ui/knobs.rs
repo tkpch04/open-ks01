@@ -188,15 +188,17 @@ pub fn rotary_knob_ex(
                 .data(|d| d.get_temp::<String>(buf_id))
                 .unwrap_or_else(|| format_knob_edit(*value, is_log_freq, span));
 
-            // Consume Tab / Shift+Tab / Ctrl+Left / Ctrl+Right / Up / Down before TextEdit eats them
-            let (tab, shift, ctrl, enter, esc, up, down, left, right) = ui.input_mut(|i| {
+            // Consume Tab / Shift+Tab / Ctrl+Arrow / Up / Down before TextEdit eats them
+            let (tab, shift, ctrl, enter, esc, up, down, left, right, c_up, c_down) = ui.input_mut(|i| {
                 let sh = i.modifiers.shift;
                 let ct = i.modifiers.ctrl || i.modifiers.command;
                 let t = i.consume_key(if sh { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, egui::Key::Tab);
                 let l = ct && i.consume_key(i.modifiers, egui::Key::ArrowLeft);
                 let r_key = ct && i.consume_key(i.modifiers, egui::Key::ArrowRight);
-                let u = i.consume_key(if sh { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, egui::Key::ArrowUp);
-                let d_key = i.consume_key(if sh { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, egui::Key::ArrowDown);
+                let cu = ct && i.consume_key(i.modifiers, egui::Key::ArrowUp);
+                let cd = ct && i.consume_key(i.modifiers, egui::Key::ArrowDown);
+                let u = !ct && i.consume_key(if sh { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, egui::Key::ArrowUp);
+                let d_key = !ct && i.consume_key(if sh { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, egui::Key::ArrowDown);
                 (
                     t,
                     sh,
@@ -207,6 +209,8 @@ pub fn rotary_knob_ex(
                     d_key,
                     l,
                     r_key,
+                    cu,
+                    cd,
                 )
             });
 
@@ -236,7 +240,7 @@ pub fn rotary_knob_ex(
                     .font(egui::FontId::proportional(11.0))
                     .margin(egui::Margin::symmetric(1.0, 0.0)),
             );
-            if request_edit || (!te_resp.has_focus() && !enter && !esc && !tab && !left && !right) {
+            if request_edit || (!te_resp.has_focus() && !enter && !esc && !tab && !left && !right && !c_up && !c_down) {
                 te_resp.request_focus();
             }
             if esc {
@@ -244,7 +248,7 @@ pub fn rotary_knob_ex(
                     d.insert_temp(edit_id, false);
                     d.remove::<String>(buf_id);
                 });
-            } else if tab || left || right || enter || (te_resp.lost_focus() && !up && !down) {
+            } else if tab || left || right || c_up || c_down || enter || (te_resp.lost_focus() && !up && !down) {
                 if let Some(parsed) = parse_knob_input(&buf, is_log_freq) {
                     let next = parsed.clamp(lo, hi);
                     if (next - *value).abs() > 1e-4 {
@@ -256,9 +260,9 @@ pub fn rotary_knob_ex(
                     d.insert_temp(edit_id, false);
                     d.remove::<String>(buf_id);
                 });
-                nav = if tab && shift {
+                nav = if (tab && shift) || (ctrl && c_up) {
                     KnobNavEvent::PrevField
-                } else if tab {
+                } else if tab || (ctrl && c_down) {
                     KnobNavEvent::NextField
                 } else if ctrl && right {
                     KnobNavEvent::NextBand
@@ -271,7 +275,9 @@ pub fn rotary_knob_ex(
                 ui.ctx().data_mut(|d| d.insert_temp(buf_id, buf));
             }
         } else {
-            let val_resp = ui.interact(val_rect, resp.id.with("knob_val_hit"), Sense::click());
+            let val_resp = ui
+                .interact(val_rect, resp.id.with("knob_val_hit"), Sense::click())
+                .on_hover_text("Click to type | Up/Down: adjust (Shift=fine) | Ctrl+Arrows: navigate | Tab/Shift+Tab: next/prev");
             if val_resp.clicked() {
                 let init_txt = format_knob_edit(*value, is_log_freq, span);
                 ui.ctx().data_mut(|d| {
