@@ -124,14 +124,13 @@ fn show_update_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
         .ekf_url
         .as_deref()
         .and_then(updater::parse_fw_ver_from_ekf_url);
-    let fw_only = !app_newer
-        && app.hid.is_connected()
-        && app.fw_version > 0
-        && remote_fw.map(|rv| rv > app.fw_version).unwrap_or(false);
-    let modal_title = if fw_only {
-        format!("Firmware Update: v{} -> v{}", app.fw_version, remote_fw.unwrap_or(0))
-    } else {
-        format!("Update Available: {}", rel.tag)
+    let fw_connected = app.hid.is_connected() && app.fw_version > 0;
+    let fw_newer = fw_connected && remote_fw.map(|rv| rv > app.fw_version).unwrap_or(false);
+    let modal_title = match (app_newer, fw_newer) {
+        (true, true) => format!("Update Available: App + Firmware ({})", rel.tag),
+        (true, false) => format!("App Update Only: {}", rel.tag),
+        (false, true) => format!("Firmware Update Only: v{} -> v{}", app.fw_version, remote_fw.unwrap_or(0)),
+        (false, false) => format!("Update Available: {}", rel.tag),
     };
 
     let mut open = true;
@@ -150,25 +149,34 @@ fn show_update_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
                 .inner_margin(egui::Margin::same(16.0)),
         )
         .show(ctx, |ui| {
-            let header_line = if fw_only {
-                format!(
-                    "App: v{APP_VERSION} (up to date)  |  DAC Firmware: v{}  >  v{}",
-                    app.fw_version,
-                    remote_fw.unwrap_or(0)
-                )
+            let app_line = if app_newer {
+                format!("Desktop App: v{APP_VERSION} -> {}  (UPDATE NEEDED)", rel.tag)
             } else {
-                format!("Installed: v{APP_VERSION}  >  Latest: {}", rel.tag)
+                format!("Desktop App: v{APP_VERSION}  (up to date)")
             };
-            ui.label(
-                egui::RichText::new(header_line)
-                    .strong()
-                    .color(crate::theme::text_on_surface()),
-            );
-            ui.add_space(6.0);
-            let sub_line = if fw_only {
-                "Your desktop app is already up to date. Download and flash the newer KS01 firmware (.ekf) below."
+            let fw_line = match (fw_connected, remote_fw, fw_newer) {
+                (true, Some(rv), true) => format!("KS01 Firmware: v{} -> v{}  (UPDATE NEEDED)", app.fw_version, rv),
+                (true, Some(rv), false) => format!("KS01 Firmware: v{}  (up to date, latest v{rv})", app.fw_version),
+                (true, None, _) => format!("KS01 Firmware: v{}  (no .ekf in release)", app.fw_version),
+                (false, Some(rv), _) => format!("KS01 Firmware: not connected  (release has v{rv})"),
+                (false, None, _) => "KS01 Firmware: not connected".to_string(),
+            };
+            ui.label(egui::RichText::new(app_line).strong().color(if app_newer {
+                crate::theme::accent_on_surface()
             } else {
-                "Download and install the latest Windows desktop app (auto-restarts) or download and flash the latest KS01 firmware (.ekf)."
+                crate::theme::text_on_surface()
+            }));
+            ui.label(egui::RichText::new(fw_line).strong().color(if fw_newer {
+                crate::theme::accent_on_surface()
+            } else {
+                crate::theme::dim_on_surface()
+            }));
+            ui.add_space(6.0);
+            let sub_line = match (app_newer, fw_newer) {
+                (true, true) => "Both the desktop app and KS01 firmware have updates. Update the app first, then flash the firmware.",
+                (true, false) => "Only the desktop app needs updating. No firmware flash required.",
+                (false, true) => "Only the KS01 firmware needs updating. Your desktop app is already up to date.",
+                (false, false) => "Check the release details below.",
             };
             ui.label(egui::RichText::new(sub_line).color(crate::theme::dim_on_surface()));
 

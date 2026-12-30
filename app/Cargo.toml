@@ -1,6 +1,6 @@
 [package]
 name = "open-ks01-app"
-version = "2.3.1"
+version = "2.3.2"
 edition = "2021"
 authors = ["Timothy Kenneth (tkpch04)"]
 description = "OpenKS01 DSP, DAC & Firmware Control by Timothy Kenneth (tkpch04)"
@@ -26,6 +26,8 @@ windows = { version = "0.58", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Registry",
+    "Win32_Security",
+    "Win32_System_Threading",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",

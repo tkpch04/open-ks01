@@ -276,18 +276,37 @@ object Updater {
 
     private fun showUpdateDialog(activity: MainActivity, rel: ReleaseInfo) {
         val dp = { v: Int -> (v * activity.resources.displayMetrics.density).toInt() }
+        val curVer = currentVersion(activity)
+        val appNewer = isNewerVersion(rel.tag, curVer)
+        val remoteFw = rel.ekfUrl?.let { parseFwVerFromEkfUrl(it) }
+        val fwConnected = activity.fwVersion > 0
+        val fwNewer = fwConnected && remoteFw != null && remoteFw > activity.fwVersion
         val wrap = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Palette.SURFACE)
             setPadding(dp(18), dp(14), dp(18), dp(10))
         }
         val subtitle = buildString {
-            append("Installed: v${currentVersion(activity)}  >  Latest: ${rel.tag}\n\n")
-            append("Download and install the new Android APK directly")
-            if (rel.ekfUrl != null) {
-                append(". This release also includes firmware (open_ks01.ekf) flashable via the Windows desktop app.")
-            } else {
-                append(".")
+            append(
+                if (appNewer) "Android App: v$curVer -> ${rel.tag}  (UPDATE NEEDED)\n"
+                else "Android App: v$curVer  (up to date)\n"
+            )
+            when {
+                fwConnected && remoteFw != null && fwNewer ->
+                    append("KS01 Firmware: v${activity.fwVersion} -> v$remoteFw  (UPDATE NEEDED - flash on Windows)\n\n")
+                fwConnected && remoteFw != null ->
+                    append("KS01 Firmware: v${activity.fwVersion}  (up to date)\n\n")
+                remoteFw != null ->
+                    append("KS01 Firmware: not connected  (release has v$remoteFw)\n\n")
+                else -> append("\n")
+            }
+            when {
+                appNewer && fwNewer ->
+                    append("Both the Android app and KS01 firmware have updates. Install the APK here, and flash firmware via Windows.")
+                appNewer ->
+                    append("Only the Android app needs updating. No firmware flash required.")
+                else ->
+                    append("Only the KS01 firmware needs updating (flash via the Windows desktop app).")
             }
         }
         val infoTv = TextView(activity).apply {

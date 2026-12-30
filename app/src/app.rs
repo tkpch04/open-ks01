@@ -737,6 +737,7 @@ impl eframe::App for OpenKs01App {
                     }
                     crate::tray_win::TrayAction::Quit => {
                         self.force_quit = true;
+                        crate::tray_win::remove_tray();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 }
@@ -879,6 +880,8 @@ impl eframe::App for OpenKs01App {
             }
         }
         if exit_now {
+            self.force_quit = true;
+            crate::tray_win::remove_tray();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }

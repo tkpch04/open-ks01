@@ -11,7 +11,7 @@ mod imp {
     use super::TrayAction;
     use std::sync::{Arc, Mutex};
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -25,6 +25,7 @@ mod imp {
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
         HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
     };
+    use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Shell::{
         FileOpenDialog, IFileOpenDialog, Shell_NotifyIconW, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, SIGDN_FILESYSPATH,
@@ -35,7 +36,7 @@ mod imp {
         GetMessageW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
         SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage, CREATESTRUCTW,
         GWLP_USERDATA, HICON, HWND_MESSAGE, ICONINFO, IDI_APPLICATION, MF_STRING, MSG, SW_RESTORE,
-        SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_COMMAND, WM_DESTROY,
+        SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_CLOSE, WM_COMMAND, WM_DESTROY,
         WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_RBUTTONUP, WM_USER, WNDCLASSW,
     };
 
@@ -100,6 +101,31 @@ mod imp {
                     let _ = SetForegroundWindow(hwnd);
                 }
             }
+        }
+    }
+
+    pub fn remove_tray() {
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(w!("OpenKS01TrayMsgWnd"), None) {
+                if !hwnd.0.is_null() {
+                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+
+    pub fn ensure_single_instance() -> bool {
+        unsafe {
+            let Ok(_h) = CreateMutexW(None, true, w!("Local\\OpenKS01DesktopSingleInstance")) else {
+                return true;
+            };
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                show_main_window();
+                return false;
+            }
+            // Intentionally leak mutex handle for process lifetime so OS releases it on exit.
+            core::mem::forget(_h);
+            true
         }
     }
 
@@ -366,3 +392,21 @@ pub fn show_main_window() {
 
 #[cfg(not(windows))]
 pub fn show_main_window() {}
+
+#[cfg(windows)]
+pub fn remove_tray() {
+    imp::remove_tray();
+}
+
+#[cfg(not(windows))]
+pub fn remove_tray() {}
+
+#[cfg(windows)]
+pub fn ensure_single_instance() -> bool {
+    imp::ensure_single_instance()
+}
+
+#[cfg(not(windows))]
+pub fn ensure_single_instance() -> bool {
+    true
+}
