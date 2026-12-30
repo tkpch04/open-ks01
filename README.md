@@ -4,13 +4,13 @@
 
 # OpenKS01
 
-Open-source bare-metal firmware, Windows desktop control app, Android companion, and `.ekf` tooling for the **F.Audio KS01** USB DAC/Amp (`NXP MIMXRT1052` 600 MHz ARM Cortex-M7 + `ESS ES9038Q2M` + `ESS ES9603Q` + `SSD1306` 128x32 OLED + `P25Q21H` 256 KB SPI NOR).
+Open-source bare-metal firmware, Windows desktop control app, Android companion, WebHID panel, and `.ekf` tooling for the **F.Audio KS01** USB DAC/Amp (`NXP MIMXRT1052` ARM Cortex-M7 @ 396 MHz + `ESS ES9038Q2M` + `ESS ES9603Q` + `SSD1306` 128x32 OLED + `P25Q21H` 256 KB SPI NOR).
 
 ## Releases
 
 Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/open-ks01/releases):
 
-- `open_ks01.ekf` - Bare-metal firmware (**v46**)
+- `open_ks01_v49.ekf` - Bare-metal firmware (**v49**)
 - `open-ks01-app.exe` - Native Windows desktop control app + `.ekf` firmware flasher (works from stock KS01 and OpenKS01)
 - `open-ks01-companion.apk` - Signed release Android companion (`minSdk 26`, `targetSdk 35`)
 - `ekf-tool.exe` - CLI `.ekf` inspector, unpacker, and packer
@@ -19,9 +19,9 @@ Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/ope
 
 No disassembly and no separate stock updater tool needed:
 
-1. Download `open-ks01-app.exe` and `open_ks01.ekf` from Releases.
+1. Download `open-ks01-app.exe` and `open_ks01_v49.ekf` from Releases.
 2. Plug your F.Audio KS01 into Windows over USB-C and launch `open-ks01-app.exe`.
-3. Open the **Firmware & USB** tab, browse for `open_ks01.ekf`, and click **Flash Firmware**.
+3. Open the **Firmware & USB** tab, browse for `open_ks01_v49.ekf`, click **Verify** to confirm the firmware version and CRC, and click **Flash Firmware**.
    `open-ks01-app.exe` automatically switches the KS01 (stock or OpenKS01) into bootloader mode, flashes and verifies every 4 KB sector, and reboots into OpenKS01.
 
 ### Android Install Note (Play Protect)
@@ -34,20 +34,29 @@ adb install -r open-ks01-companion.apk
 
 ## Components
 
-- **`firmware/`** - Bare-metal C11 firmware (**v46**) for MIMXRT1052 + host unit test suite:
-  - Full UAC2 PCM `44.1 kHz - 768 kHz / 32-bit` + DoP DSD64/128/256 with EMA-filtered async feedback PLL (`<= +-976 PPM`) and DMA pre-buffer priming.
-  - 10-band Parametric EQ (Peak, LowShelf, HighShelf, LowPass, HighPass, Bypass) with hybrid `f64` (`<= 600 Hz @ >= 88.2 kHz`) / native Cortex-M7 `f32` fast path, smoothstep crossfade on slot switch, 4-cycle C1 soft limiter, Auto-Headroom, L/R Balance, and Crossfeed.
-  - `ES9038Q2M` full control: 7 digital filters, DPLL bandwidth, THD C2/C3 compensation, Anti-Standby, perceptual volume ramp, Synced OS / Independent HW volume modes, and direct `CMD_SET_HW_VOLUME` (`0x0D`).
-  - `SSD1306` 128x32 OLED: 6 display modes (`Dashboard`, `Stereo VU`, `16-Band Spectrum`, `PEQ Curve`, `Oscilloscope`, `Minimal`), Now Playing marquee (`0x0C`), live on-die `MIMXRT1052 TEMPMON` temperature readout, flip 180, brightness, timeout, and boot version splash.
-  - 8-gesture physical button engine (Right/Left Single/Double/Long + Both Short/Long) with standard 1-byte bitfield Consumer HID media keys.
-  - CRC32-sealed 4-slot SPI NOR Flash config + built-in NXP SDP recovery bootloader + 3-strike SNVS crash guard.
+- **`firmware/`** - Bare-metal C11 firmware (**v49**) for MIMXRT1052 + host unit test suite:
+  - Full UAC2 PCM `44.1 kHz - 768 kHz / 32-bit` + DoP DSD64/128/256 with DMA pre-buffer priming.
+  - 16-band Parametric EQ (Peak, LowShelf, HighShelf, LowPass, HighPass, Bypass; Stereo / L-only / R-only per band) with hybrid `f64` (`<= 600 Hz @ >= 88.2 kHz`) / native Cortex-M7 `f32` fast path, single-band parallel crossfade with update coalescing, 4-cycle C1 soft limiter, Auto-Headroom, L/R Balance, Stereo Width (M/S), ISO 226 Loudness, and Crossfeed.
+  - `ES9038Q2M` full control: 7 digital filters, DPLL bandwidth, Sample-Rate Auto-Profile, THD C2/C3 compensation, Anti-Standby, perceptual volume ramp, Synced OS / Independent HW volume modes, and direct `CMD_SET_HW_VOLUME` (`0x0D`).
+  - `SSD1306` 128x32 OLED: 6 display modes (`Dashboard`, `Stereo VU`, `16-Band Spectrum`, `PEQ Curve`, `Oscilloscope`, `Minimal`), on-device 2-button menu, Now Playing marquee (`0x0C`), live on-die `MIMXRT1052 TEMPMON` temperature readout, flip 180, brightness, timeout, and boot splash.
+  - 8-gesture physical button engine with 2-press 3-second OLED confirmation whenever toggling PEQ or cycling presets would raise output by `>= 1.5 dB`.
+  - Live `DWT->CYCCNT` DSP load telemetry (`GET_EXT_STATUS[32..45]`), CRC32-sealed 8-slot SPI NOR Flash config, built-in NXP SDP recovery bootloader, and 3-strike SNVS crash guard.
 - **`app/`** - Native Windows desktop app in Rust (`eframe`/`egui` + `hidapi` + Win32 WASAPI/SMTC):
-  - Live interactive PEQ graph + rotary knobs with configurable 3 / 5 / 7 / 10 active bands, Squiglink / AutoEQ Equalizer APO import & paste, APO / Wavelet export, preset files, DAC & AVSG safety controls, live-state OLED preview & button mapper, direct `.ekf` firmware flasher (stock KS01 and OpenKS01), first-launch quick guide, and zero-API-limit GitHub auto-updater (app self-update + firmware download/flash).
-- **`android/`** - Lightweight native Kotlin Android Companion (`minSdk 26`, `targetSdk 35`):
+  - **Parametric EQ** tab: interactive 16-band EQ graph + rotary knobs (`3 / 5 / 7 / 10 / 16` bands), optional real-time WASAPI loopback RTA spectrum behind the curve (`Input spectrum (before KS01 DSP)` + optional `Predicted` trace), Squiglink / AutoEQ APO import & paste, APO / Wavelet export, and preset files.
+  - **Signal Path** tab: studio-rack view of Input > DSP > Output with inline bypass switches, console detail editor, live `DSP load` / `Temp` / `Underruns` telemetry, and an optional `Diagnostics` toggle.
+  - Loudness-jump confirmations (`>= 1.5 dB`) on PEQ Off, Preamp double-click/typed raise, slot switch, preset load, and APO import; 4 themes (including Paper Light) with automatic WCAG 4.5:1 readable text contrast; native Win32 file picker; direct `.ekf` flasher with `vX > vY` Verify readout; and zero-API-limit GitHub updater.
+- **`android/`** - Native Kotlin Android Companion (`minSdk 26`, `targetSdk 35`):
   - Claims only Vendor Control HID Interface #2 so Poweramp, Apple Music, HiBy, and Spotify keep exclusive USB Audio ownership.
-  - Background `Ks01Service` foreground controller (live rate/temp/volume notification with quick `Vol -` / `Vol +` / `Preset` / `Mute` actions) + `MediaBridgeService` Now Playing to OLED sync (`Show Title` toggle + manual `Sync Now`).
-  - True 2-way sync (`GET_STATUS` + 10x `GET_PEQ_BAND`), industrial obsidian/amber UI with drag/pinch EQ graph, configurable 3 / 5 / 7 / 10 active bands, Squiglink / AutoEQ paste import, scrub/type parameter cells, live-state monochrome OLED previews, 3-column button matrix, first-launch quick guide, and zero-API-limit in-app APK updater.
-- **`tools/`** - `ekf-tool` (Rust `.ekf` inspector/packer/unpacker) and `recover_ks01.py` (NXP SDP recovery utility).
+  - Background `Ks01Service` foreground controller + `MediaBridgeService` Now Playing to OLED sync (`Show Title` toggle + manual `Sync Now`).
+  - True 2-way sync, 16-band EQ graph (`3 / 5 / 7 / 10 / 16` bands), loudness-jump confirmations (`>= 1.5 dB`) on PEQ Off, typed Preamp raise, slot switch, and APO import, live-state monochrome OLED previews, 8-gesture button presets, and in-app APK updater.
+- **`web/`** - Lightweight WebHID control panel (`web/index.html`).
+- **`tools/`** - `ekf-tool` (Rust `.ekf` inspector/packer/unpacker with `--fw-ver` tagging) and `recover_ks01.py` (NXP SDP recovery utility).
+
+## Known Limits
+
+- **768 kHz PCM**: 16-band DSP at 768 kHz can exceed the 396 MHz MCU budget and crackle (both apps display a warning; reduce active bands or use DSP bypass at 768 kHz).
+- **Slot switching at 384 kHz**: full-chain 2x crossfade during preset switches with many active bands at 384 kHz can briefly crackle.
+- **RTA spectrum source**: the desktop spectrum analyzer uses Windows WASAPI loopback and shows the **input spectrum before KS01 DSP** (unavailable in WASAPI Exclusive / ASIO mode).
 
 ## Repository Layout
 
@@ -55,13 +64,14 @@ adb install -r open-ks01-companion.apk
 open-ks01/
 ├── firmware/           # MIMXRT1052 C11 bare-metal firmware + host tests
 │   ├── src/            # Modular drivers (audio_clock_dma, es9038q2m, peq_dsp, oled_ssd1306, usb_ks01, ...)
-│   ├── tests/          # Host unit tests (PEQ, DMA ring/priming, Flash CRC32, HID protocol)
+│   ├── tests/          # Host unit tests (PEQ, single-band fade, DMA, Flash CRC32, HID protocol)
 │   └── third_party/    # TinyUSB submodule
 ├── app/                # Windows Rust desktop app (egui)
-│   └── src/            # app, audio_win, ekf, flasher, hid, media_win, peq, theme, updater, ui/{eq_tab, eq_graph, hardware_tab, oled_tab, firmware_tab, knobs, modals}
+│   └── src/            # app, audio_win, ekf, flasher, hid, media_win, peq, rta, theme, updater, ui/{controls, eq_tab, eq_graph, signal_path_tab, signal_path_visuals, signal_path_editor, hardware_tab, oled_tab, firmware_tab, knobs, modals}
 ├── android/            # Native Kotlin Android companion
 │   └── app/src/main/java/org/openks01/companion/
 │                       # MainActivity, EqTab, DacOledTab, ButtonsTab, EqCurveView, OledPreviewTile, UiKit, Updater, Ks01Service, Ks01UsbHid, MediaBridgeService
+├── web/                # WebHID control panel (index.html)
 ├── tools/
 │   ├── ekf-tool/       # Rust .ekf CLI
 │   └── recover_ks01.py # NXP SDP recovery script
@@ -91,8 +101,10 @@ gradle assembleRelease --no-daemon
 Configure a local PKCS12 keystore via `android/signing.properties` (gitignored) or `OPENKS01_KEYSTORE`/`OPENKS01_KS_PASS`/`OPENKS01_KEY_PASS` env vars for release signing, or run `gradle assembleDebug --no-daemon` for local debug builds.
 
 ## Safety, Recovery & License
-- **Button Recovery**: Hold the left (`Vol-`) button while plugging in USB-C to enter NXP SDP bootloader (`1FC9:0130`).
-- **3-Strike Crash Guard**: 3 consecutive faults before healthy boot automatically drop into USB SDP recovery via `SNVS LPGPR`.
+- **Hardware Watchdog (`WDOG1`)**: 4.0 s timeout in normal mode (disabled in recovery/flashing), with a 0.5 s pre-timeout interrupt that mutes the amp and resets the DAC to avoid pops. Kicked only while both the main loop and audio DMA ISR are active.
+- **Thermal Protection**: Conservative 95 C junction-temperature guard (`TEMPMON`, 3 s debounce): warns at 78 C (clears <= 73 C) and smoothly ramps ES9038Q2M + amp to mute at 85 C (clears <= 78 C). Invalid sensor readings warn without false-muting.
+- **Button Recovery**: Hold the physical button **closest to the USB-C port** while plugging in USB-C to enter NXP SDP bootloader (`1FC9:0130`). (On the KS01 casing, the button near the 3.5 mm jack is `-` and the button near USB-C is `+`; recovery is wired to the USB-C-side button.)
+- **3-Strike Crash Guard**: 3 consecutive faults or watchdog resets within 10 s of boot automatically drop into USB SDP recovery via `SRC_GPR4`.
 - **Emergency Hardware Recovery**: Short SPI NOR Pin 4 (`GND`) to Pin 2 (`DO`) while plugging in USB-C and boot a firmware image via `python tools/recover_ks01.py <firmware.ekf>`.
 
 Flashing custom firmware carries hardware risk; use at your own discretion. Licensed under the [MIT License](LICENSE).

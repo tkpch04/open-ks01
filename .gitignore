@@ -36,3 +36,4 @@ nomani.spec
 kz_pr2_*.txt
 openks01_*.txt
 graphify-out/
+firmware/build-arm-fault-test/
