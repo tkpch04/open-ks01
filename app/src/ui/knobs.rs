@@ -1,6 +1,43 @@
 
 use eframe::egui::{self, Pos2, Response, Sense, Stroke, Vec2};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnobNavEvent {
+    None,
+    NextField,
+    PrevField,
+    NextBand,
+    PrevBand,
+}
+
+fn parse_knob_input(raw: &str, is_log_freq: bool) -> Option<f32> {
+    let s = raw.trim().to_ascii_lowercase();
+    let (num_str, mult) = if let Some(prefix) = s.strip_suffix("khz").or_else(|| s.strip_suffix('k')) {
+        (prefix.trim(), 1000.0_f32)
+    } else {
+        (s.trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '-'), 1.0_f32)
+    };
+    let parsed = num_str.parse::<f32>().ok()? * mult;
+    if !parsed.is_finite() {
+        return None;
+    }
+    if is_log_freq {
+        Some(parsed.clamp(20.0, 20_000.0).log10())
+    } else {
+        Some(parsed)
+    }
+}
+
+fn format_knob_edit(val: f32, is_log_freq: bool, span: f32) -> String {
+    if is_log_freq {
+        format!("{:.0}", 10.0_f32.powf(val).clamp(20.0, 20_000.0))
+    } else if span > 100.0 {
+        format!("{:.1}", val)
+    } else {
+        format!("{:.2}", val)
+    }
+}
+
 /// Clean flat rotary knob: drag vertically to turn, scroll to nudge, double-click to reset.
 pub fn rotary_knob(
     ui: &mut egui::Ui,
@@ -12,10 +49,29 @@ pub fn rotary_knob(
     val_text: &str,
     active: bool,
 ) -> Response {
+    rotary_knob_ex(ui, value, range, default_val, size, label, val_text, active, false, 0.0, false).0
+}
+
+/// Extended rotary knob supporting log10-Hz keyboard parsing, spreadsheet Tab/Arrow nav, and focus request.
+#[allow(clippy::too_many_arguments)]
+pub fn rotary_knob_ex(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    default_val: f32,
+    size: f32,
+    label: &str,
+    val_text: &str,
+    active: bool,
+    is_log_freq: bool,
+    arrow_step: f32,
+    request_edit: bool,
+) -> (Response, KnobNavEvent) {
     let (lo, hi) = (*range.start(), *range.end());
     let span = (hi - lo).max(1e-6);
     let desired = Vec2::new(size.max(40.0), size + 28.0);
     let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+    let mut nav = KnobNavEvent::None;
 
     if resp.double_clicked() {
         *value = default_val;
@@ -48,7 +104,7 @@ pub fn rotary_knob(
         }
     }
 
-    if ui.is_rect_visible(rect) {
+    if ui.is_rect_visible(rect) || request_edit {
         let p = ui.painter_at(rect);
         // Leave room for the outer arc (r + 3.0) plus half-stroke (1.0) + 1 px AA margin inside rect.
         let center = Pos2::new(rect.center().x, rect.top() + size * 0.5);
@@ -69,7 +125,18 @@ pub fn rotary_knob(
                 .collect()
         };
 
-        let focused = resp.hovered() || resp.dragged();
+        let edit_id = resp.id.with("knob_edit_active");
+        let buf_id = resp.id.with("knob_edit_buf");
+        if request_edit {
+            let init_txt = format_knob_edit(*value, is_log_freq, span);
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(edit_id, true);
+                d.insert_temp(buf_id, init_txt);
+            });
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+        let editing = ui.ctx().data(|d| d.get_temp::<bool>(edit_id).unwrap_or(false));
+        let focused = resp.hovered() || resp.dragged() || editing;
         let non_default = (*value - default_val).abs() > span * 0.005;
 
         p.add(egui::Shape::line(
@@ -111,17 +178,57 @@ pub fn rotary_knob(
         };
         p.line_segment([ptr_start, ptr_end], Stroke::new(1.8_f32, ptr_col));
 
-        // Numeric values always use primary text color (or dim when bypassed).
-        // Clicking the numeric text opens an inline TextEdit for exact keyboard entry.
-        let edit_id = resp.id.with("knob_edit_active");
-        let buf_id = resp.id.with("knob_edit_buf");
         let val_rect = egui::Rect::from_min_max(
             Pos2::new(rect.left() - 4.0, center.y + r + 3.0),
             Pos2::new(rect.right() + 4.0, center.y + r + 18.0),
         );
-        let editing = ui.ctx().data(|d| d.get_temp::<bool>(edit_id).unwrap_or(false));
         if editing {
-            let mut buf = ui.ctx().data(|d| d.get_temp::<String>(buf_id)).unwrap_or_else(|| format!("{:.2}", *value));
+            let mut buf = ui
+                .ctx()
+                .data(|d| d.get_temp::<String>(buf_id))
+                .unwrap_or_else(|| format_knob_edit(*value, is_log_freq, span));
+
+            // Consume Tab / Shift+Tab / Ctrl+Left / Ctrl+Right / Up / Down before TextEdit eats them
+            let (tab, shift, ctrl, enter, esc, up, down, left, right) = ui.input_mut(|i| {
+                let sh = i.modifiers.shift;
+                let ct = i.modifiers.ctrl || i.modifiers.command;
+                let t = i.consume_key(if sh { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, egui::Key::Tab);
+                let l = ct && i.consume_key(i.modifiers, egui::Key::ArrowLeft);
+                let r_key = ct && i.consume_key(i.modifiers, egui::Key::ArrowRight);
+                let u = i.consume_key(if sh { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, egui::Key::ArrowUp);
+                let d_key = i.consume_key(if sh { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, egui::Key::ArrowDown);
+                (
+                    t,
+                    sh,
+                    ct,
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
+                    u,
+                    d_key,
+                    l,
+                    r_key,
+                )
+            });
+
+            if (up || down) && arrow_step > 0.0 {
+                let dir = if up { 1.0_f32 } else { -1.0_f32 };
+                let base = parse_knob_input(&buf, is_log_freq).unwrap_or(*value);
+                let next = if is_log_freq {
+                    let hz = 10.0_f32.powf(base).clamp(20.0, 20_000.0);
+                    let st = if shift { 1.0 } else { (hz * 0.01).max(arrow_step) };
+                    (hz + dir * st).round().clamp(20.0, 20_000.0).log10()
+                } else {
+                    let st = if shift { arrow_step * 0.2 } else { arrow_step };
+                    (base + dir * st).clamp(lo, hi)
+                };
+                if (next - *value).abs() > 1e-4 {
+                    *value = next;
+                    resp.mark_changed();
+                }
+                buf = format_knob_edit(*value, is_log_freq, span);
+                ui.ctx().data_mut(|d| d.insert_temp(buf_id, buf.clone()));
+            }
+
             let te_resp = ui.put(
                 val_rect,
                 egui::TextEdit::singleline(&mut buf)
@@ -129,25 +236,17 @@ pub fn rotary_knob(
                     .font(egui::FontId::proportional(11.0))
                     .margin(egui::Margin::symmetric(1.0, 0.0)),
             );
-            if !te_resp.has_focus() {
+            if request_edit || (!te_resp.has_focus() && !enter && !esc && !tab && !left && !right) {
                 te_resp.request_focus();
             }
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
             if esc {
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(edit_id, false);
                     d.remove::<String>(buf_id);
                 });
-            } else if enter || te_resp.lost_focus() {
-                let s = buf.trim().to_ascii_lowercase();
-                let (num_str, mult) = if let Some(prefix) = s.strip_suffix("khz").or_else(|| s.strip_suffix('k')) {
-                    (prefix.trim(), 1000.0_f32)
-                } else {
-                    (s.trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '-'), 1.0_f32)
-                };
-                if let Ok(parsed) = num_str.parse::<f32>() {
-                    let next = (parsed * mult).clamp(lo, hi);
+            } else if tab || left || right || enter || (te_resp.lost_focus() && !up && !down) {
+                if let Some(parsed) = parse_knob_input(&buf, is_log_freq) {
+                    let next = parsed.clamp(lo, hi);
                     if (next - *value).abs() > 1e-4 {
                         *value = next;
                         resp.mark_changed();
@@ -157,19 +256,24 @@ pub fn rotary_knob(
                     d.insert_temp(edit_id, false);
                     d.remove::<String>(buf_id);
                 });
+                nav = if tab && shift {
+                    KnobNavEvent::PrevField
+                } else if tab {
+                    KnobNavEvent::NextField
+                } else if ctrl && right {
+                    KnobNavEvent::NextBand
+                } else if ctrl && left {
+                    KnobNavEvent::PrevBand
+                } else {
+                    KnobNavEvent::None
+                };
             } else {
                 ui.ctx().data_mut(|d| d.insert_temp(buf_id, buf));
             }
         } else {
             let val_resp = ui.interact(val_rect, resp.id.with("knob_val_hit"), Sense::click());
             if val_resp.clicked() {
-                let init_txt = if *value >= 1000.0 && hi > 500.0 {
-                    format!("{:.0}", *value)
-                } else if span > 100.0 {
-                    format!("{:.1}", *value)
-                } else {
-                    format!("{:.2}", *value)
-                };
+                let init_txt = format_knob_edit(*value, is_log_freq, span);
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(edit_id, true);
                     d.insert_temp(buf_id, init_txt);
@@ -177,6 +281,10 @@ pub fn rotary_knob(
             }
             if val_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                p.line_segment(
+                    [Pos2::new(val_rect.left() + 8.0, val_rect.bottom() - 1.0), Pos2::new(val_rect.right() - 8.0, val_rect.bottom() - 1.0)],
+                    Stroke::new(1.0_f32, crate::theme::accent()),
+                );
             }
             p.text(
                 Pos2::new(rect.center().x, center.y + r + 5.0),
@@ -195,5 +303,5 @@ pub fn rotary_knob(
         );
     }
 
-    resp
+    (resp, nav)
 }

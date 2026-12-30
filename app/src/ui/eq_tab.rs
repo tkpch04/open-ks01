@@ -24,7 +24,7 @@ use crate::ui::controls::{
     preamp_transition_confirm_reason, show_level_jump_banner, LevelJumpConfirm, SliderOpts,
 };
 use crate::ui::eq_graph::draw_eq_graph;
-use crate::ui::knobs::rotary_knob;
+use crate::ui::knobs::{rotary_knob_ex, KnobNavEvent};
 use eframe::egui::{self, Rounding, Stroke};
 
 pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
@@ -312,11 +312,15 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         let mut any_knob_drag_stopped = false;
         let mut bands_copy = app.slots[app.active_slot].bands;
         ui.horizontal_top(|ui| {
+            let nav_id = egui::Id::new("peq_kbd_req");
+            let req_nav: Option<(usize, u8)> = ui.ctx().data_mut(|d| d.remove_temp::<(usize, u8)>(nav_id));
+            let mut next_nav: Option<(usize, u8)> = None;
+
             for (i, b) in bands_copy.iter_mut().enumerate().take(vis) {
                 let mut changed = false;
                 let mut dragging = false;
                 let active = app.peq_enabled && b.kind != BandType::Bypass;
-                let is_focused = app.dragging_band == Some(i);
+                let is_focused = app.dragging_band == Some(i) || req_nav.map(|(bi, _)| bi == i).unwrap_or(false);
 
                 egui::Frame::none()
                     .fill(crate::theme::surface())
@@ -376,7 +380,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                                 format!("{:.0}", b.freq_hz)
                             };
                             let default_f = crate::peq::DEF_FREQS[i];
-                            let f_resp = rotary_knob(
+                            let (f_resp, f_nav) = rotary_knob_ex(
                                 ui,
                                 &mut log_f,
                                 20.0_f32.log10()..=20_000.0_f32.log10(),
@@ -385,6 +389,9 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                                 "Hz",
                                 &f_txt,
                                 active,
+                                true,
+                                10.0,
+                                req_nav == Some((i, 0)),
                             );
                             if f_resp.changed() {
                                 b.freq_hz = 10.0_f32.powf(log_f).round().clamp(20.0, 20_000.0);
@@ -396,9 +403,28 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                             if f_resp.drag_stopped() {
                                 any_knob_drag_stopped = true;
                             }
+                            match f_nav {
+                                KnobNavEvent::NextField => next_nav = Some((i, 1)),
+                                KnobNavEvent::PrevField => next_nav = Some(((i + vis - 1) % vis, 2)),
+                                KnobNavEvent::NextBand => next_nav = Some(((i + 1) % vis, 0)),
+                                KnobNavEvent::PrevBand => next_nav = Some(((i + vis - 1) % vis, 0)),
+                                KnobNavEvent::None => {}
+                            }
 
                             let g_txt = format!("{:+.1}", b.gain_db);
-                            let g_resp = rotary_knob(ui, &mut b.gain_db, -15.0..=15.0, 0.0, knob_db, "dB", &g_txt, active);
+                            let (g_resp, g_nav) = rotary_knob_ex(
+                                ui,
+                                &mut b.gain_db,
+                                -15.0..=15.0,
+                                0.0,
+                                knob_db,
+                                "dB",
+                                &g_txt,
+                                active,
+                                false,
+                                0.5,
+                                req_nav == Some((i, 1)),
+                            );
                             if g_resp.changed() {
                                 b.gain_db = (b.gain_db * 10.0).round() / 10.0;
                                 changed = true;
@@ -409,9 +435,28 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                             if g_resp.drag_stopped() {
                                 any_knob_drag_stopped = true;
                             }
+                            match g_nav {
+                                KnobNavEvent::NextField => next_nav = Some((i, 2)),
+                                KnobNavEvent::PrevField => next_nav = Some((i, 0)),
+                                KnobNavEvent::NextBand => next_nav = Some(((i + 1) % vis, 1)),
+                                KnobNavEvent::PrevBand => next_nav = Some(((i + vis - 1) % vis, 1)),
+                                KnobNavEvent::None => {}
+                            }
 
                             let q_txt = format!("{:.2}", b.q);
-                            let q_resp = rotary_knob(ui, &mut b.q, 0.2..=12.0, 1.41, knob_q, "Q", &q_txt, active);
+                            let (q_resp, q_nav) = rotary_knob_ex(
+                                ui,
+                                &mut b.q,
+                                0.2..=12.0,
+                                1.41,
+                                knob_q,
+                                "Q",
+                                &q_txt,
+                                active,
+                                false,
+                                0.1,
+                                req_nav == Some((i, 2)),
+                            );
                             if q_resp.changed() {
                                 b.q = (b.q * 100.0).round() / 100.0;
                                 changed = true;
@@ -422,12 +467,23 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                             if q_resp.drag_stopped() {
                                 any_knob_drag_stopped = true;
                             }
+                            match q_nav {
+                                KnobNavEvent::NextField => next_nav = Some(((i + 1) % vis, 0)),
+                                KnobNavEvent::PrevField => next_nav = Some((i, 1)),
+                                KnobNavEvent::NextBand => next_nav = Some(((i + 1) % vis, 2)),
+                                KnobNavEvent::PrevBand => next_nav = Some(((i + vis - 1) % vis, 2)),
+                                KnobNavEvent::None => {}
+                            }
                         });
                     });
 
                 if changed {
                     updates.push((i, *b, !dragging));
                 }
+            }
+            if let Some(target) = next_nav {
+                ui.ctx().data_mut(|d| d.insert_temp(nav_id, target));
+                ui.ctx().request_repaint();
             }
         });
 
