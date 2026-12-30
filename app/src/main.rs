@@ -9,6 +9,7 @@ mod media_win;
 mod peq;
 mod theme;
 mod ui;
+mod updater;
 
 use app::OpenKs01App;
 use eframe::egui;

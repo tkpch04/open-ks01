@@ -1,0 +1,296 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GITHUB_REPO: &str = "tkpch04/open-ks01";
+
+#[derive(Debug, Clone)]
+pub struct ReleaseInfo {
+    pub tag: String,
+    pub html_url: String,
+    pub exe_url: Option<String>,
+    pub ekf_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppPrefs {
+    pub hide_welcome: bool,
+    pub visible_bands: usize,
+}
+
+impl Default for AppPrefs {
+    fn default() -> Self {
+        Self {
+            hide_welcome: false,
+            visible_bands: 10,
+        }
+    }
+}
+
+impl AppPrefs {
+    fn path() -> PathBuf {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let dir = PathBuf::from(appdata).join("OpenKS01");
+            let _ = std::fs::create_dir_all(&dir);
+            return dir.join("prefs.txt");
+        }
+        PathBuf::from("openks01_prefs.txt")
+    }
+
+    pub fn load() -> Self {
+        let mut p = Self::default();
+        let Ok(txt) = std::fs::read_to_string(Self::path()) else {
+            return p;
+        };
+        for line in txt.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k.trim() {
+                "hide_welcome" => p.hide_welcome = v.trim() == "1" || v.trim() == "true",
+                "visible_bands" => {
+                    if let Ok(n) = v.trim().parse::<usize>() {
+                        if matches!(n, 3 | 5 | 7 | 10) {
+                            p.visible_bands = n;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        p
+    }
+
+    pub fn save(&self) {
+        let content = format!(
+            "hide_welcome={}\nvisible_bands={}\n",
+            if self.hide_welcome { 1 } else { 0 },
+            self.visible_bands
+        );
+        let _ = std::fs::write(Self::path(), content);
+    }
+}
+
+pub fn parse_semver(s: &str) -> (u32, u32, u32) {
+    let clean = s.trim().trim_start_matches(['v', 'V']);
+    let mut it = clean
+        .split(['.', '-', '+'])
+        .filter_map(|p| p.parse::<u32>().ok());
+    (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+}
+
+pub fn is_newer_version(remote_tag: &str, current: &str) -> bool {
+    parse_semver(remote_tag) > parse_semver(current)
+}
+
+pub fn parse_release_tag_from_url(effective_url: &str, repo: &str) -> Option<String> {
+    let prefix = format!("https://github.com/{repo}/releases/tag/");
+    let rest = effective_url.trim().strip_prefix(&prefix)?;
+    let tag = rest.split(['?', '#', '/']).next()?.trim();
+    (!tag.is_empty()).then(|| tag.to_string())
+}
+
+pub fn parse_asset_from_expanded_html(html: &str, repo: &str, filename: &str) -> Option<String> {
+    let needle = format!("/{repo}/releases/download/");
+    let target = filename.to_ascii_lowercase();
+    for part in html.split(&needle).skip(1) {
+        let path = part.split(['"', '\'', '<', '>', ' ']).next()?;
+        if path.to_ascii_lowercase().ends_with(&format!("/{target}")) {
+            return Some(format!("https://github.com{needle}{path}"));
+        }
+    }
+    None
+}
+
+// Uses github.com redirect + expanded_assets HTML instead of api.github.com
+// so shared CGNAT / unauthenticated IPs never hit the 60 req/hr API rate limit.
+pub fn check_latest_release() -> Result<ReleaseInfo, String> {
+    let latest_url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
+    let mut cmd = Command::new("curl.exe");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.args([
+        "-sSLI",
+        "-m",
+        "10",
+        "-H",
+        "User-Agent: OpenKS01-Desktop",
+        "-o",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+        "-w",
+        "%{url_effective}",
+        &latest_url,
+    ]);
+    let out = cmd.output().map_err(|e| format!("Network check failed: {e}"))?;
+    let eff = String::from_utf8_lossy(&out.stdout);
+    let tag = parse_release_tag_from_url(&eff, GITHUB_REPO)
+        .ok_or_else(|| "No published GitHub release found (or offline).".to_string())?;
+    let html_url = format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}");
+
+    let assets_url = format!("https://github.com/{GITHUB_REPO}/releases/expanded_assets/{tag}");
+    let mut acmd = Command::new("curl.exe");
+    #[cfg(windows)]
+    acmd.creation_flags(CREATE_NO_WINDOW);
+    acmd.args([
+        "-sSL",
+        "-m",
+        "10",
+        "-H",
+        "User-Agent: OpenKS01-Desktop",
+        &assets_url,
+    ]);
+    let assets_html = acmd
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+
+    let exe_url = parse_asset_from_expanded_html(&assets_html, GITHUB_REPO, "open-ks01-app.exe");
+    let ekf_url = parse_asset_from_expanded_html(&assets_html, GITHUB_REPO, "open_ks01.ekf");
+
+    Ok(ReleaseInfo {
+        tag,
+        html_url,
+        exe_url,
+        ekf_url,
+    })
+}
+
+fn validate_download_url(url: &str) -> Result<(), String> {
+    let expected = format!("https://github.com/{GITHUB_REPO}/releases/download/");
+    if !url.starts_with(&expected) {
+        return Err("Refused untrusted download URL.".to_string());
+    }
+    Ok(())
+}
+
+fn curl_download(url: &str, dest: &Path) -> Result<(), String> {
+    validate_download_url(url)?;
+    let mut cmd = Command::new("curl.exe");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.args([
+        "-fsSL",
+        "-m",
+        "120",
+        "-H",
+        "User-Agent: OpenKS01-Desktop",
+        "-o",
+        &dest.to_string_lossy(),
+        url,
+    ]);
+    let out = cmd.output().map_err(|e| format!("Download failed: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Download error: {}", err.trim()));
+    }
+    Ok(())
+}
+
+pub fn download_firmware_ekf(tag: &str, url: &str) -> Result<PathBuf, String> {
+    let safe_tag: String = tag
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(std::env::temp_dir);
+    let dest = dir.join(format!("open_ks01_{safe_tag}.ekf"));
+    curl_download(url, &dest)?;
+    let bytes = std::fs::read(&dest).map_err(|e| format!("Read downloaded EKF failed: {e}"))?;
+    crate::ekf::unpack_ekf(&bytes)?;
+    Ok(dest)
+}
+
+pub fn download_and_launch_app_update(tag: &str, url: &str) -> Result<(), String> {
+    let safe_tag: String = tag
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    let stage = std::env::temp_dir().join(format!("openks01_update_{safe_tag}_{}.exe", std::process::id()));
+    curl_download(url, &stage)?;
+
+    let meta = std::fs::metadata(&stage).map_err(|e| format!("Verify failed: {e}"))?;
+    if meta.len() < 500_000 {
+        let _ = std::fs::remove_file(&stage);
+        return Err("Downloaded executable looks truncated.".to_string());
+    }
+    let header = std::fs::read(&stage)
+        .map_err(|e| format!("Read header failed: {e}"))?;
+    if header.len() < 2 || &header[0..2] != b"MZ" {
+        let _ = std::fs::remove_file(&stage);
+        return Err("Downloaded file is not a valid Windows executable.".to_string());
+    }
+
+    let current_exe = std::env::current_exe().map_err(|e| format!("Cannot locate current exe: {e}"))?;
+    let pid = std::process::id();
+    let script_path = std::env::temp_dir().join(format!("openks01_apply_{pid}.ps1"));
+    let src = stage.to_string_lossy().replace('\'', "''");
+    let dst = current_exe.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$pidToWait = {pid}\r\n\
+         for ($i = 0; $i -lt 40; $i++) {{\r\n\
+           if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\r\n\
+           Start-Sleep -Milliseconds 150\r\n\
+         }}\r\n\
+         Copy-Item -LiteralPath '{src}' -Destination '{dst}' -Force\r\n\
+         Remove-Item -LiteralPath '{src}' -Force -ErrorAction SilentlyContinue\r\n\
+         Start-Process -FilePath '{dst}'\r\n\
+         Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n"
+    );
+    std::fs::write(&script_path, script).map_err(|e| format!("Write updater script failed: {e}"))?;
+
+    let mut cmd = Command::new("powershell");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        &script_path.to_string_lossy(),
+    ]);
+    cmd.spawn().map_err(|e| format!("Failed to start updater helper: {e}"))?;
+    Ok(())
+}
+
+pub fn open_url_in_browser(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("cmd")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_and_url_parsing_work() {
+        assert!(is_newer_version("v1.1.0", "1.0.1"));
+        assert!(!is_newer_version("v1.0.1", "1.0.1"));
+        assert!(!is_newer_version("v1.0.0", "1.0.1"));
+        assert_eq!(
+            parse_release_tag_from_url("https://github.com/tkpch04/open-ks01/releases/tag/v1.1.0", GITHUB_REPO),
+            Some("v1.1.0".to_string())
+        );
+        let html = r#"<a href="/tkpch04/open-ks01/releases/download/v1.1.0/open-ks01-app.exe">exe</a>
+                      <a href="/tkpch04/open-ks01/releases/download/v1.1.0/open_ks01.ekf">ekf</a>"#;
+        assert_eq!(
+            parse_asset_from_expanded_html(html, GITHUB_REPO, "open-ks01-app.exe"),
+            Some("https://github.com/tkpch04/open-ks01/releases/download/v1.1.0/open-ks01-app.exe".to_string())
+        );
+        assert_eq!(
+            parse_asset_from_expanded_html(html, GITHUB_REPO, "open_ks01.ekf"),
+            Some("https://github.com/tkpch04/open-ks01/releases/download/v1.1.0/open_ks01.ekf".to_string())
+        );
+    }
+}

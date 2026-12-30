@@ -80,6 +80,16 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         {
             app.confirm_bootloader = true;
         }
+        if ui
+            .add_enabled(!is_running, egui::Button::new("Check Updates"))
+            .on_hover_text("Check GitHub Releases for newer desktop app or firmware")
+            .clicked()
+        {
+            app.trigger_update_check(true);
+        }
+        if !app.update_banner_msg.is_empty() {
+            ui.label(egui::RichText::new(&app.update_banner_msg).small().color(TEXT_DIM));
+        }
     });
 
     if app.confirm_bootloader {

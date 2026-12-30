@@ -123,4 +123,18 @@ internal fun MainActivity.renderButtonsTab() {
         tabContent.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, dp(58)))
         tabContent.addView(makeHairline())
     }
+
+    // App section: Quick Guide & Auto-Update check
+    tabContent.addView(makeSectionLabel("App"))
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Quick Guide (README)", "Open") {
+        Updater.showWelcomeDialog(this)
+    })
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Check for Updates", "v${Updater.APP_VERSION}", accentValue = true) {
+        Updater.checkInBackground(this, manual = true)
+    })
+    tabContent.addView(makeHairline())
 }

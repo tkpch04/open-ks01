@@ -5,7 +5,20 @@ use crate::media_win;
 use crate::peq::{default_slots, flat_bands, min_bands_for_slot, parse_equalizer_apo, PresetSlot, NUM_BANDS, NUM_SLOTS};
 use crate::theme::{ACCENT, ACCENT_FILL, BG_BLACK, HAIRLINE, OK_GREEN, SURFACE, TEXT_DIM, TEXT_PRIMARY};
 use crate::ui;
+use crate::updater::{self, AppPrefs, ReleaseInfo, APP_VERSION};
 use eframe::egui;
+
+#[derive(Default)]
+pub struct UpdateWorkerState {
+    pub checking: bool,
+    pub busy: bool,
+    pub ok: bool,
+    pub message: String,
+    pub latest_result: Option<Result<ReleaseInfo, String>>,
+    pub downloaded_ekf: Option<String>,
+    pub should_exit: bool,
+    pub manual_check: bool,
+}
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -30,6 +43,12 @@ pub struct OpenKs01App {
     pub auto_headroom: bool,
     pub crossfeed: u8,
     pub slots: [PresetSlot; NUM_SLOTS],
+    pub prefs: AppPrefs,
+    pub show_welcome_modal: bool,
+    pub show_update_modal: bool,
+    pub available_release: Option<ReleaseInfo>,
+    pub update_state: Arc<Mutex<UpdateWorkerState>>,
+    pub update_banner_msg: String,
     pub visible_bands: usize,
     pub dragging_band: Option<usize>,
     pub last_drag_send: Instant,
@@ -102,6 +121,9 @@ impl OpenKs01App {
             std::thread::sleep(Duration::from_millis(1200));
         });
 
+        let prefs = AppPrefs::load();
+        let show_welcome_modal = !prefs.hide_welcome;
+        let visible_bands = prefs.visible_bands;
         let mut app = Self {
             tab: Tab::Eq,
             hid: Ks01HidClient::new(),
@@ -110,7 +132,13 @@ impl OpenKs01App {
             auto_headroom: true,
             crossfeed: 0,
             slots,
-            visible_bands: 10,
+            prefs,
+            show_welcome_modal,
+            show_update_modal: false,
+            available_release: None,
+            update_state: Arc::new(Mutex::new(UpdateWorkerState::default())),
+            update_banner_msg: String::new(),
+            visible_bands,
             dragging_band: None,
             last_drag_send: Instant::now(),
             preset_name_input: "My_Preset".to_string(),
@@ -153,7 +181,90 @@ impl OpenKs01App {
         };
         app.refresh_saved_presets();
         app.sync_from_device();
+        app.trigger_update_check(false);
         app
+    }
+
+    pub fn trigger_update_check(&mut self, manual: bool) {
+        let state = Arc::clone(&self.update_state);
+        {
+            let mut s = state.lock().unwrap();
+            if s.checking || s.busy {
+                return;
+            }
+            s.checking = true;
+            s.manual_check = manual;
+            if manual {
+                self.update_banner_msg = "Checking GitHub releases...".to_string();
+            }
+        }
+        std::thread::spawn(move || {
+            let res = updater::check_latest_release();
+            if let Ok(mut s) = state.lock() {
+                s.checking = false;
+                s.latest_result = Some(res);
+            }
+        });
+    }
+
+    pub fn start_app_self_update(&mut self, tag: String, url: String) {
+        let state = Arc::clone(&self.update_state);
+        {
+            let mut s = state.lock().unwrap();
+            if s.busy {
+                return;
+            }
+            s.busy = true;
+            s.ok = false;
+            s.message = format!("Downloading open-ks01-app.exe ({tag})...");
+        }
+        std::thread::spawn(move || {
+            let res = updater::download_and_launch_app_update(&tag, &url);
+            if let Ok(mut s) = state.lock() {
+                s.busy = false;
+                match res {
+                    Ok(()) => {
+                        s.ok = true;
+                        s.message = "Update staged! Restarting OpenKS01...".to_string();
+                        s.should_exit = true;
+                    }
+                    Err(e) => {
+                        s.ok = false;
+                        s.message = e;
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn start_firmware_download(&mut self, tag: String, url: String) {
+        let state = Arc::clone(&self.update_state);
+        {
+            let mut s = state.lock().unwrap();
+            if s.busy {
+                return;
+            }
+            s.busy = true;
+            s.ok = false;
+            s.message = format!("Downloading open_ks01.ekf ({tag})...");
+        }
+        std::thread::spawn(move || {
+            let res = updater::download_firmware_ekf(&tag, &url);
+            if let Ok(mut s) = state.lock() {
+                s.busy = false;
+                match res {
+                    Ok(path) => {
+                        s.ok = true;
+                        s.message = format!("Verified firmware: {}", path.display());
+                        s.downloaded_ekf = Some(path.to_string_lossy().into_owned());
+                    }
+                    Err(e) => {
+                        s.ok = false;
+                        s.message = e;
+                    }
+                }
+            }
+        });
     }
 
     pub fn sync_from_device(&mut self) {
@@ -202,6 +313,8 @@ impl OpenKs01App {
             _ => NUM_BANDS,
         };
         self.visible_bands = clamped;
+        self.prefs.visible_bands = clamped;
+        self.prefs.save();
         if let Some(d) = self.dragging_band {
             if d >= clamped {
                 self.dragging_band = None;
@@ -358,6 +471,38 @@ impl OpenKs01App {
 impl eframe::App for OpenKs01App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_audio_and_guard();
+
+        // Poll background GitHub release check + self-update exit signal
+        let mut exit_now = false;
+        if let Ok(mut s) = self.update_state.lock() {
+            if s.should_exit {
+                exit_now = true;
+            }
+            if let Some(res) = s.latest_result.take() {
+                let manual = s.manual_check;
+                match res {
+                    Ok(rel) => {
+                        if updater::is_newer_version(&rel.tag, APP_VERSION) {
+                            self.update_banner_msg = format!("Update {} available", rel.tag);
+                            self.available_release = Some(rel);
+                            self.show_update_modal = true;
+                        } else if manual {
+                            self.update_banner_msg = format!("Up to date (v{APP_VERSION})");
+                        }
+                    }
+                    Err(e) => {
+                        if manual {
+                            self.update_banner_msg = e;
+                        }
+                    }
+                }
+            }
+        }
+        if exit_now {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
         ctx.request_repaint_after(Duration::from_millis(500));
 
         let top_frame = egui::Frame::none()
@@ -390,6 +535,24 @@ impl eframe::App for OpenKs01App {
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(egui::RichText::new("Guide").color(TEXT_DIM))
+                        .on_hover_text("Open Quick Guide (README)")
+                        .clicked()
+                    {
+                        self.show_welcome_modal = true;
+                    }
+                    if let Some(rel) = self.available_release.clone() {
+                        let upd_btn = egui::Button::new(
+                            egui::RichText::new(format!("Update {}", rel.tag)).strong().color(ACCENT),
+                        )
+                        .fill(ACCENT_FILL)
+                        .stroke(egui::Stroke::new(1.0_f32, ACCENT))
+                        .rounding(egui::Rounding::same(2.0));
+                        if ui.add(upd_btn).clicked() {
+                            self.show_update_modal = true;
+                        }
+                    }
                     if self.flash_dirty {
                         let save_btn = egui::Button::new(
                             egui::RichText::new("Save Flash").strong().color(ACCENT),
@@ -441,5 +604,7 @@ impl eframe::App for OpenKs01App {
                 Tab::UsbAndFirmware => ui::firmware_tab::show(self, ui),
             });
         });
+
+        ui::modals::show(self, ctx);
     }
 }

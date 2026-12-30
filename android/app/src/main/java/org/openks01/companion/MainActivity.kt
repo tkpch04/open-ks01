@@ -179,6 +179,10 @@ class MainActivity : AppCompatActivity() {
 
         buildRootUi()
         connectAsync(requestPermission = true)
+        if (Updater.shouldShowWelcome(this)) {
+            uiHandler.post { Updater.showWelcomeDialog(this) }
+        }
+        Updater.checkInBackground(this, manual = false)
     }
 
     override fun onNewIntent(intent: Intent) {

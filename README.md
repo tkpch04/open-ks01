@@ -42,11 +42,11 @@ adb install -r open-ks01-companion.apk
   - 8-gesture physical button engine (Right/Left Single/Double/Long + Both Short/Long) with standard 1-byte bitfield Consumer HID media keys.
   - CRC32-sealed 4-slot SPI NOR Flash config + built-in NXP SDP recovery bootloader + 3-strike SNVS crash guard.
 - **`app/`** - Native Windows desktop app in Rust (`eframe`/`egui` + `hidapi` + Win32 WASAPI/SMTC):
-  - Live interactive PEQ graph + rotary knobs with configurable 3 / 5 / 7 / 10 active bands, Squiglink / AutoEQ Equalizer APO import & paste, APO / Wavelet export, preset files, DAC & AVSG safety controls, live-state OLED preview & button mapper, and direct `.ekf` firmware flasher (stock KS01 and OpenKS01).
+  - Live interactive PEQ graph + rotary knobs with configurable 3 / 5 / 7 / 10 active bands, Squiglink / AutoEQ Equalizer APO import & paste, APO / Wavelet export, preset files, DAC & AVSG safety controls, live-state OLED preview & button mapper, direct `.ekf` firmware flasher (stock KS01 and OpenKS01), first-launch quick guide, and zero-API-limit GitHub auto-updater (app self-update + firmware download/flash).
 - **`android/`** - Lightweight native Kotlin Android Companion (`minSdk 26`, `targetSdk 35`):
   - Claims only Vendor Control HID Interface #2 so Poweramp, Apple Music, HiBy, and Spotify keep exclusive USB Audio ownership.
   - Background `Ks01Service` foreground controller (live rate/temp/volume notification with quick `Vol -` / `Vol +` / `Preset` / `Mute` actions) + `MediaBridgeService` Now Playing to OLED sync (`Show Title` toggle + manual `Sync Now`).
-  - True 2-way sync (`GET_STATUS` + 10x `GET_PEQ_BAND`), industrial obsidian/amber UI with drag/pinch EQ graph, configurable 3 / 5 / 7 / 10 active bands, Squiglink / AutoEQ paste import, scrub/type parameter cells, live-state monochrome OLED previews, and 3-column button matrix.
+  - True 2-way sync (`GET_STATUS` + 10x `GET_PEQ_BAND`), industrial obsidian/amber UI with drag/pinch EQ graph, configurable 3 / 5 / 7 / 10 active bands, Squiglink / AutoEQ paste import, scrub/type parameter cells, live-state monochrome OLED previews, 3-column button matrix, first-launch quick guide, and zero-API-limit in-app APK updater.
 - **`tools/`** - `ekf-tool` (Rust `.ekf` inspector/packer/unpacker) and `recover_ks01.py` (NXP SDP recovery utility).
 
 ## Repository Layout
@@ -58,10 +58,10 @@ open-ks01/
 │   ├── tests/          # Host unit tests (PEQ, DMA ring/priming, Flash CRC32, HID protocol)
 │   └── third_party/    # TinyUSB submodule
 ├── app/                # Windows Rust desktop app (egui)
-│   └── src/            # app, audio_win, ekf, flasher, hid, media_win, peq, theme, ui/{eq_tab, eq_graph, hardware_tab, oled_tab, firmware_tab, knobs}
+│   └── src/            # app, audio_win, ekf, flasher, hid, media_win, peq, theme, updater, ui/{eq_tab, eq_graph, hardware_tab, oled_tab, firmware_tab, knobs, modals}
 ├── android/            # Native Kotlin Android companion
 │   └── app/src/main/java/org/openks01/companion/
-│                       # MainActivity, EqTab, DacOledTab, ButtonsTab, EqCurveView, OledPreviewTile, UiKit, Ks01Service, Ks01UsbHid, MediaBridgeService
+│                       # MainActivity, EqTab, DacOledTab, ButtonsTab, EqCurveView, OledPreviewTile, UiKit, Updater, Ks01Service, Ks01UsbHid, MediaBridgeService
 ├── tools/
 │   ├── ekf-tool/       # Rust .ekf CLI
 │   └── recover_ks01.py # NXP SDP recovery script
