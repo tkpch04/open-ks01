@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
@@ -18,10 +19,11 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Tactile digital-mixer rotary encoder (Allen & Heath SQ7 style):
- * - Vertical drag adjusts smoothly (claims parent touch to prevent scroll conflicts)
- * - Tap opens numeric entry
- * - Double-tap resets to default
+ * Tactile digital-mixer rotary encoder for touchscreens:
+ * - Natural circular rotary spin around the dial (1:1 clockwise / counter-clockwise)
+ * - Also supports straight vertical/horizontal linear drag when starting on the center cap
+ * - Claims parent touch immediately on ACTION_DOWN so ScrollView / BottomSheet never steal drags
+ * - Tap opens numeric entry; double-tap resets to default
  */
 class RotaryKnobView(context: Context) : View(context) {
     var label: String = ""
@@ -43,11 +45,18 @@ class RotaryKnobView(context: Context) : View(context) {
     private val dp = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
+    private var dialCx = 0f
+    private var dialCy = 0f
+    private var dialCapR = 24f
     private var downX = 0f
     private var downY = 0f
+    private var lastX = 0f
     private var lastY = 0f
+    private var lastAngle = 0.0
     private var dragging = false
+    private var rotaryMode = false
     private var inDetent = false
+    private var lastHapticStep = -1
     private var lastTapMs = 0L
     private var pendingSingleTap: Runnable? = null
 
@@ -123,6 +132,9 @@ class RotaryKnobView(context: Context) : View(context) {
         val cy = topSpace + availH * 0.5f
         val arcR = (dialDia * 0.5f - 4f * dp).coerceAtLeast(14f * dp)
         val capR = (arcR - 6.5f * dp).coerceAtLeast(10f * dp)
+        dialCx = cx
+        dialCy = cy
+        dialCapR = capR
 
         // Top label
         labelPaint.color = Palette.SECONDARY
@@ -195,25 +207,64 @@ class RotaryKnobView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
+                lastX = event.x
                 lastY = event.y
+                lastAngle = atan2((event.y - dialCy).toDouble(), (event.x - dialCx).toDouble())
                 dragging = false
+                rotaryMode = false
                 inDetent = detentNorm?.let { abs(normalized - it) < 0.01f } ?: false
+                lastHapticStep = (normalized * 24f).roundToInt()
+                parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!dragging && hypot(event.x - downX, event.y - downY) > touchSlop) {
+                if (!dragging && hypot(event.x - downX, event.y - downY) > touchSlop * 0.65f) {
                     dragging = true
                     pendingSingleTap?.let { removeCallbacks(it) }
                     pendingSingleTap = null
                     parent?.requestDisallowInterceptTouchEvent(true)
+                    // Decide between natural circular spin vs straight linear swipe from initial motion
+                    val rx = event.x - dialCx
+                    val ry = event.y - dialCy
+                    val r = hypot(rx, ry)
+                    val mvx = event.x - downX
+                    val mvy = event.y - downY
+                    val tangential = abs(rx * mvy - ry * mvx)
+                    val radial = abs(rx * mvx + ry * mvy)
+                    rotaryMode = (r >= dialCapR * 0.55f) && (tangential >= radial * 0.65f)
+                    lastX = event.x
+                    lastY = event.y
+                    lastAngle = atan2((event.y - dialCy).toDouble(), (event.x - dialCx).toDouble())
                     invalidate()
                 }
                 if (dragging) {
-                    val dy = event.y - lastY
-                    lastY = event.y
-                    var next = (normalized - dy / (210f * dp)).coerceIn(0f, 1f)
+                    val deltaNorm = if (rotaryMode) {
+                        val r = hypot(event.x - dialCx, event.y - dialCy)
+                        val curAngle = atan2((event.y - dialCy).toDouble(), (event.x - dialCx).toDouble())
+                        var dAng = curAngle - lastAngle
+                        while (dAng > PI) dAng -= 2.0 * PI
+                        while (dAng < -PI) dAng += 2.0 * PI
+                        lastAngle = curAngle
+                        val dx = event.x - lastX
+                        val dy = event.y - lastY
+                        lastX = event.x
+                        lastY = event.y
+                        if (r >= 14f * dp) {
+                            (dAng * (180.0 / PI) / 270.0).toFloat()
+                        } else {
+                            (dx * 0.65f - dy) / (180f * dp)
+                        }
+                    } else {
+                        val dx = event.x - lastX
+                        val dy = event.y - lastY
+                        lastX = event.x
+                        lastY = event.y
+                        (dx * 0.65f - dy) / (180f * dp)
+                    }
+
+                    var next = (normalized + deltaNorm).coerceIn(0f, 1f)
                     val det = detentNorm
-                    if (det != null && abs(next - det) <= 0.022f) {
+                    if (det != null && abs(next - det) <= 0.020f) {
                         next = det
                         if (!inDetent) {
                             inDetent = true
@@ -223,7 +274,13 @@ class RotaryKnobView(context: Context) : View(context) {
                         inDetent = false
                     }
                     if (abs(next - normalized) >= 0.0005f) {
+                        val prev = normalized
                         normalized = next
+                        val step = (normalized * 24f).roundToInt()
+                        if (step != lastHapticStep || (next == 0f && prev > 0f) || (next == 1f && prev < 1f)) {
+                            lastHapticStep = step
+                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        }
                         onNormalizedChange?.invoke(normalized, false)
                     }
                 }

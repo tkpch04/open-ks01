@@ -32,18 +32,35 @@ internal fun MainActivity.renderDacOledTab() {
     })
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("Max Volume", "$maxVol%") {
-        showRangeSheet("Max Volume", maxVol, 10, 100, { "$it%" }) { v ->
-            maxVol = v; updateVolumeRow(); sendVolCfgAsync(); renderCurrentTab()
+    tabContent.addView(makeInlineSlideRow(
+        "Max Volume", maxVol, 10, 100, { "$it%" },
+        onLiveChange = { v, fin ->
+            maxVol = v
+            if (startupVol > maxVol) startupVol = maxVol
+            updateVolumeRow()
+            sendVolCfgAsync()
+            if (fin) renderCurrentTab()
+        },
+        onTap = {
+            showRangeSheet("Max Volume", maxVol, 10, 100, { "$it%" }) { v ->
+                maxVol = v; updateVolumeRow(); sendVolCfgAsync(); renderCurrentTab()
+            }
         }
-    })
+    ))
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("Startup Volume", "$startupVol%") {
-        showRangeSheet("Startup Volume", startupVol, 0, maxVol, { "$it%" }) { v ->
-            startupVol = v; sendVolCfgAsync(); renderCurrentTab()
+    tabContent.addView(makeInlineSlideRow(
+        "Startup Volume", startupVol, 0, maxVol, { "$it%" },
+        onLiveChange = { v, _ ->
+            startupVol = v
+            sendVolCfgAsync()
+        },
+        onTap = {
+            showRangeSheet("Startup Volume", startupVol, 0, maxVol, { "$it%" }) { v ->
+                startupVol = v; sendVolCfgAsync(); renderCurrentTab()
+            }
         }
-    })
+    ))
     tabContent.addView(makeHairline())
 
     tabContent.addView(makeSwitchRow("Soft Volume Ramp", softRamp) { c ->
@@ -62,11 +79,18 @@ internal fun MainActivity.renderDacOledTab() {
     })
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("DPLL Bandwidth", "$dpllBw") {
-        showRangeSheet("DPLL Bandwidth", dpllBw, 0, 15, { "$it" }) { v ->
-            dpllBw = v; sendDacAsync(); renderCurrentTab()
+    tabContent.addView(makeInlineSlideRow(
+        "DPLL Bandwidth", dpllBw, 0, 15, { "$it" },
+        onLiveChange = { v, _ ->
+            dpllBw = v
+            sendDacAsync()
+        },
+        onTap = {
+            showRangeSheet("DPLL Bandwidth", dpllBw, 0, 15, { "$it" }) { v ->
+                dpllBw = v; sendDacAsync(); renderCurrentTab()
+            }
         }
-    })
+    ))
     tabContent.addView(makeHairline())
 
     tabContent.addView(makeSwitchRow("Anti-Standby", antiStandby) { c ->
@@ -88,11 +112,18 @@ internal fun MainActivity.renderDacOledTab() {
                 }
             })
             tabContent.addView(makeHairline())
-            tabContent.addView(makeValueRow("${tiers[t]} DPLL", "${profDpll[t]}") {
-                showRangeSheet("${tiers[t]} DPLL", profDpll[t], 0, 15, { "$it" }) { v ->
-                    profDpll[t] = v; sendExtDspAsync(); renderCurrentTab()
+            tabContent.addView(makeInlineSlideRow(
+                "${tiers[t]} DPLL", profDpll[t], 0, 15, { "$it" },
+                onLiveChange = { v, _ ->
+                    profDpll[t] = v
+                    sendExtDspAsync()
+                },
+                onTap = {
+                    showRangeSheet("${tiers[t]} DPLL", profDpll[t], 0, 15, { "$it" }) { v ->
+                        profDpll[t] = v; sendExtDspAsync(); renderCurrentTab()
+                    }
                 }
-            })
+            ))
             tabContent.addView(makeHairline())
         }
     }
@@ -181,18 +212,32 @@ internal fun MainActivity.renderDacOledTab() {
     })
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("Brightness", "$oledBrightness / 255") {
-        showRangeSheet("Brightness", oledBrightness, 10, 255, { "$it / 255" }) { v ->
-            oledBrightness = v; sendOledAsync(); renderCurrentTab()
+    tabContent.addView(makeInlineSlideRow(
+        "Brightness", oledBrightness, 10, 255, { "$it / 255" },
+        onLiveChange = { v, _ ->
+            oledBrightness = v
+            sendOledAsync()
+        },
+        onTap = {
+            showRangeSheet("Brightness", oledBrightness, 10, 255, { "$it / 255" }) { v ->
+                oledBrightness = v; sendOledAsync(); renderCurrentTab()
+            }
         }
-    })
+    ))
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("Timeout", if (oledTimeout == 0) "Never" else "${oledTimeout}s") {
-        showRangeSheet("OLED Timeout", oledTimeout, 0, 120, { if (it == 0) "Never" else "${it}s" }) { v ->
-            oledTimeout = v; sendOledAsync(); renderCurrentTab()
+    tabContent.addView(makeInlineSlideRow(
+        "Timeout", oledTimeout, 0, 120, { if (it == 0) "Never" else "${it}s" },
+        onLiveChange = { v, _ ->
+            oledTimeout = v
+            sendOledAsync()
+        },
+        onTap = {
+            showRangeSheet("OLED Timeout", oledTimeout, 0, 120, { if (it == 0) "Never" else "${it}s" }) { v ->
+                oledTimeout = v; sendOledAsync(); renderCurrentTab()
+            }
         }
-    })
+    ))
     tabContent.addView(makeHairline())
 
     tabContent.addView(makeSwitchRow("Flip 180", oledFlip) { c ->

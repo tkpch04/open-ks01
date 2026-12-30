@@ -124,21 +124,53 @@ internal fun MainActivity.renderButtonsTab() {
         tabContent.addView(makeHairline())
     }
 
-    // Appearance: theme mode, accent color, high contrast
+    // Appearance: theme mode, custom color pickers, accent color, high contrast
     tabContent.addView(makeSectionLabel("Appearance"))
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("Color Mode", Palette.themeModes[Palette.mode]) {
+    val modeLabel = if (Palette.mode == 4) "Custom (${Palette.hex(Palette.customBg)})" else Palette.themeModes[Palette.mode]
+    tabContent.addView(makeValueRow("Color Mode", modeLabel) {
         showChoiceSheet("Color Mode", Palette.themeModes, Palette.mode) { pos ->
-            Palette.save(this, pos, Palette.accentIdx, Palette.highContrast)
+            if (pos == 4) {
+                showColorPickerSheet("Custom Background Color", Palette.customBg) { picked ->
+                    Palette.save(this, 4, Palette.accentIdx, Palette.highContrast, customBgColor = picked)
+                    recreate()
+                }
+            } else {
+                Palette.save(this, pos, Palette.accentIdx, Palette.highContrast)
+                recreate()
+            }
+        }
+    })
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Custom Background Picker", Palette.hex(Palette.BG)) {
+        showColorPickerSheet("Custom Background Color", Palette.BG) { picked ->
+            Palette.save(this, 4, Palette.accentIdx, Palette.highContrast, customBgColor = picked)
             recreate()
         }
     })
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("Accent Color", Palette.accentNames[Palette.accentIdx], accentValue = true) {
+    val accLabel = if (Palette.accentIdx == 6) "Custom (${Palette.hex(Palette.customAccent)})" else Palette.accentNames[Palette.accentIdx]
+    tabContent.addView(makeValueRow("Accent Color", accLabel, accentValue = true) {
         showChoiceSheet("Accent Color", Palette.accentNames, Palette.accentIdx) { pos ->
-            Palette.save(this, Palette.mode, pos, Palette.highContrast)
+            if (pos == 6) {
+                showColorPickerSheet("Custom Accent Color", Palette.customAccent) { picked ->
+                    Palette.save(this, Palette.mode, 6, Palette.highContrast, customAccentColor = picked)
+                    recreate()
+                }
+            } else {
+                Palette.save(this, Palette.mode, pos, Palette.highContrast)
+                recreate()
+            }
+        }
+    })
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Custom Accent Picker", Palette.hex(Palette.ACCENT), accentValue = true) {
+        showColorPickerSheet("Custom Accent Color", Palette.ACCENT) { picked ->
+            Palette.save(this, Palette.mode, 6, Palette.highContrast, customAccentColor = picked)
             recreate()
         }
     })

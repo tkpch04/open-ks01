@@ -10,13 +10,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.hardware.usb.UsbManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class Ks01Service : Service() {
     companion object {
@@ -51,12 +55,70 @@ class Ks01Service : Service() {
         fun refreshNotification() {
             runningInstance?.updateNotification()
         }
+
+        fun syncPhoneVolumeFromApp(context: Context, pct: Int, muted: Boolean) {
+            try {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val target = if (muted) 0 else (pct * max / 100f).roundToInt().coerceIn(0, max)
+                runningInstance?.recordOsVol(pct, muted)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var hid: Ks01UsbHid
     private lateinit var nm: NotificationManager
+    private lateinit var am: AudioManager
     @Volatile private var wasConnected = false
+    @Volatile private var lastOsPct = -1
+    @Volatile private var lastOsMuted = false
+
+    fun recordOsVol(pct: Int, muted: Boolean) {
+        lastOsPct = pct
+        lastOsMuted = muted
+    }
+
+    private fun handleOsVolumeChanged() {
+        val st = latestStatus ?: return
+        if (st.volMode != 0 || !hid.isConnected) return
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val muted = cur == 0 || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC))
+        val pct = if (muted) 0 else (cur * 100f / max).roundToInt().coerceIn(0, st.maxVolPct)
+        if (pct == lastOsPct && muted == lastOsMuted) return
+        lastOsPct = pct
+        lastOsMuted = muted
+        usbExec.execute {
+            if (!hid.isConnected) return@execute
+            hid.setHwVolume(pct, if (muted) 1 else 0)
+            val updated = hid.getStatus()
+            if (updated != null) {
+                latestStatus = updated
+                mainHandler.post {
+                    statusListener?.invoke(updated)
+                    updateNotification()
+                }
+            }
+        }
+    }
+
+    private val volReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+            if (stream == -1 || stream == AudioManager.STREAM_MUSIC) {
+                handleOsVolumeChanged()
+            }
+        }
+    }
+
+    private val volObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean) {
+            handleOsVolumeChanged()
+        }
+    }
 
     private val detachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -86,7 +148,14 @@ class Ks01Service : Service() {
                     }
                     val st = hid.getStatus()
                     if (st != null) {
+                        val wasNull = latestStatus == null
                         latestStatus = st
+                        if (wasNull) {
+                            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            lastOsMuted = cur == 0
+                            lastOsPct = (cur * 100f / max).roundToInt().coerceIn(0, st.maxVolPct)
+                        }
                         mainHandler.post {
                             statusListener?.invoke(st)
                             updateNotification()
@@ -112,6 +181,7 @@ class Ks01Service : Service() {
         runningInstance = this
         hid = Ks01UsbHid.shared(this)
         nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         ensureChannel()
 
         val f = IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -120,6 +190,13 @@ class Ks01Service : Service() {
         } else {
             registerReceiver(detachReceiver, f)
         }
+        val vf = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(volReceiver, vf, RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(volReceiver, vf)
+        }
+        contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, volObserver)
 
         val notif = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -146,6 +223,8 @@ class Ks01Service : Service() {
         runningInstance = null
         mainHandler.removeCallbacks(pollTask)
         try { unregisterReceiver(detachReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(volReceiver) } catch (_: Exception) {}
+        try { contentResolver.unregisterContentObserver(volObserver) } catch (_: Exception) {}
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

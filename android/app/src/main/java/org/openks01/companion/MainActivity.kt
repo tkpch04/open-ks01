@@ -177,8 +177,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("current_tab", currentTab)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        currentTab = savedInstanceState?.getInt("current_tab", 0)?.coerceIn(0, 3) ?: 0
         Palette.load(this)
         hid = Ks01UsbHid.shared(this)
         visibleBands = getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE)
@@ -586,6 +592,7 @@ class MainActivity : AppCompatActivity() {
                     val now = System.currentTimeMillis()
                     if (now - lastVolSendMs >= 30L) {
                         lastVolSendMs = now
+                        if (volMode == 0) Ks01Service.syncPhoneVolumeFromApp(this@MainActivity, p, false)
                         Ks01Service.usbExec.execute { hid.setHwVolume(p, 0) }
                     }
                 }
@@ -593,6 +600,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     draggingVol = false
                     val p = sb?.progress ?: hwVolPct
+                    if (volMode == 0) Ks01Service.syncPhoneVolumeFromApp(this@MainActivity, p, false)
                     Ks01Service.usbExec.execute {
                         hid.setHwVolume(p, 0)
                         Ks01Service.refreshNotification()
@@ -629,6 +637,7 @@ class MainActivity : AppCompatActivity() {
                 updateVolumeRow()
                 val v = hwVolPct
                 val m = if (hwMuted) 1 else 0
+                if (volMode == 0) Ks01Service.syncPhoneVolumeFromApp(this@MainActivity, v, hwMuted)
                 Ks01Service.usbExec.execute {
                     hid.setHwVolume(v, m)
                     Ks01Service.refreshNotification()

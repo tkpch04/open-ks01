@@ -26,8 +26,8 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 object Palette {
-    val themeModes = arrayOf("OLED Black", "Charcoal", "Slate", "Paper Light")
-    val accentNames = arrayOf("Amber", "Cyan", "Emerald", "Coral", "Violet", "Silver")
+    val themeModes = arrayOf("OLED Black", "Charcoal", "Slate", "Paper Light", "Custom")
+    val accentNames = arrayOf("Amber", "Cyan", "Emerald", "Coral", "Violet", "Silver", "Custom")
     private val accentInts = intArrayOf(
         Color.parseColor("#FFB000"),
         Color.parseColor("#38BDF8"),
@@ -48,10 +48,25 @@ object Palette {
     var mode = 0
     var accentIdx = 0
     var highContrast = false
-    val isLight: Boolean get() = mode == 3
+    var customBg = Color.parseColor("#0D1117")
+    var customAccent = Color.parseColor("#FFB000")
+    var isLight: Boolean = false
+        private set
+
+    fun hex(color: Int): String = "#%06X".format(color and 0xFFFFFF)
+
+    private fun mix(c1: Int, c2: Int, t: Float): Int {
+        val k = t.coerceIn(0f, 1f)
+        val r = (Color.red(c1) + (Color.red(c2) - Color.red(c1)) * k).roundToInt().coerceIn(0, 255)
+        val g = (Color.green(c1) + (Color.green(c2) - Color.green(c1)) * k).roundToInt().coerceIn(0, 255)
+        val b = (Color.blue(c1) + (Color.blue(c2) - Color.blue(c1)) * k).roundToInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
 
     fun load(ctx: Context) {
         val sp = ctx.getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE)
+        customBg = sp.getInt("custom_bg", Color.parseColor("#0D1117"))
+        customAccent = sp.getInt("custom_accent", Color.parseColor("#FFB000"))
         apply(
             sp.getInt("theme_mode", 0),
             sp.getInt("theme_accent", 0),
@@ -59,40 +74,67 @@ object Palette {
         )
     }
 
-    fun save(ctx: Context, mode: Int, accentIdx: Int, highContrast: Boolean) {
+    fun save(
+        ctx: Context,
+        mode: Int,
+        accentIdx: Int,
+        highContrast: Boolean,
+        customBgColor: Int = customBg,
+        customAccentColor: Int = customAccent
+    ) {
+        customBg = customBgColor or (0xFF shl 24)
+        customAccent = customAccentColor or (0xFF shl 24)
         ctx.getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE).edit()
-            .putInt("theme_mode", mode.coerceIn(0, 3))
-            .putInt("theme_accent", accentIdx.coerceIn(0, accentInts.lastIndex))
+            .putInt("theme_mode", mode.coerceIn(0, themeModes.lastIndex))
+            .putInt("theme_accent", accentIdx.coerceIn(0, accentNames.lastIndex))
             .putBoolean("high_contrast", highContrast)
+            .putInt("custom_bg", customBg)
+            .putInt("custom_accent", customAccent)
             .apply()
         apply(mode, accentIdx, highContrast)
     }
 
     fun apply(mode: Int, accentIdx: Int, highContrast: Boolean) {
-        this.mode = mode.coerceIn(0, 3)
-        this.accentIdx = accentIdx.coerceIn(0, accentInts.lastIndex)
+        this.mode = mode.coerceIn(0, themeModes.lastIndex)
+        this.accentIdx = accentIdx.coerceIn(0, accentNames.lastIndex)
         this.highContrast = highContrast
-        val isLight = this.mode == 3
         when (this.mode) {
             1 -> {
+                isLight = false
                 BG = Color.parseColor("#101216"); SURFACE = Color.parseColor("#1A1D24")
                 SURFACE_ALT = Color.parseColor("#232732"); HAIRLINE = Color.parseColor("#2F3543")
                 TEXT = Color.parseColor("#EEF0F4"); SECONDARY = Color.parseColor("#98A2B3")
                 MUTED_DIM = Color.parseColor("#555E70")
             }
             2 -> {
+                isLight = false
                 BG = Color.parseColor("#1A1D24"); SURFACE = Color.parseColor("#242832")
                 SURFACE_ALT = Color.parseColor("#2E3442"); HAIRLINE = Color.parseColor("#3B4252")
                 TEXT = Color.parseColor("#F2F4F8"); SECONDARY = Color.parseColor("#A6B0C2")
                 MUTED_DIM = Color.parseColor("#616B7E")
             }
             3 -> {
+                isLight = true
                 BG = Color.parseColor("#ECEBE7"); SURFACE = Color.parseColor("#FAFAF8")
                 SURFACE_ALT = Color.parseColor("#EEEDE9"); HAIRLINE = Color.parseColor("#D5D3CD")
                 TEXT = Color.parseColor("#1A1A1A"); SECONDARY = Color.parseColor("#5F5E5A")
                 MUTED_DIM = Color.parseColor("#96948E")
             }
+            4 -> {
+                BG = customBg or (0xFF shl 24)
+                val lum = luminance(BG)
+                isLight = lum > 0.32
+                val lift = if (isLight) Color.WHITE else Color.WHITE
+                val drop = Color.BLACK
+                SURFACE = if (isLight) mix(BG, lift, 0.55f) else mix(BG, lift, 0.08f)
+                SURFACE_ALT = if (isLight) mix(BG, drop, 0.06f) else mix(BG, lift, 0.14f)
+                HAIRLINE = if (isLight) mix(BG, drop, 0.18f) else mix(BG, lift, 0.20f)
+                TEXT = readable(if (isLight) Color.parseColor("#161618") else Color.parseColor("#F2F2F5"), BG, 7.0)
+                SECONDARY = readable(if (isLight) mix(TEXT, BG, 0.35f) else mix(TEXT, BG, 0.35f), BG, 4.5)
+                MUTED_DIM = mix(SECONDARY, BG, 0.40f)
+            }
             else -> {
+                isLight = false
                 BG = Color.parseColor("#000000"); SURFACE = Color.parseColor("#121316")
                 SURFACE_ALT = Color.parseColor("#1C1E24"); HAIRLINE = Color.parseColor("#272A32")
                 TEXT = Color.parseColor("#EDEDED"); SECONDARY = Color.parseColor("#9499A6")
@@ -103,7 +145,7 @@ object Palette {
             HAIRLINE = if (isLight) Color.parseColor("#404044") else Color.parseColor("#6E6E76")
             SECONDARY = if (isLight) Color.parseColor("#222226") else Color.parseColor("#C8C8CE")
         }
-        ACCENT = accentInts[this.accentIdx]
+        ACCENT = if (this.accentIdx >= accentInts.size) customAccent else accentInts[this.accentIdx]
     }
 
     fun withAlpha(color: Int, alpha: Int): Int =
@@ -238,6 +280,355 @@ fun Context.makeValueRow(
             ellipsize = TextUtils.TruncateAt.END
         })
     }
+}
+
+/**
+ * Clean value row that turns into a live inline horizontal slider on touch-hold or horizontal drag,
+ * with a fading accent highlight fill that appears only while interacting. Tap still opens onTap.
+ */
+fun Context.makeInlineSlideRow(
+    label: String,
+    initialValue: Int,
+    minVal: Int,
+    maxVal: Int,
+    fmt: (Int) -> String,
+    onLiveChange: (value: Int, finished: Boolean) -> Unit,
+    onTap: () -> Unit
+): android.widget.FrameLayout {
+    val span = (maxVal - minVal).coerceAtLeast(1)
+    var curVal = initialValue.coerceIn(minVal, maxVal)
+    val touchSlop = android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+
+    val root = android.widget.FrameLayout(this).apply {
+        minimumHeight = dp(48)
+        setBackgroundColor(Palette.BG)
+    }
+
+    // Fading slider highlight fill + leading accent bar (hidden at rest, fades in on interaction)
+    var highlightFrac = (curVal - minVal).toFloat() / span.toFloat()
+    val highlightFill = View(this).apply {
+        alpha = 0f
+        background = object : android.graphics.drawable.Drawable() {
+            private val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.FILL
+            }
+            private val edgePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.FILL
+            }
+            override fun draw(canvas: android.graphics.Canvas) {
+                val b = bounds
+                if (b.width() <= 0 || b.height() <= 0) return
+                val fw = (b.width() * highlightFrac.coerceIn(0f, 1f))
+                fillPaint.color = Palette.withAlpha(Palette.ACCENT, if (Palette.isLight) 42 else 52)
+                canvas.drawRect(0f, 0f, fw, b.height().toFloat(), fillPaint)
+                if (fw > 2f) {
+                    edgePaint.color = Palette.ACCENT
+                    val edgeW = dp(2).toFloat()
+                    canvas.drawRect((fw - edgeW).coerceAtLeast(0f), 0f, fw, b.height().toFloat(), edgePaint)
+                }
+            }
+            override fun setAlpha(a: Int) {}
+            override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+        }
+    }
+    root.addView(highlightFill, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(48)
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+    }
+    val labelTv = TextView(this).apply {
+        text = label
+        textSize = 14f
+        typeface = Typeface.SANS_SERIF
+        setTextColor(Palette.TEXT)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    val valTv = TextView(this).apply {
+        text = fmt(curVal)
+        textSize = 14f
+        applyTabular(bold = false)
+        setTextColor(Palette.SECONDARY)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    row.addView(labelTv, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(12) })
+    row.addView(valTv)
+    root.addView(row, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_VERTICAL))
+
+    var downX = 0f
+    var downY = 0f
+    var startVal = curVal
+    var sliding = false
+    var verticalScroll = false
+    var lastSendMs = 0L
+    var holdRunnable: Runnable? = null
+
+    fun showHighlight(show: Boolean) {
+        highlightFill.animate().cancel()
+        highlightFill.animate()
+            .alpha(if (show) 1f else 0f)
+            .setDuration(if (show) 130L else 220L)
+            .start()
+        valTv.applyTabular(bold = show)
+        valTv.setTextColor(if (show) Palette.readable(Palette.ACCENT, Palette.BG) else Palette.SECONDARY)
+    }
+
+    fun engageSlide(view: View) {
+        if (sliding) return
+        sliding = true
+        view.parent?.requestDisallowInterceptTouchEvent(true)
+        view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        highlightFill.invalidate()
+        showHighlight(true)
+    }
+
+    root.setOnTouchListener { v, ev ->
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                startVal = curVal
+                sliding = false
+                verticalScroll = false
+                val r = Runnable {
+                    if (!verticalScroll && !sliding) {
+                        engageSlide(v)
+                    }
+                }
+                holdRunnable = r
+                v.postDelayed(r, 170L)
+                true
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                val dx = ev.x - downX
+                val dy = ev.y - downY
+                if (!sliding && !verticalScroll) {
+                    if (kotlin.math.abs(dx) > touchSlop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.15f) {
+                        holdRunnable?.let { v.removeCallbacks(it) }
+                        holdRunnable = null
+                        engageSlide(v)
+                        downX = ev.x
+                        startVal = curVal
+                    } else if (kotlin.math.abs(dy) > touchSlop && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.15f) {
+                        holdRunnable?.let { v.removeCallbacks(it) }
+                        holdRunnable = null
+                        verticalScroll = true
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                        return@setOnTouchListener false
+                    }
+                }
+                if (sliding) {
+                    val trackW = (v.width - dp(32)).coerceAtLeast(dp(120)).toFloat()
+                    val deltaFrac = (ev.x - downX) / trackW
+                    val next = (startVal + (deltaFrac * span).roundToInt()).coerceIn(minVal, maxVal)
+                    if (next != curVal) {
+                        curVal = next
+                        highlightFrac = (curVal - minVal).toFloat() / span.toFloat()
+                        highlightFill.invalidate()
+                        valTv.text = fmt(curVal)
+                        val now = System.currentTimeMillis()
+                        if (now - lastSendMs >= 32L) {
+                            lastSendMs = now
+                            onLiveChange(curVal, false)
+                        }
+                    }
+                }
+                true
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                holdRunnable?.let { v.removeCallbacks(it) }
+                holdRunnable = null
+                v.parent?.requestDisallowInterceptTouchEvent(false)
+                if (sliding) {
+                    sliding = false
+                    showHighlight(false)
+                    onLiveChange(curVal, true)
+                } else if (!verticalScroll && ev.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                    v.performClick()
+                    onTap()
+                }
+                true
+            }
+            else -> false
+        }
+    }
+    return root
+}
+
+fun Context.showColorPickerSheet(
+    title: String,
+    initialColor: Int,
+    onApply: (Int) -> Unit
+) {
+    val hsv = FloatArray(3)
+    Color.colorToHSV(initialColor, hsv)
+    var curColor = initialColor or (0xFF shl 24)
+    val dlg = BottomSheetDialog(this)
+
+    val root = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundedBox(Palette.SURFACE, Palette.HAIRLINE, radiusDp = 20)
+        setPadding(dp(18), dp(16), dp(18), dp(22))
+    }
+
+    val headerRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    headerRow.addView(TextView(this).apply {
+        text = title.uppercase()
+        textSize = 11.5f
+        letterSpacing = 0.08f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(Palette.SECONDARY)
+    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+
+    val previewDot = View(this).apply {
+        background = roundedBox(curColor, Palette.HAIRLINE, radiusDp = 8)
+    }
+    headerRow.addView(previewDot, LinearLayout.LayoutParams(dp(34), dp(24)).apply { rightMargin = dp(10) })
+
+    val hexInput = EditText(this).apply {
+        setText(Palette.hex(curColor))
+        textSize = 13f
+        applyTabular(bold = true)
+        setTextColor(Palette.TEXT)
+        background = flatBox(Palette.SURFACE_ALT, Palette.HAIRLINE, radiusDp = 8)
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        isSingleLine = true
+    }
+    headerRow.addView(hexInput, LinearLayout.LayoutParams(dp(96), WRAP_CONTENT))
+    root.addView(headerRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(14) })
+
+    var updatingHex = false
+    lateinit var svBox: View
+    lateinit var hueBar: View
+
+    fun syncUiFromHsv(updateEdit: Boolean = true) {
+        curColor = Color.HSVToColor(hsv)
+        previewDot.background = roundedBox(curColor, Palette.HAIRLINE, radiusDp = 8)
+        if (updateEdit) {
+            updatingHex = true
+            hexInput.setText(Palette.hex(curColor))
+            hexInput.setSelection(hexInput.text.length)
+            updatingHex = false
+        }
+        svBox.invalidate()
+        hueBar.invalidate()
+    }
+
+    // 2D Saturation / Value square
+    svBox = object : View(this) {
+        private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+        }
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val pureHue = Color.HSVToColor(floatArrayOf(hsv[0], 1f, 1f))
+            p.shader = android.graphics.LinearGradient(0f, 0f, w, 0f, Color.WHITE, pureHue, android.graphics.Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, 0f, w, h, p)
+            p.shader = android.graphics.LinearGradient(0f, 0f, 0f, h, Color.TRANSPARENT, Color.BLACK, android.graphics.Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, 0f, w, h, p)
+            p.shader = null
+            val px = hsv[1].coerceIn(0f, 1f) * w
+            val py = (1f - hsv[2].coerceIn(0f, 1f)) * h
+            ring.color = Color.BLACK
+            canvas.drawCircle(px, py, dp(8).toFloat(), ring)
+            ring.color = Color.WHITE
+            canvas.drawCircle(px, py, dp(6).toFloat(), ring)
+        }
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            if (width > 0 && height > 0) {
+                hsv[1] = (ev.x / width.toFloat()).coerceIn(0f, 1f)
+                hsv[2] = (1f - ev.y / height.toFloat()).coerceIn(0f, 1f)
+                syncUiFromHsv()
+            }
+            return true
+        }
+    }
+    root.addView(svBox, LinearLayout.LayoutParams(MATCH_PARENT, dp(170)).apply { bottomMargin = dp(12) })
+
+    // 360-deg Rainbow Hue bar
+    hueBar = object : View(this) {
+        private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val bar = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            color = Color.WHITE
+        }
+        private val rainbow = intArrayOf(
+            Color.RED, Color.YELLOW, Color.GREEN, Color.CYAN, Color.BLUE, Color.MAGENTA, Color.RED
+        )
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            p.shader = android.graphics.LinearGradient(0f, 0f, w, 0f, rainbow, null, android.graphics.Shader.TileMode.CLAMP)
+            canvas.drawRoundRect(0f, 0f, w, h, dp(8).toFloat(), dp(8).toFloat(), p)
+            p.shader = null
+            val hx = (hsv[0] / 360f).coerceIn(0f, 1f) * w
+            canvas.drawLine(hx, 0f, hx, h, bar)
+        }
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            if (width > 0) {
+                hsv[0] = ((ev.x / width.toFloat()).coerceIn(0f, 1f) * 360f) % 360f
+                syncUiFromHsv()
+            }
+            return true
+        }
+    }
+    root.addView(hueBar, LinearLayout.LayoutParams(MATCH_PARENT, dp(30)).apply { bottomMargin = dp(14) })
+
+    hexInput.addTextChangedListener(object : android.text.TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+        override fun afterTextChanged(s: android.text.Editable?) {
+            if (updatingHex) return
+            val raw = s?.toString()?.trim().orEmpty()
+            if (raw.matches(Regex("^#?[0-9A-Fa-f]{6}$"))) {
+                val parsed = try { Color.parseColor(if (raw.startsWith("#")) raw else "#$raw") } catch (_: Exception) { return }
+                Color.colorToHSV(parsed, hsv)
+                syncUiFromHsv(updateEdit = false)
+            }
+        }
+    })
+
+    val applyBtn = TextView(this).apply {
+        text = "APPLY COLOR"
+        textSize = 13f
+        letterSpacing = 0.06f
+        applyTabular(bold = true)
+        gravity = Gravity.CENTER
+        minimumHeight = dp(46)
+        background = pillBox(Palette.withAlpha(Palette.ACCENT, if (Palette.isLight) 38 else 46), Palette.ACCENT, strokeDp = 1)
+        setTextColor(Palette.readable(Palette.ACCENT, Palette.SURFACE))
+        setOnClickListener {
+            dlg.dismiss()
+            onApply(curColor)
+        }
+    }
+    root.addView(applyBtn, LinearLayout.LayoutParams(MATCH_PARENT, dp(46)))
+
+    dlg.setContentView(root)
+    dlg.window?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+        ?.setBackgroundColor(Color.TRANSPARENT)
+    dlg.show()
 }
 
 fun Context.makeSwitchRow(
