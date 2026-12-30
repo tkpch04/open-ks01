@@ -29,6 +29,10 @@ pub struct AppPrefs {
     pub custom_surface: Option<[u8; 3]>,
     pub custom_text: Option<[u8; 3]>,
     pub custom_accent: Option<[u8; 3]>,
+    pub minimize_to_tray: bool,
+    pub start_with_windows: bool,
+    pub auto_open_on_connect: bool,
+    pub backup_dir: String,
 }
 
 impl Default for AppPrefs {
@@ -43,6 +47,10 @@ impl Default for AppPrefs {
             custom_surface: None,
             custom_text: None,
             custom_accent: None,
+            minimize_to_tray: true,
+            start_with_windows: false,
+            auto_open_on_connect: true,
+            backup_dir: String::new(),
         }
     }
 }
@@ -102,6 +110,10 @@ impl AppPrefs {
                 "custom_surface" => p.custom_surface = parse_hex_rgb(v),
                 "custom_text" => p.custom_text = parse_hex_rgb(v),
                 "custom_accent" => p.custom_accent = parse_hex_rgb(v),
+                "minimize_to_tray" => p.minimize_to_tray = v.trim() == "1" || v.trim() == "true",
+                "start_with_windows" => p.start_with_windows = v.trim() == "1" || v.trim() == "true",
+                "auto_open_on_connect" => p.auto_open_on_connect = v.trim() == "1" || v.trim() == "true",
+                "backup_dir" => p.backup_dir = v.trim().to_string(),
                 _ => {}
             }
         }
@@ -121,6 +133,13 @@ impl AppPrefs {
         if let Some(c) = self.custom_surface { content.push_str(&format!("custom_surface={}\n", fmt_hex_rgb(c))); }
         if let Some(c) = self.custom_text { content.push_str(&format!("custom_text={}\n", fmt_hex_rgb(c))); }
         if let Some(c) = self.custom_accent { content.push_str(&format!("custom_accent={}\n", fmt_hex_rgb(c))); }
+        content.push_str(&format!(
+            "minimize_to_tray={}\nstart_with_windows={}\nauto_open_on_connect={}\nbackup_dir={}\n",
+            if self.minimize_to_tray { 1 } else { 0 },
+            if self.start_with_windows { 1 } else { 0 },
+            if self.auto_open_on_connect { 1 } else { 0 },
+            self.backup_dir.trim()
+        ));
         let _ = std::fs::write(Self::path(), content);
     }
 }

@@ -192,9 +192,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             crate::theme::dim(),
             "No KS01 or Bootloader HID devices found (tick 'Show all devices' to inspect other USB HIDs).",
         );
-        return;
-    }
-
+    } else {
     egui::Grid::new("hid_grid")
         .num_columns(6)
         .striped(true)
@@ -228,4 +226,99 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 ui.end_row();
             }
         });
+    }
+
+    ui.add_space(16.0);
+    ui.separator();
+    ui.add_space(8.0);
+    section_heading(ui, "Settings backup (for firmware updates)");
+    let active_dir = crate::backup::resolved_backup_dir(&app.prefs.backup_dir);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Folder").color(crate::theme::dim()));
+        ui.monospace(egui::RichText::new(active_dir.display().to_string()).size(12.0));
+        if ui.button("Choose Folder...").clicked() {
+            if let Some(dir) = crate::tray_win::pick_folder("Select OpenKS01 Backup Folder") {
+                app.prefs.backup_dir = dir;
+                app.prefs.save();
+            }
+        }
+        if ui.button("Open Folder").clicked() {
+            let _ = std::fs::create_dir_all(&active_dir);
+            let _ = std::process::Command::new("explorer").arg(&active_dir).spawn();
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Export All Settings").clicked() {
+            match crate::backup::export_all_settings(app, &active_dir) {
+                Ok(p) => {
+                    app.backup_ok = true;
+                    app.backup_status = format!("Saved backup: {}", p.display());
+                }
+                Err(e) => {
+                    app.backup_ok = false;
+                    app.backup_status = format!("Export failed: {e}");
+                }
+            }
+        }
+        if ui.button("Import Settings...").clicked() {
+            if let Some(p) = crate::ui::controls::pick_open_file(
+                "Import OpenKS01 Backup (.oksbak)",
+                &[("OpenKS01 Backup (*.oksbak)", "*.oksbak"), ("All Files (*.*)", "*.*")],
+            ) {
+                match crate::backup::import_all_settings(app, std::path::Path::new(&p)) {
+                    Ok(n) => {
+                        app.backup_ok = true;
+                        let tail = if app.hid.is_connected() { " Click Save Flash to store on DAC." } else { "" };
+                        app.backup_status = format!("Restored {n} settings from {p}.{tail}");
+                        crate::theme::apply_theme_cfg(
+                            ui.ctx(),
+                            app.prefs.theme_mode,
+                            app.prefs.theme_accent,
+                            app.prefs.high_contrast,
+                            app.prefs.custom_bg,
+                            app.prefs.custom_surface,
+                            app.prefs.custom_text,
+                            app.prefs.custom_accent,
+                        );
+                    }
+                    Err(e) => {
+                        app.backup_ok = false;
+                        app.backup_status = format!("Import failed: {e}");
+                    }
+                }
+            }
+        }
+    });
+    if !app.backup_status.is_empty() {
+        let col = if app.backup_ok { ok_col() } else { danger_col() };
+        ui.colored_label(col, &app.backup_status);
+    }
+
+    ui.add_space(16.0);
+    ui.separator();
+    ui.add_space(8.0);
+    section_heading(ui, "Desktop integration");
+    ui.horizontal_wrapped(|ui| {
+        if ui.checkbox(&mut app.prefs.minimize_to_tray, "Minimize to tray when closing").changed() {
+            app.prefs.save();
+        }
+        if ui.checkbox(&mut app.prefs.start_with_windows, "Start with Windows").changed() {
+            match crate::tray_win::set_start_with_windows(app.prefs.start_with_windows) {
+                Ok(()) => app.prefs.save(),
+                Err(e) => {
+                    app.prefs.start_with_windows = crate::tray_win::is_start_with_windows();
+                    app.backup_ok = false;
+                    app.backup_status = format!("Autostart error: {e}");
+                }
+            }
+        }
+        if ui.checkbox(&mut app.prefs.auto_open_on_connect, "Auto-open when KS01 connects").changed() {
+            app.prefs.save();
+        }
+        if ui.button("Hide to Tray").clicked() {
+            app.hidden_to_tray = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    });
 }

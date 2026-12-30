@@ -738,7 +738,7 @@ fn show_usb_readonly(app: &OpenKs01App, ui: &mut egui::Ui, hw: Option<&crate::hi
                     let mult = if st.sample_rate_hz >= 705_600 { 256 } else if st.sample_rate_hz >= 352_800 { 128 } else { 64 };
                     format!("DSD{mult} (DoP) / 1-bit")
                 }
-                Some(st) => format!("PCM {} / 32-bit", fmt_rate(st.sample_rate_hz)),
+                Some(st) => format!("PCM {} / {}-bit", fmt_rate(st.sample_rate_hz), app.stream_bit_depth),
                 None => "unknown".to_string(),
             };
             ui.label(egui::RichText::new(fmt).size(12.0).color(theme::text_on_surface()));

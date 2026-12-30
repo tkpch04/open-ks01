@@ -50,6 +50,7 @@ pub struct ExtStatus {
     pub dsp_load_peak_frames: Option<u16>,
     pub timing_us: Option<[u16; 4]>,
     pub thermal_flags: u8,
+    pub bit_depth: u8,
     pub level_valid: bool,
     pub level_dsd: bool,
     pub level_clip: bool,
@@ -444,6 +445,14 @@ impl Ks01HidClient {
             None
         };
         let thermal_flags = if r[2] >= 49 && n >= off + 47 { r[46] } else { 0 };
+        let bit_depth = if r[2] >= 51 && n >= off + 53 {
+            match r[52] {
+                1 | 16 | 24 | 32 => r[52],
+                _ => 32,
+            }
+        } else {
+            32
+        };
         let level_flags = if n >= off + 52 { r[51] } else { 0 };
         let level_valid = (level_flags & 0x01) != 0;
         let level_dsd = level_valid && (level_flags & 0x02) != 0;
@@ -468,6 +477,7 @@ impl Ks01HidClient {
             dsp_load_peak_frames,
             timing_us,
             thermal_flags,
+            bit_depth,
             level_valid,
             level_dsd,
             level_clip,

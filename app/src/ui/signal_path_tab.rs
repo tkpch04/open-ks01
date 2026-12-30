@@ -1086,7 +1086,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                     let mult = if st.sample_rate_hz >= 705_600 { 256 } else if st.sample_rate_hz >= 352_800 { 128 } else { 64 };
                     format!("DSD{mult} (DoP) / 1-bit")
                 } else {
-                    format!("PCM {} / 32-bit", fmt_rate_short(st.sample_rate_hz))
+                    format!("PCM {} / {}-bit", fmt_rate_short(st.sample_rate_hz), app.stream_bit_depth)
                 };
                 (fmt, format!("Overrun {} | Underrun {}", st.overrun_count, st.underrun_count))
             } else {

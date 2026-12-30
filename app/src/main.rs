@@ -2,6 +2,7 @@
 
 mod app;
 mod audio_win;
+mod backup;
 mod ekf;
 mod flasher;
 mod hid;
@@ -9,6 +10,7 @@ mod media_win;
 mod peq;
 mod rta;
 mod theme;
+mod tray_win;
 mod ui;
 mod updater;
 
@@ -27,18 +29,27 @@ fn load_window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 680.0])
             .with_min_inner_size([960.0, 540.0])
+            .with_visible(!start_minimized)
             .with_icon(load_window_icon()),
         ..Default::default()
     };
     eframe::run_native(
         "OpenKS01 - DSP, DAC & Firmware Control",
         options,
-        Box::new(|cc| {
-            let app = OpenKs01App::new();
+        Box::new(move |cc| {
+            let mut app = OpenKs01App::new();
+            app.prefs.start_with_windows = tray_win::is_start_with_windows();
+            app.hidden_to_tray = start_minimized;
+            let ctx_wake = cc.egui_ctx.clone();
+            tray_win::spawn_tray(
+                std::sync::Arc::clone(&app.tray_action),
+                std::sync::Arc::new(move || ctx_wake.request_repaint()),
+            );
             theme::apply_theme_cfg(
                 &cc.egui_ctx,
                 app.prefs.theme_mode,

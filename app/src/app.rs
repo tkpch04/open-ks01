@@ -120,6 +120,7 @@ pub struct OpenKs01App {
     pub dsp_load_peak_hold_at: Option<Instant>,
     pub timing_max_us: Option<[u16; 4]>,
     pub thermal_flags: u8,
+    pub stream_bit_depth: u8,
     pub dev_level_valid: bool,
     pub dev_level_dsd: bool,
     pub dev_level_clip: bool,
@@ -139,6 +140,11 @@ pub struct OpenKs01App {
     pub rta: crate::rta::RtaEngine,
     pub eq_graph_cache: ui::eq_graph::EqGraphCache,
     pub signal_path_state: ui::signal_path_tab::SignalPathState,
+    pub tray_action: Arc<Mutex<Option<crate::tray_win::TrayAction>>>,
+    pub hidden_to_tray: bool,
+    pub force_quit: bool,
+    pub backup_status: String,
+    pub backup_ok: bool,
 }
 
 impl OpenKs01App {
@@ -251,6 +257,7 @@ impl OpenKs01App {
             dsp_load_peak_hold_at: None,
             timing_max_us: None,
             thermal_flags: 0,
+            stream_bit_depth: 32,
             dev_level_valid: false,
             dev_level_dsd: false,
             dev_level_clip: false,
@@ -270,6 +277,11 @@ impl OpenKs01App {
             rta: crate::rta::RtaEngine::new(),
             eq_graph_cache: ui::eq_graph::EqGraphCache::default(),
             signal_path_state: ui::signal_path_tab::SignalPathState::new(),
+            tray_action: Arc::new(Mutex::new(None)),
+            hidden_to_tray: false,
+            force_quit: false,
+            backup_status: String::new(),
+            backup_ok: true,
         };
         app.refresh_saved_presets();
         app.sync_from_device();
@@ -401,6 +413,7 @@ impl OpenKs01App {
                 );
                 update_timing_max_us(&mut self.timing_max_us, ext.timing_us);
                 self.thermal_flags = ext.thermal_flags;
+                self.stream_bit_depth = ext.bit_depth;
                 self.dev_level_valid = ext.level_valid;
                 self.dev_level_dsd = ext.level_dsd;
                 self.dev_level_clip = ext.level_clip;
@@ -639,6 +652,13 @@ impl OpenKs01App {
                 self.last_reconnect_try = Instant::now();
                 if self.hid.try_auto_reconnect() {
                     self.sync_from_device();
+                    if self.prefs.auto_open_on_connect && self.hidden_to_tray {
+                        self.hidden_to_tray = false;
+                        crate::tray_win::show_main_window();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
                 }
             }
         } else {
@@ -661,9 +681,11 @@ impl OpenKs01App {
                     let prev_hold = self.dsp_load_peak_hold_pct;
                     let prev_tm = self.timing_max_us;
                     let prev_tf = self.thermal_flags;
+                    let prev_bd = self.stream_bit_depth;
                     self.dsp_load_avg_pct = ext.dsp_load_avg_pct;
                     self.dsp_load_peak_pct = ext.dsp_load_peak_pct;
                     self.thermal_flags = ext.thermal_flags;
+                    self.stream_bit_depth = ext.bit_depth;
                     if self.live_meters_supported == Some(false) {
                         self.dev_level_valid = ext.level_valid;
                         self.dev_level_dsd = ext.level_dsd;
@@ -683,6 +705,7 @@ impl OpenKs01App {
                         || self.dsp_load_peak_hold_pct != prev_hold
                         || self.timing_max_us != prev_tm
                         || self.thermal_flags != prev_tf
+                        || self.stream_bit_depth != prev_bd
                     {
                         ctx.request_repaint();
                     }
@@ -703,6 +726,27 @@ impl OpenKs01App {
 
 impl eframe::App for OpenKs01App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Ok(mut slot) = self.tray_action.lock() {
+            if let Some(act) = slot.take() {
+                match act {
+                    crate::tray_win::TrayAction::Show => {
+                        self.hidden_to_tray = false;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    crate::tray_win::TrayAction::Quit => {
+                        self.force_quit = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.prefs.minimize_to_tray && !self.force_quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hidden_to_tray = true;
+        }
         if !self.did_auto_size {
             if let Some(mon) = ctx.input(|i| i.viewport().monitor_size) {
                 self.did_auto_size = true;

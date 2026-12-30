@@ -112,9 +112,9 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                     };
                     format!("DSD{mult} (DoP) / 1-bit")
                 } else if st.sample_rate_hz >= 1000 {
-                    format!("PCM {:.1} kHz / 32-bit", st.sample_rate_hz as f32 / 1000.0)
+                    format!("PCM {:.1} kHz / {}-bit", st.sample_rate_hz as f32 / 1000.0, app.stream_bit_depth)
                 } else {
-                    format!("PCM {} Hz / 32-bit", st.sample_rate_hz)
+                    format!("PCM {} Hz / {}-bit", st.sample_rate_hz, app.stream_bit_depth)
                 };
                 let prefix = if is_live { "Live HW" } else { "Last HW (Demo Mode)" };
                 ui.label(egui::RichText::new(prefix).color(crate::theme::dim_on_surface()));
