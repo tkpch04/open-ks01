@@ -119,8 +119,23 @@ fn show_update_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
         return;
     }
 
+    let app_newer = updater::is_newer_version(&rel.tag, APP_VERSION);
+    let remote_fw = rel
+        .ekf_url
+        .as_deref()
+        .and_then(updater::parse_fw_ver_from_ekf_url);
+    let fw_only = !app_newer
+        && app.hid.is_connected()
+        && app.fw_version > 0
+        && remote_fw.map(|rv| rv > app.fw_version).unwrap_or(false);
+    let modal_title = if fw_only {
+        format!("Firmware Update: v{} -> v{}", app.fw_version, remote_fw.unwrap_or(0))
+    } else {
+        format!("Update Available: {}", rel.tag)
+    };
+
     let mut open = true;
-    egui::Window::new(format!("Update Available: {}", rel.tag))
+    egui::Window::new(modal_title)
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -135,16 +150,27 @@ fn show_update_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
                 .inner_margin(egui::Margin::same(16.0)),
         )
         .show(ctx, |ui| {
+            let header_line = if fw_only {
+                format!(
+                    "App: v{APP_VERSION} (up to date)  |  DAC Firmware: v{}  >  v{}",
+                    app.fw_version,
+                    remote_fw.unwrap_or(0)
+                )
+            } else {
+                format!("Installed: v{APP_VERSION}  >  Latest: {}", rel.tag)
+            };
             ui.label(
-                egui::RichText::new(format!("Installed: v{APP_VERSION}  >  Latest: {}", rel.tag))
+                egui::RichText::new(header_line)
                     .strong()
                     .color(crate::theme::text_on_surface()),
             );
             ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new("Download and install the latest Windows desktop app (auto-restarts) or download and flash the latest KS01 firmware (.ekf).")
-                    .color(crate::theme::dim_on_surface()),
-            );
+            let sub_line = if fw_only {
+                "Your desktop app is already up to date. Download and flash the newer KS01 firmware (.ekf) below."
+            } else {
+                "Download and install the latest Windows desktop app (auto-restarts) or download and flash the latest KS01 firmware (.ekf)."
+            };
+            ui.label(egui::RichText::new(sub_line).color(crate::theme::dim_on_surface()));
 
             if !rel.notes.is_empty() {
                 ui.add_space(8.0);
@@ -192,17 +218,19 @@ fn show_update_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
 
             ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
-                if let Some(exe_url) = rel.exe_url.clone() {
-                    let btn = egui::Button::new(
-                        egui::RichText::new(if busy { "Downloading..." } else { "Update & Relaunch App" })
-                            .strong()
-                            .color(crate::theme::accent_on_fill_surface()),
-                    )
-                    .fill(crate::theme::accent_fill())
-                    .stroke(Stroke::new(1.0_f32, crate::theme::accent()))
-                    .rounding(Rounding::same(2.0));
-                    if ui.add_enabled(!busy, btn).clicked() {
-                        app.start_app_self_update(rel.tag.clone(), exe_url);
+                if app_newer {
+                    if let Some(exe_url) = rel.exe_url.clone() {
+                        let btn = egui::Button::new(
+                            egui::RichText::new(if busy { "Downloading..." } else { "Update & Relaunch App" })
+                                .strong()
+                                .color(crate::theme::accent_on_fill_surface()),
+                        )
+                        .fill(crate::theme::accent_fill())
+                        .stroke(Stroke::new(1.0_f32, crate::theme::accent()))
+                        .rounding(Rounding::same(2.0));
+                        if ui.add_enabled(!busy, btn).clicked() {
+                            app.start_app_self_update(rel.tag.clone(), exe_url);
+                        }
                     }
                 }
 

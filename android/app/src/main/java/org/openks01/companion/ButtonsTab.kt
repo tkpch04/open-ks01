@@ -191,7 +191,7 @@ internal fun MainActivity.renderButtonsTab() {
     })
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("Check for Updates", "v${Updater.APP_VERSION}", accentValue = true) {
+    tabContent.addView(makeValueRow("Check for Updates", "v${Updater.currentVersion(this)}", accentValue = true) {
         Updater.checkInBackground(this, manual = true)
     })
     tabContent.addView(makeHairline())

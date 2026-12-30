@@ -35,8 +35,15 @@ data class ReleaseInfo(
 )
 
 object Updater {
-    const val APP_VERSION = "2.2.0"
+    const val APP_VERSION = "2.3.1"
     private const val GITHUB_REPO = "tkpch04/open-ks01"
+
+    fun currentVersion(context: Context): String = try {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: APP_VERSION
+    } catch (_: Exception) {
+        APP_VERSION
+    }
     private const val PREFS_NAME = "openks01_prefs"
     private const val KEY_HIDE_WELCOME = "hide_welcome_guide"
 
@@ -183,13 +190,20 @@ object Updater {
             }
             mainHandler.post {
                 if (activity.isFinishing || activity.isDestroyed) return@post
-                val appNewer = rel != null && isNewerVersion(rel.tag)
+                val curVer = currentVersion(activity)
+                val appNewer = rel != null && isNewerVersion(rel.tag, curVer)
                 val remoteFw = rel?.ekfUrl?.let { parseFwVerFromEkfUrl(it) }
                 val fwNewer = activity.fwVersion > 0 && remoteFw != null && remoteFw > activity.fwVersion
-                if (rel != null && (appNewer || fwNewer)) {
+                if (rel != null && appNewer) {
                     showUpdateDialog(activity, rel)
+                } else if (rel != null && fwNewer && manual) {
+                    Toast.makeText(
+                        activity,
+                        "App up to date (v$curVer). Firmware v$remoteFw available (flash via Windows app).",
+                        Toast.LENGTH_LONG
+                    ).show()
                 } else if (manual) {
-                    val msg = if (rel != null) "Up to date (v$APP_VERSION)" else "Update check failed (offline)"
+                    val msg = if (rel != null) "Up to date (v$curVer)" else "Update check failed (offline)"
                     Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
                 }
             }
@@ -245,7 +259,7 @@ object Updater {
         scroll.addView(wrap, MATCH_PARENT, WRAP_CONTENT)
 
         val dlg = AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("OpenKS01 v$APP_VERSION - Quick Guide")
+            .setTitle("OpenKS01 v${currentVersion(activity)} - Quick Guide")
             .setView(scroll)
             .setPositiveButton("Got It") { _, _ ->
                 setHideWelcome(activity, dontShow.isChecked)
@@ -268,7 +282,7 @@ object Updater {
             setPadding(dp(18), dp(14), dp(18), dp(10))
         }
         val subtitle = buildString {
-            append("Installed: v$APP_VERSION  >  Latest: ${rel.tag}\n\n")
+            append("Installed: v${currentVersion(activity)}  >  Latest: ${rel.tag}\n\n")
             append("Download and install the new Android APK directly")
             if (rel.ekfUrl != null) {
                 append(". This release also includes firmware (open_ks01.ekf) flashable via the Windows desktop app.")
