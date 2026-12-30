@@ -53,6 +53,7 @@ pub struct OpenKs01App {
     pub slots: [PresetSlot; NUM_SLOTS],
     pub prefs: AppPrefs,
     pub show_welcome_modal: bool,
+    pub show_keybinds_modal: bool,
     pub show_update_modal: bool,
     pub available_release: Option<ReleaseInfo>,
     pub update_state: Arc<Mutex<UpdateWorkerState>>,
@@ -198,6 +199,7 @@ impl OpenKs01App {
             slots,
             prefs,
             show_welcome_modal,
+            show_keybinds_modal: false,
             show_update_modal: false,
             available_release: None,
             update_state: Arc::new(Mutex::new(UpdateWorkerState::default())),
@@ -925,6 +927,13 @@ impl eframe::App for OpenKs01App {
                         .clicked()
                     {
                         self.show_welcome_modal = true;
+                    }
+                    if ui
+                        .button(egui::RichText::new("Keys").color(crate::theme::dim_on_surface()))
+                        .on_hover_text("Keyboard & Navigation Guide")
+                        .clicked()
+                    {
+                        self.show_keybinds_modal = !self.show_keybinds_modal;
                     }
                     if let Some(rel) = self.available_release.clone() {
                         let upd_btn = egui::Button::new(
