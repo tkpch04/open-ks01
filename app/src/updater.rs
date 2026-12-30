@@ -156,6 +156,17 @@ pub fn is_newer_version(remote_tag: &str, current: &str) -> bool {
     parse_semver(remote_tag) > parse_semver(current)
 }
 
+pub fn parse_fw_ver_from_ekf_url(url: &str) -> Option<u8> {
+    let fname = url.rsplit('/').next()?;
+    let stem = fname.strip_suffix(".ekf")?;
+    let idx = stem.rfind("_v")?;
+    let digits: String = stem[idx + 2..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u8>().ok().filter(|&v| v > 0)
+}
+
 pub fn parse_release_tag_from_url(effective_url: &str, repo: &str) -> Option<String> {
     let prefix = format!("https://github.com/{repo}/releases/tag/");
     let rest = effective_url.trim().strip_prefix(&prefix)?;
@@ -386,6 +397,14 @@ mod tests {
         assert_eq!(
             parse_ekf_asset_from_expanded_html(html_v49, GITHUB_REPO),
             Some("https://github.com/tkpch04/open-ks01/releases/download/v2.1.0/open_ks01_v49.ekf".to_string())
+        );
+        assert_eq!(
+            parse_fw_ver_from_ekf_url("https://github.com/tkpch04/open-ks01/releases/download/v2.3.0/open_ks01_v51.ekf"),
+            Some(51)
+        );
+        assert_eq!(
+            parse_fw_ver_from_ekf_url("https://github.com/tkpch04/open-ks01/releases/download/v2.0.0/open_ks01.ekf"),
+            None
         );
     }
 }

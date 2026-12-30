@@ -846,8 +846,24 @@ impl eframe::App for OpenKs01App {
                 let manual = s.manual_check;
                 match res {
                     Ok(rel) => {
-                        if updater::is_newer_version(&rel.tag, APP_VERSION) {
-                            self.update_banner_msg = format!("Update {} available", rel.tag);
+                        let app_newer = updater::is_newer_version(&rel.tag, APP_VERSION);
+                        let remote_fw = rel
+                            .ekf_url
+                            .as_deref()
+                            .and_then(updater::parse_fw_ver_from_ekf_url);
+                        let fw_newer = self.hid.is_connected()
+                            && self.fw_version > 0
+                            && remote_fw.map(|rv| rv > self.fw_version).unwrap_or(false);
+                        if app_newer || fw_newer {
+                            self.update_banner_msg = if app_newer {
+                                format!("Update {} available", rel.tag)
+                            } else {
+                                format!(
+                                    "Firmware update v{} -> v{} available",
+                                    self.fw_version,
+                                    remote_fw.unwrap_or(0)
+                                )
+                            };
                             self.available_release = Some(rel);
                             self.show_update_modal = true;
                         } else if manual {
