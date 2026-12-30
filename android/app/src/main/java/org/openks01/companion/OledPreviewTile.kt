@@ -26,7 +26,8 @@ data class OledLiveState(
     val tempC: Int,
     val bands: Array<PeqBand>,
     val preampDb: Float,
-    val peqEnabled: Boolean
+    val peqEnabled: Boolean,
+    val bitDepth: Int = 32
 )
 
 /**
@@ -118,7 +119,11 @@ class OledPreviewTile(
             val s = live ?: return
             val rate = rateShort(s)
             val modeTag = if (s.isDsd) "DSD" else "PCM"
-            val bitTag = if (s.isDsd) "1B" else "32B"
+            val bitTag = if (s.isDsd) "1B" else when (s.bitDepth) {
+                16 -> "16B"
+                24 -> "24B"
+                else -> "32B"
+            }
             val volStr = if (s.isMuted) "MUTE" else "${s.volPct}%"
             val tempStr = if (s.tempC > 0) "${s.tempC}\u00B0C" else bitTag
 

@@ -57,6 +57,7 @@ data class ExtStatus(
     val profDpll: IntArray,
     val activeSlotName: String,
     val thermalFlags: Int = 0,
+    val bitDepth: Int = 32,
     val levelValid: Boolean = false,
     val levelDsd: Boolean = false,
     val levelPeakL: Float = 0f,
@@ -320,6 +321,12 @@ class Ks01UsbHid(private val context: Context) {
         val name = String(rawName, 0, endIdx, Charsets.US_ASCII).trim()
         val fwVer = r[2].toInt() and 0xFF
         val thermFlags = if (fwVer >= 49 && r.size >= 47) (r[46].toInt() and 0xFF) else 0
+        val bitDepth = if (fwVer >= 51 && r.size >= 53) {
+            when (val bd = r[52].toInt() and 0xFF) {
+                1, 16, 24, 32 -> bd
+                else -> 32
+            }
+        } else 32
         val lvlFlags = if (r.size >= 52) (r[51].toInt() and 0xFF) else 0
         val lvlValid = (lvlFlags and 0x01) != 0
         val lvlDsd = lvlValid && (lvlFlags and 0x02) != 0
@@ -336,6 +343,7 @@ class Ks01UsbHid(private val context: Context) {
             profDpll = pd,
             activeSlotName = name,
             thermalFlags = thermFlags,
+            bitDepth = bitDepth,
             levelValid = lvlValid,
             levelDsd = lvlDsd,
             levelPeakL = lvlL,

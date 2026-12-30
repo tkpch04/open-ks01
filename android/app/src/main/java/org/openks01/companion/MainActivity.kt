@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     internal var liveIsDsd = false
     internal var liveTempC = 0
     internal var liveThermalFlags = 0
+    internal var liveBitDepth = 32
     internal var liveStreaming: Boolean? = null
     internal var liveUnderruns: Long? = null
     internal var liveLevelValid = false
@@ -310,6 +311,7 @@ class MainActivity : AppCompatActivity() {
                 val ext = hid.getExtStatus() ?: return@execute
                 uiHandler.post {
                     liveThermalFlags = ext.thermalFlags
+                    liveBitDepth = ext.bitDepth
                     liveLevelValid = ext.levelValid
                     liveLevelDsd = ext.levelDsd
                     livePeakL = ext.levelPeakL
@@ -345,6 +347,7 @@ class MainActivity : AppCompatActivity() {
         if (ext != null) {
             fwVersion = ext.fwVersion
             liveThermalFlags = ext.thermalFlags
+            liveBitDepth = ext.bitDepth
             liveLevelValid = ext.levelValid
             liveLevelDsd = ext.levelDsd
             livePeakL = ext.levelPeakL
@@ -388,7 +391,8 @@ class MainActivity : AppCompatActivity() {
             tempC = liveTempC,
             bands = s.bands,
             preampDb = s.preampDb,
-            peqEnabled = peqEnabled
+            peqEnabled = peqEnabled,
+            bitDepth = liveBitDepth
         )
     }
 
