@@ -191,6 +191,11 @@ internal fun MainActivity.renderButtonsTab() {
     })
     tabContent.addView(makeHairline())
 
+    tabContent.addView(makeValueRow("OpenKS01 Handbook", "Guide", accentValue = true) {
+        HandbookDialog.show(this)
+    })
+    tabContent.addView(makeHairline())
+
     tabContent.addView(makeValueRow("Check for Updates", "v${Updater.currentVersion(this)}", accentValue = true) {
         Updater.checkInBackground(this, manual = true)
     })
