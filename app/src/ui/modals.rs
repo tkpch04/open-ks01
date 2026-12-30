@@ -40,7 +40,7 @@ fn show_welcome_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
                 ("Parametric EQ", "Drag nodes for Freq/Gain, double-click to zero, scroll for Q. Choose 3/5/7/10 active bands, or import Squiglink / AutoEQ (.txt) via Import APO or Paste APO."),
                 ("DAC & Safety", "Configure ES9038Q2M digital filters, DPLL bandwidth, THD C2/C3, Independent HW vs Synced OS volume, and Active Volume Safety Guard."),
                 ("OLED & Buttons", "Switch 6 live OLED display modes, mirror Now Playing track titles, and remap all 8 physical button gestures."),
-                ("Firmware Flasher", "Flash open_ks01.ekf directly from Stock KS01 (20B1:0008) or OpenKS01 with zero external tools. Hold Vol- while plugging USB-C anytime for NXP SDP recovery."),
+                ("Firmware Flasher", "Flash open_ks01.ekf directly from Stock KS01 (20B1:0008) or OpenKS01 with zero external tools. Hold the + button (near USB-C) while plugging USB-C anytime for NXP SDP recovery."),
                 ("Save to Flash", "Changes apply live in RAM. Click Save Flash in the top bar to persist presets and settings across power cycles."),
             ];
             for (title, body) in items {
@@ -145,6 +145,31 @@ fn show_update_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
                 egui::RichText::new("Download and install the latest Windows desktop app (auto-restarts) or download and flash the latest KS01 firmware (.ekf).")
                     .color(crate::theme::dim_on_surface()),
             );
+
+            if !rel.notes.is_empty() {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("What's New").strong().color(crate::theme::text_on_surface()));
+                ui.add_space(2.0);
+                egui::Frame::none()
+                    .fill(crate::theme::bg())
+                    .stroke(Stroke::new(1.0_f32, crate::theme::hairline()))
+                    .rounding(Rounding::same(2.0))
+                    .inner_margin(egui::Margin::same(8.0))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(200.0)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&rel.notes)
+                                            .size(12.0)
+                                            .color(crate::theme::text_on_surface()),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    });
+            }
 
             if !status_msg.is_empty() {
                 ui.add_space(8.0);

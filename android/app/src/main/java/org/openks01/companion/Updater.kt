@@ -63,6 +63,15 @@ object Updater {
         )
     }
 
+    fun parseFwVerFromEkfUrl(url: String): Int? {
+        val fname = url.substringAfterLast('/')
+        val stem = fname.removeSuffix(".ekf")
+        val idx = stem.lastIndexOf("_v")
+        if (idx < 0) return null
+        val digits = stem.substring(idx + 2).takeWhile { it in '0'..'9' }
+        return digits.toIntOrNull()?.takeIf { it > 0 }
+    }
+
     fun isNewerVersion(remoteTag: String, current: String = APP_VERSION): Boolean {
         val (r1, r2, r3) = parseSemver(remoteTag)
         val (c1, c2, c3) = parseSemver(current)
@@ -174,7 +183,10 @@ object Updater {
             }
             mainHandler.post {
                 if (activity.isFinishing || activity.isDestroyed) return@post
-                if (rel != null && isNewerVersion(rel.tag)) {
+                val appNewer = rel != null && isNewerVersion(rel.tag)
+                val remoteFw = rel?.ekfUrl?.let { parseFwVerFromEkfUrl(it) }
+                val fwNewer = activity.fwVersion > 0 && remoteFw != null && remoteFw > activity.fwVersion
+                if (rel != null && (appNewer || fwNewer)) {
                     showUpdateDialog(activity, rel)
                 } else if (manual) {
                     val msg = if (rel != null) "Up to date (v$APP_VERSION)" else "Update check failed (offline)"

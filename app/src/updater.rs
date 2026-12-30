@@ -16,6 +16,7 @@ pub struct ReleaseInfo {
     pub html_url: String,
     pub exe_url: Option<String>,
     pub ekf_url: Option<String>,
+    pub notes: String,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +168,55 @@ pub fn parse_fw_ver_from_ekf_url(url: &str) -> Option<u8> {
     digits.parse::<u8>().ok().filter(|&v| v > 0)
 }
 
+fn parse_json_body_field(json: &str) -> String {
+    let Some(pos) = json.find("\"body\":\"") else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut chars = json[pos + 8..].chars();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            break;
+        }
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => {}
+                Some('t') => out.push(' '),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                Some(other) => out.push(other),
+                None => break,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
+fn fetch_release_notes(tag: &str) -> String {
+    let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}");
+    let mut cmd = Command::new("curl.exe");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.args([
+        "-sSL",
+        "-m",
+        "6",
+        "-H",
+        "User-Agent: OpenKS01-Desktop",
+        "-H",
+        "Accept: application/vnd.github+json",
+        &api_url,
+    ]);
+    cmd.output()
+        .ok()
+        .map(|o| parse_json_body_field(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
 pub fn parse_release_tag_from_url(effective_url: &str, repo: &str) -> Option<String> {
     let prefix = format!("https://github.com/{repo}/releases/tag/");
     let rest = effective_url.trim().strip_prefix(&prefix)?;
@@ -251,12 +301,14 @@ pub fn check_latest_release() -> Result<ReleaseInfo, String> {
 
     let exe_url = parse_asset_from_expanded_html(&assets_html, GITHUB_REPO, "open-ks01-app.exe");
     let ekf_url = parse_ekf_asset_from_expanded_html(&assets_html, GITHUB_REPO);
+    let notes = fetch_release_notes(&tag);
 
     Ok(ReleaseInfo {
         tag,
         html_url,
         exe_url,
         ekf_url,
+        notes,
     })
 }
 
@@ -405,6 +457,10 @@ mod tests {
         assert_eq!(
             parse_fw_ver_from_ekf_url("https://github.com/tkpch04/open-ks01/releases/download/v2.0.0/open_ks01.ekf"),
             None
+        );
+        assert_eq!(
+            parse_json_body_field("{\"tag_name\":\"v2.3.0\",\"body\":\"## Notes\\r\\n- Fix \\\"bug\\\"\\n- Done\"}"),
+            "## Notes\n- Fix \"bug\"\n- Done"
         );
     }
 }
