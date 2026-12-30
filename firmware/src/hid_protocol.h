@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 #define KS01_HID_PAYLOAD_LEN 63u
-#define KS01_FW_VERSION      50u
+#define KS01_FW_VERSION      51u
 #define KS01_LEVEL_VALID     0x01u
 #define KS01_LEVEL_DSD       0x02u
 #define KS01_LEVEL_CLIP      0x04u
@@ -56,6 +56,7 @@ typedef struct {
     oled_state_t         oled;
     oled_visual_t        vis;
     uint32_t             sample_rate_hz;
+    uint8_t              bit_depth;
     uint8_t              current_vol_pct;
     bool                 is_dsd;
     bool                 reboot_requested;

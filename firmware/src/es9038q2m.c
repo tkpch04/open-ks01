@@ -116,3 +116,9 @@ int es9038_set_sample_rate(const ks01_i2c_ops_t *i2c, uint32_t sample_rate_hz) {
     uint8_t reg_a = (sample_rate_hz > 384000u) ? 0x10u : 0x00u;
     return i2c->write_reg(KS01_I2C_ADDR_ES9038Q2M, 0x0Au, reg_a, i2c->ctx);
 }
+
+int es9038_set_input_mode(const ks01_i2c_ops_t *i2c, bool is_dsd) {
+    if (!i2c || !i2c->write_reg) return -1;
+    /* Verified from V25 CORE.BIN 0x0a922..0x0a968: Reg 0x01 = 0x80 (PCM I2S 32-bit), 0x83 (DSD) */
+    return i2c->write_reg(KS01_I2C_ADDR_ES9038Q2M, 0x01u, is_dsd ? 0x83u : 0x80u, i2c->ctx);
+}

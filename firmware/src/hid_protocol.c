@@ -281,6 +281,7 @@ int ks01_hid_handle_packet(
         wr_u16(&resp[47], (uint16_t)hl);
         wr_u16(&resp[49], (uint16_t)hr);
         resp[51] = lflags;
+        resp[52] = dev->bit_depth ? dev->bit_depth : 32u;
         dev->hid_peak_l = 0.0f;
         dev->hid_peak_r = 0.0f;
         dev->max_audio_gap_us = 0u;

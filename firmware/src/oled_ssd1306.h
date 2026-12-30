@@ -32,6 +32,7 @@ typedef struct {
     const char *now_playing;           /* Optional Windows/Apple Music track string */
     uint16_t marquee_px;               /* Smooth 1px horizontal scroll offset */
     int8_t   temp_c;                   /* MIMXRT1052 die temperature in Celsius (0 = n/a) */
+    uint8_t  bit_depth;                /* Active bit depth (16/24/32 PCM, 1 DSD; 0 defaults to 32) */
 } oled_visual_t;
 
 typedef struct {

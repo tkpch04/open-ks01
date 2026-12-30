@@ -232,13 +232,14 @@ static void format_rate_short(char *out, size_t cap, uint32_t fs, bool is_dsd) {
     else        snprintf(out, cap, "%uK", khz);
 }
 
-static void format_fmt_full(char *out, size_t cap, uint32_t fs, bool is_dsd) {
+static void format_fmt_full(char *out, size_t cap, uint32_t fs, bool is_dsd, uint8_t bit_depth) {
     char r[12];
     format_rate_short(r, sizeof(r), fs, is_dsd);
     if (is_dsd) {
         snprintf(out, cap, "%s 1B", r);
     } else {
-        snprintf(out, cap, "PCM %s 32B", r);
+        uint8_t b = (bit_depth == 16u || bit_depth == 24u || bit_depth == 32u) ? bit_depth : 32u;
+        snprintf(out, cap, "PCM %s %uB", r, (unsigned)b);
     }
 }
 
@@ -247,7 +248,7 @@ void oled_render_splash(oled_state_t *st) {
     oled_clear(st);
     oled_draw_rect(st, 0, 0, 128, 32);
     oled_draw_text_2x(st, 16, 4, "OPENKS01");
-    oled_draw_text(st, 3u, 7u, "V50  ES9038Q2M  DSD");
+    oled_draw_text(st, 3u, 7u, "V51  ES9038Q2M  DSD");
 }
 
 void oled_render_vol_overlay(oled_state_t *st, uint8_t vol_pct, bool muted) {
@@ -360,10 +361,13 @@ void oled_render_mode(
 
     char rate[12];
     char fmt_full[20];
+    uint8_t bd = (vis && (vis->bit_depth == 16u || vis->bit_depth == 24u || vis->bit_depth == 32u))
+                     ? vis->bit_depth
+                     : 32u;
     format_rate_short(rate, sizeof(rate), sample_rate_hz, is_dsd);
-    format_fmt_full(fmt_full, sizeof(fmt_full), sample_rate_hz, is_dsd);
+    format_fmt_full(fmt_full, sizeof(fmt_full), sample_rate_hz, is_dsd, bd);
     const char *mode_tag = is_dsd ? "DSD" : "PCM";
-    const char *bit_tag  = is_dsd ? "1B"  : "32B";
+    const char *bit_tag  = is_dsd ? "1B" : (bd == 16u ? "16B" : (bd == 24u ? "24B" : "32B"));
     const char *fname = filter_short_name(filter_idx);
     const char *pname = preset_name ? preset_name : "FLAT";
 

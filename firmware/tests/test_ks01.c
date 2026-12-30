@@ -9,6 +9,7 @@
 #include "safety_boot.h"
 #include "sdp_recovery.h"
 #include "usb_descriptors.h"
+#include "usb_ks01.h"
 
 #include <assert.h>
 #include <math.h>
@@ -769,6 +770,63 @@ static void test_thermal_guard(void) {
     assert(resp[46] == (KS01_THERM_FLAG_WARN | KS01_THERM_FLAG_MUTED));
 }
 
+static void test_uac2_alt_unpack_and_dac_mode(void) {
+    assert(ks01_alt_frame_bytes(KS01_UAC2_ALT_IDLE) == 0u);
+    assert(ks01_alt_frame_bytes(KS01_UAC2_ALT_PCM32) == 8u);
+    assert(ks01_alt_frame_bytes(KS01_UAC2_ALT_PCM24) == 6u);
+    assert(ks01_alt_frame_bytes(KS01_UAC2_ALT_PCM16) == 4u);
+    assert(ks01_alt_frame_bytes(KS01_UAC2_ALT_DSD) == 8u);
+    assert(ks01_alt_frame_bytes(5u) == 0u);
+
+    int32_t out[4] = { 0 };
+
+    /* Alt 1: PCM32 direct copy */
+    const int32_t src32[4] = { 0x12345678, -1, INT32_MAX, INT32_MIN };
+    assert(ks01_unpack_audio_to_i32(KS01_UAC2_ALT_PCM32, (const uint8_t *)src32, sizeof(src32), out, 2u) == 2u);
+    assert(out[0] == 0x12345678 && out[1] == -1 && out[2] == INT32_MAX && out[3] == INT32_MIN);
+
+    /* Alt 2: PCM24 packed LE (6 B/frame) with trailing partial bytes ignored */
+    const uint8_t src24[14] = {
+        0xFF, 0xFF, 0x7F,  /* +0x7FFFFF -> 0x7FFFFF00 */
+        0x00, 0x00, 0x80,  /* -0x800000 -> 0x80000000 */
+        0xFF, 0xFF, 0xFF,  /* -1        -> 0xFFFFFF00 (-256) */
+        0x01, 0x02, 0x03,  /* +0x030201 -> 0x03020100 */
+        0xAA, 0xBB         /* partial trailing bytes ignored */
+    };
+    assert(ks01_unpack_audio_to_i32(KS01_UAC2_ALT_PCM24, src24, sizeof(src24), out, 2u) == 2u);
+    assert(out[0] == (int32_t)0x7FFFFF00u);
+    assert(out[1] == (int32_t)0x80000000u);
+    assert(out[2] == -256);
+    assert(out[3] == (int32_t)0x03020100u);
+
+    /* Alt 3: PCM16 LE (4 B/frame) */
+    const uint8_t src16[10] = {
+        0xFF, 0x7F,        /* +32767 -> 0x7FFF0000 */
+        0x00, 0x80,        /* -32768 -> 0x80000000 */
+        0xFF, 0xFF,        /* -1     -> 0xFFFF0000 (-65536) */
+        0x34, 0x12,        /* 0x1234 -> 0x12340000 */
+        0xDE, 0xAD         /* partial trailing bytes ignored */
+    };
+    assert(ks01_unpack_audio_to_i32(KS01_UAC2_ALT_PCM16, src16, sizeof(src16), out, 2u) == 2u);
+    assert(out[0] == (int32_t)0x7FFF0000u);
+    assert(out[1] == (int32_t)0x80000000u);
+    assert(out[2] == -65536);
+    assert(out[3] == (int32_t)0x12340000u);
+
+    /* Alt 4: Native DSD raw passthrough untouched */
+    const uint32_t src_dsd[2] = { 0xA55A0F0Fu, 0x6996F0F0u };
+    assert(ks01_unpack_audio_to_i32(KS01_UAC2_ALT_DSD, (const uint8_t *)src_dsd, sizeof(src_dsd), out, 2u) == 1u);
+    assert((uint32_t)out[0] == 0xA55A0F0Fu && (uint32_t)out[1] == 0x6996F0F0u);
+
+    /* ES9038Q2M PCM vs DSD input register (V25 CORE.BIN 0x0a922..0x0a968) */
+    mock_i2c_t mi = { 0 };
+    ks01_i2c_ops_t ops = { .ctx = &mi, .write_reg = mock_write_reg, .read_reg = mock_read_reg };
+    assert(es9038_set_input_mode(&ops, true) == 0);
+    assert(mi.regs[0x01] == 0x83u);
+    assert(es9038_set_input_mode(&ops, false) == 0);
+    assert(mi.regs[0x01] == 0x80u);
+}
+
 int main(void) {
     test_peq_dsp_and_limiter();
     test_dac_oled_and_config();
@@ -778,6 +836,7 @@ int main(void) {
     test_dsp_load_permille_and_hid();
     test_single_band_crossfade_and_coalesce();
     test_thermal_guard();
+    test_uac2_alt_unpack_and_dac_mode();
     printf("All OpenKS01 advanced firmware host tests PASSED.\n");
     return 0;
 }

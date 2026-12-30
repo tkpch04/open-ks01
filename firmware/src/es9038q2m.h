@@ -24,5 +24,6 @@ int es9038_set_thd_comp(const ks01_i2c_ops_t *i2c, int16_t c2, int16_t c3);
 int es9038_set_dpll_bandwidth(const ks01_i2c_ops_t *i2c, uint8_t bw_0_to_15);
 int es9038_set_anti_standby(const ks01_i2c_ops_t *i2c, bool disable_automute);
 int es9038_set_sample_rate(const ks01_i2c_ops_t *i2c, uint32_t sample_rate_hz);
+int es9038_set_input_mode(const ks01_i2c_ops_t *i2c, bool is_dsd);
 
 #endif

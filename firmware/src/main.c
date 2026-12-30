@@ -906,15 +906,23 @@ int main(void) {
         }
 #endif
 
-        /* Apply deferred ES9038Q2M sample-rate clock divider update + brief mute guard until DPLL relocks */
-        if (g_dev.rate_changed_dirty) {
+        /* Apply deferred ES9038Q2M sample-rate / PCM-vs-DSD input mode update + brief mute guard until DPLL relocks */
+        static bool s_last_dsd = false;
+        if (g_dev.rate_changed_dirty || g_dev.is_dsd != s_last_dsd) {
+            bool rate_dirty = g_dev.rate_changed_dirty;
             g_dev.rate_changed_dirty = false;
             g_dev.last_atten = 0xFFu;
             g_dev.rate_unmute_at_ms = now + 120u;
             (void)es9038_set_volume_attenuation(&i2c, 0xFFu);
-            (void)es9038_set_sample_rate(&i2c, g_dev.sample_rate_hz);
-            if (g_dev.cfg.rate_profile_en) {
-                ks01_device_apply_rate_profile(&g_dev);
+            if (g_dev.is_dsd != s_last_dsd) {
+                s_last_dsd = g_dev.is_dsd;
+                (void)es9038_set_input_mode(&i2c, s_last_dsd);
+            }
+            if (rate_dirty) {
+                (void)es9038_set_sample_rate(&i2c, g_dev.sample_rate_hz);
+                if (g_dev.cfg.rate_profile_en) {
+                    ks01_device_apply_rate_profile(&g_dev);
+                }
             }
         }
 
