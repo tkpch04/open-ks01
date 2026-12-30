@@ -18,8 +18,8 @@ android {
         applicationId = "org.openks01.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.2.0"
+        versionCode = 8
+        versionName = "2.1.0"
     }
 
     val ksPath = signingProps.getProperty("storeFile") ?: System.getenv("OPENKS01_KEYSTORE")

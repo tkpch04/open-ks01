@@ -54,9 +54,10 @@ class MainActivity : AppCompatActivity() {
     internal var fwVersion = 0
     private var flashDirty = false
 
-    private var liveSampleRateHz = 48000L
-    private var liveIsDsd = false
+    internal var liveSampleRateHz = 48000L
+    internal var liveIsDsd = false
     private var liveTempC = 0
+    private var liveThermalFlags = 0
 
     private var hwVolPct = 25
     private var hwMuted = false
@@ -64,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private var lastVolSendMs = 0L
 
     internal var dacFilter = 4
+    internal var lastAutoTrimDb: Float? = null
     internal var dpllBw = 5
     internal var antiStandby = true
     internal var thdC2 = 0
@@ -287,6 +289,7 @@ class MainActivity : AppCompatActivity() {
         hwMuted = st.isMuted
         if (ext != null) {
             fwVersion = ext.fwVersion
+            liveThermalFlags = ext.thermalFlags
             stereoWidthPct = ext.stereoWidthPct
             loudnessPct = ext.loudnessPct
             rateProfileEn = ext.rateProfileEn
@@ -302,6 +305,7 @@ class MainActivity : AppCompatActivity() {
         slot.balanceDb = st.balanceDb
         slot.softClip = st.softClip
         slot.autoHeadroom = st.autoHeadroom
+        lastAutoTrimDb = st.autoTrimDb
         slot.crossfeed = st.crossfeed
         for (i in 0 until PeqDefaults.NUM_BANDS) bands[i]?.let { slot.bands[i] = it }
         val needed = PeqDefaults.minBandsForSlot(slot.bands)
@@ -366,8 +370,16 @@ class MainActivity : AppCompatActivity() {
             val mode = if (liveIsDsd) "DSD" else "PCM"
             val rate = if (liveSampleRateHz >= 1000L) "%.1fk".format(liveSampleRateHz / 1000.0) else "$liveSampleRateHz"
             val temp = if (liveTempC > 0) "  ${liveTempC}\u00B0C" else ""
-            statusLineTv.text = "OPENKS01  $mode $rate$temp"
-            statusLineTv.setTextColor(Palette.TEXT)
+            val therm = when {
+                (liveThermalFlags and 0x02) != 0 -> "  THERMAL MUTE"
+                (liveThermalFlags and 0x01) != 0 -> "  THERMAL WARN"
+                (liveThermalFlags and 0x04) != 0 -> "  TEMP ERR"
+                else -> ""
+            }
+            statusLineTv.text = "OPENKS01  $mode $rate$temp$therm"
+            statusLineTv.setTextColor(
+                if ((liveThermalFlags and 0x07) != 0) android.graphics.Color.parseColor("#E05263") else Palette.TEXT
+            )
         } else {
             val hint = offlineHint?.takeIf { it.isNotBlank() && !it.startsWith("No OpenKS01") } ?: "OFFLINE  -  Tap to connect"
             statusLineTv.text = "OPENKS01  $hint"

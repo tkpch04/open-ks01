@@ -285,6 +285,8 @@ fun Context.showRangeSheet(
     minVal: Int,
     maxVal: Int,
     fmt: (Int) -> String,
+    detentVal: Int? = null,
+    snapRadius: Int = 0,
     onChange: (Int) -> Unit
 ) {
     val dialog = BottomSheetDialog(this)
@@ -319,8 +321,9 @@ fun Context.showRangeSheet(
         setTextColor(Palette.ACCENT)
     }
     head.addView(valTv)
-    sheet.addView(head, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(14) })
+    sheet.addView(head, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
 
+    val sliderWrap = android.widget.FrameLayout(this)
     val sb = SeekBar(this).apply {
         max = (maxVal - minVal).coerceAtLeast(1)
         progress = (currentVal - minVal).coerceIn(0, max)
@@ -330,7 +333,13 @@ fun Context.showRangeSheet(
         minimumHeight = dp(48)
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                val v = minVal + p
+                var v = minVal + p
+                if (fromUser && detentVal != null && snapRadius > 0 && kotlin.math.abs(v - detentVal) <= snapRadius) {
+                    v = detentVal
+                    if (s != null && s.progress != detentVal - minVal) {
+                        s.progress = detentVal - minVal
+                    }
+                }
                 valTv.text = fmt(v)
                 if (fromUser) onChange(v)
             }
@@ -338,7 +347,32 @@ fun Context.showRangeSheet(
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
     }
-    sheet.addView(sb, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
+    sliderWrap.addView(sb, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, dp(48)))
+    if (detentVal != null && detentVal in minVal..maxVal) {
+        val frac = (detentVal - minVal).toFloat() / (maxVal - minVal).coerceAtLeast(1).toFloat()
+        val dot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Palette.ACCENT)
+            }
+        }
+        sliderWrap.addView(dot, android.widget.FrameLayout.LayoutParams(dp(6), dp(6)).apply {
+            gravity = Gravity.TOP or Gravity.START
+            topMargin = dp(4)
+        })
+        sliderWrap.post {
+            val usable = (sb.width - sb.paddingLeft - sb.paddingRight).coerceAtLeast(1)
+            val lp = dot.layoutParams as android.widget.FrameLayout.LayoutParams
+            lp.leftMargin = (sb.paddingLeft + frac * usable - dp(3)).roundToInt()
+            dot.layoutParams = lp
+        }
+        valTv.setOnClickListener {
+            sb.progress = detentVal - minVal
+            valTv.text = fmt(detentVal)
+            onChange(detentVal)
+        }
+    }
+    sheet.addView(sliderWrap, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
     dialog.setContentView(sheet)
     dialog.window?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.setBackgroundColor(Color.TRANSPARENT)
     dialog.show()

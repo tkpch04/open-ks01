@@ -17,6 +17,54 @@ import androidx.appcompat.app.AlertDialog
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private fun peqOffConfirmReason(preampDb: Float, autoHeadroom: Boolean, autoTrimDb: Float?): String? {
+    return if (autoHeadroom) {
+        if (autoTrimDb != null) {
+            val eff = minOf(preampDb, autoTrimDb)
+            val jump = -eff
+            if (jump >= 1.5f) "Turning PEQ off raises level +%.1f dB (%+.1f dB preamp/trim).".format(jump, eff) else null
+        } else {
+            "Auto-HR trim is unknown; turning PEQ off may raise level."
+        }
+    } else {
+        val jump = -preampDb
+        if (jump >= 1.5f) "Turning PEQ off raises level +%.1f dB (%+.1f dB preamp).".format(jump, preampDb) else null
+    }
+}
+
+private fun preampRaiseConfirmReason(currentDb: Float, targetDb: Float): String? {
+    val delta = targetDb - currentDb
+    return if (delta >= 1.5f) {
+        "Raising preamp from %+.1f dB to %+.1f dB increases level by +%.1f dB.".format(currentDb, targetDb, delta)
+    } else null
+}
+
+private fun preampTransitionConfirmReason(
+    action: String,
+    peqEnabled: Boolean,
+    curPreampDb: Float,
+    curAutoHr: Boolean,
+    curAutoTrimDb: Float?,
+    targetPreampDb: Float
+): String? {
+    if (!peqEnabled) return null
+    if (curAutoHr) {
+        if (curAutoTrimDb != null) {
+            val eff = minOf(curPreampDb, curAutoTrimDb)
+            val delta = targetPreampDb - eff
+            if (delta >= 1.5f) {
+                return "$action raises preamp from %+.1f dB to %+.1f dB (+%.1f dB).".format(eff, targetPreampDb, delta)
+            }
+            return null
+        }
+        return "Auto-HR trim is unknown; $action may raise level."
+    }
+    val delta = targetPreampDb - curPreampDb
+    return if (delta >= 1.5f) {
+        "$action raises preamp from %+.1f dB to %+.1f dB (+%.1f dB).".format(curPreampDb, targetPreampDb, delta)
+    } else null
+}
+
 internal fun MainActivity.renderEqTab() {
     val s = slots[activeSlot]
 
@@ -37,9 +85,31 @@ internal fun MainActivity.renderEqTab() {
         minimumHeight = dp(48)
         setPadding(dp(12), 0, dp(12), 0)
         setOnClickListener {
-            peqEnabled = !peqEnabled
-            sendPreampAsync()
-            renderCurrentTab()
+            if (!peqEnabled) {
+                peqEnabled = true
+                sendPreampAsync()
+                renderCurrentTab()
+            } else {
+                val cur = slots[activeSlot]
+                val trim = if (hid.isConnected) lastAutoTrimDb else null
+                val reason = peqOffConfirmReason(cur.preampDb, cur.autoHeadroom, trim)
+                if (reason != null) {
+                    AlertDialog.Builder(this@renderEqTab, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Turn PEQ Off?")
+                        .setMessage("Warning: $reason")
+                        .setPositiveButton("Confirm PEQ Off") { _, _ ->
+                            peqEnabled = false
+                            sendPreampAsync()
+                            renderCurrentTab()
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                } else {
+                    peqEnabled = false
+                    sendPreampAsync()
+                    renderCurrentTab()
+                }
+            }
         }
     }
     topStrip.addView(peqToggle)
@@ -62,13 +132,36 @@ internal fun MainActivity.renderEqTab() {
             setPadding(dp(10), 0, dp(10), 0)
             setOnClickListener {
                 if (activeSlot == idx) return@setOnClickListener
-                activeSlot = idx
-                markDirty()
-                renderCurrentTab()
-                Ks01Service.usbExec.execute {
-                    hid.switchPresetSlot(idx)
-                    pullFullStateFromDongle()
-                    Ks01Service.refreshNotification()
+                val doSwitch = {
+                    activeSlot = idx
+                    markDirty()
+                    renderCurrentTab()
+                    Ks01Service.usbExec.execute {
+                        hid.switchPresetSlot(idx)
+                        pullFullStateFromDongle()
+                        Ks01Service.refreshNotification()
+                    }
+                }
+                val cur = slots[activeSlot]
+                val next = slots[idx]
+                val trim = if (hid.isConnected) lastAutoTrimDb else null
+                val reason = preampTransitionConfirmReason(
+                    "Switching to Slot ${idx + 1}",
+                    peqEnabled,
+                    cur.preampDb,
+                    cur.autoHeadroom,
+                    trim,
+                    next.preampDb
+                )
+                if (reason != null) {
+                    AlertDialog.Builder(this@renderEqTab, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Switch to Slot ${idx + 1}?")
+                        .setMessage("Warning: $reason")
+                        .setPositiveButton("Confirm Switch") { _, _ -> doSwitch() }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                } else {
+                    doSwitch()
                 }
             }
         }
@@ -79,6 +172,16 @@ internal fun MainActivity.renderEqTab() {
     topStrip.addView(slotScroll, LinearLayout.LayoutParams(0, dp(48), 1f))
     tabContent.addView(topStrip, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
     tabContent.addView(makeHairline())
+
+    if (!liveIsDsd && liveSampleRateHz >= 705600L && peqEnabled) {
+        tabContent.addView(TextView(this).apply {
+            text = "Warning: 768 kHz with many bands may crackle"
+            textSize = 12f
+            setTextColor(Color.parseColor("#E05263"))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        })
+        tabContent.addView(makeHairline())
+    }
 
     // 2. Hero Edge-to-Edge Response Graph
     val curve = EqCurveView(this).apply {
@@ -210,18 +313,39 @@ internal fun MainActivity.renderEqTab() {
     }
     val zeroBtn = TextView(this).apply {
         text = "ZERO"
-        textSize = 12f
-        letterSpacing = 0.08f
+        textSize = 11.5f
+        letterSpacing = 0.05f
         applyTabular()
         setTextColor(Palette.SECONDARY)
         gravity = Gravity.CENTER
-        minWidth = dp(84)
+        minWidth = dp(58)
         minimumHeight = dp(48)
         setOnClickListener {
             ensureEditableSlot()
             slots[activeSlot].bands[selectedBand].gainDb = 0f
             onBandEditedLive()
             refreshBandGridHighlight()
+        }
+    }
+    val defBtn = TextView(this).apply {
+        text = "DEF"
+        textSize = 11.5f
+        letterSpacing = 0.05f
+        applyTabular()
+        setTextColor(Palette.ACCENT)
+        gravity = Gravity.CENTER
+        minWidth = dp(52)
+        minimumHeight = dp(48)
+        setOnClickListener {
+            ensureEditableSlot()
+            val defFreq = PeqDefaults.defaultFreqs[selectedBand]
+            val defBand = PeqBand(BandType.PEAK, defFreq, 0f, 1.41f, 0)
+            slots[activeSlot].bands[selectedBand] = defBand
+            eqView?.bands = slots[activeSlot].bands
+            eqView?.invalidate()
+            sendBandAsync(selectedBand, defBand)
+            renderCurrentTab()
+            Toast.makeText(context, "B${selectedBand + 1} reset to ${defFreq.toInt()} Hz default", Toast.LENGTH_SHORT).show()
         }
     }
     val chBtn = TextView(this).apply {
@@ -232,7 +356,7 @@ internal fun MainActivity.renderEqTab() {
         applyTabular(bold = chVal != 0)
         setTextColor(if (chVal != 0) Palette.ACCENT else Palette.SECONDARY)
         gravity = Gravity.CENTER
-        minWidth = dp(52)
+        minWidth = dp(48)
         minimumHeight = dp(48)
         setOnClickListener {
             ensureEditableSlot()
@@ -244,9 +368,11 @@ internal fun MainActivity.renderEqTab() {
     }
     typeRow.addView(typeBtn, LinearLayout.LayoutParams(0, dp(48), 1f))
     typeRow.addView(makeHairline(vertical = true))
-    typeRow.addView(chBtn, LinearLayout.LayoutParams(dp(52), dp(48)))
+    typeRow.addView(chBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
     typeRow.addView(makeHairline(vertical = true))
-    typeRow.addView(zeroBtn, LinearLayout.LayoutParams(dp(72), dp(48)))
+    typeRow.addView(zeroBtn, LinearLayout.LayoutParams(dp(58), dp(48)))
+    typeRow.addView(makeHairline(vertical = true))
+    typeRow.addView(defBtn, LinearLayout.LayoutParams(dp(52), dp(48)))
     tabContent.addView(typeRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
     tabContent.addView(makeHairline())
 
@@ -260,7 +386,9 @@ internal fun MainActivity.renderEqTab() {
         onScrubDelta = { dx ->
             ensureEditableSlot()
             val slot = slots[activeSlot]
-            slot.preampDb = (((slot.preampDb + dx * 0.035f) * 10f).roundToInt() / 10f).coerceIn(-15f, 6f)
+            var next = (((slot.preampDb + dx * 0.035f) * 10f).roundToInt() / 10f).coerceIn(-15f, 6f)
+            if (abs(next) <= 0.35f) next = 0f
+            slot.preampDb = next
             eqView?.preampDb = slot.preampDb
             eqView?.invalidate()
             setValue("%+.1f dB".format(slot.preampDb))
@@ -268,13 +396,27 @@ internal fun MainActivity.renderEqTab() {
         }
         onTap = {
             val slot = slots[activeSlot]
-            showNumericInputDialog("Preamp", "dB", slot.preampDb, -15f, 6f, 1) { v ->
-                ensureEditableSlot()
-                slots[activeSlot].preampDb = v
-                eqView?.preampDb = v
-                eqView?.invalidate()
-                setValue("%+.1f dB".format(v))
-                sendPreampAsync()
+            val curPre = slot.preampDb
+            showNumericInputDialog("Preamp", "dB", curPre, -15f, 6f, 1) { v ->
+                val applyPre: (Float) -> Unit = { target ->
+                    ensureEditableSlot()
+                    slots[activeSlot].preampDb = target
+                    eqView?.preampDb = target
+                    eqView?.invalidate()
+                    setValue("%+.1f dB".format(target))
+                    sendPreampAsync()
+                }
+                val reason = preampRaiseConfirmReason(curPre, v)
+                if (reason != null) {
+                    AlertDialog.Builder(this@renderEqTab, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Raise Preamp?")
+                        .setMessage("Warning: $reason")
+                        .setPositiveButton("Confirm Preamp") { _, _ -> applyPre(v) }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                } else {
+                    applyPre(v)
+                }
             }
         }
     }
@@ -287,7 +429,9 @@ internal fun MainActivity.renderEqTab() {
         onScrubDelta = { dx ->
             ensureEditableSlot()
             val slot = slots[activeSlot]
-            slot.balanceDb = (((slot.balanceDb + dx * 0.08f) * 2f).roundToInt() / 2f).coerceIn(-30f, 30f)
+            var next = (((slot.balanceDb + dx * 0.08f) * 2f).roundToInt() / 2f).coerceIn(-30f, 30f)
+            if (abs(next) <= 1.0f) next = 0f
+            slot.balanceDb = next
             setValue("%+.1f dB".format(slot.balanceDb))
             sendPreampAsync()
         }
@@ -306,17 +450,37 @@ internal fun MainActivity.renderEqTab() {
     tabContent.addView(balC)
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("Stereo Width (M/S)", "$stereoWidthPct%") {
-        showRangeSheet("Stereo Width", stereoWidthPct, 0, 200, { "$it%" }) { v ->
+    val wLabel = when (stereoWidthPct) {
+        0 -> "0% (Mono)"
+        100 -> "100% (Normal)"
+        else -> "$stereoWidthPct%"
+    }
+    tabContent.addView(makeValueRow("Stereo Width (Default 100%)", wLabel) {
+        showRangeSheet("Stereo Width (0%=Mono, 100%=Normal, 200%=Wide)", stereoWidthPct, 0, 200, { "$it%" }, detentVal = 100, snapRadius = 6) { v ->
             stereoWidthPct = v; sendExtDspAsync(); renderCurrentTab()
         }
     })
     tabContent.addView(makeHairline())
 
-    tabContent.addView(makeValueRow("ISO 226 Loudness", "$loudnessPct%") {
-        showRangeSheet("ISO 226 Loudness", loudnessPct, 0, 100, { "$it%" }) { v ->
+    val lLabel = if (loudnessPct == 0) "0% (Off)" else "$loudnessPct%"
+    tabContent.addView(makeValueRow("ISO 226 Loudness (Default 0%)", lLabel) {
+        showRangeSheet("ISO 226 Loudness (0%=Off)", loudnessPct, 0, 100, { "$it%" }) { v ->
             loudnessPct = v; sendExtDspAsync(); renderCurrentTab()
         }
+    })
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Reset DSP Defaults", "Width 100% / Off") {
+        ensureEditableSlot()
+        val cur = slots[activeSlot]
+        cur.balanceDb = 0f
+        cur.crossfeed = 0
+        stereoWidthPct = 100
+        loudnessPct = 0
+        sendPreampAsync()
+        sendExtDspAsync()
+        renderCurrentTab()
+        Toast.makeText(this, "DSP reset: Width 100%, Loudness 0%, Crossfeed Off, Bal 0 dB", Toast.LENGTH_SHORT).show()
     })
     tabContent.addView(makeHairline())
 
@@ -358,18 +522,25 @@ internal fun MainActivity.renderEqTab() {
     tabContent.addView(makeHairline())
 
     tabContent.addView(makeValueRow("Flatten Slot", "Reset 0 dB") {
-        ensureEditableSlot()
-        val flat = PeqDefaults.flatBands()
-        val cur = slots[activeSlot]
-        cur.preampDb = 0f
-        for (i in 0 until PeqDefaults.NUM_BANDS) cur.bands[i] = flat[i]
-        markDirty()
-        Ks01Service.usbExec.execute {
-            for (i in 0 until PeqDefaults.NUM_BANDS) hid.setPeqBand(i, flat[i])
-            hid.setPreampDsp(0f, peqEnabled, cur.balanceDb, cur.softClip, cur.autoHeadroom, cur.crossfeed)
-        }
-        renderCurrentTab()
-        Toast.makeText(this, "Slot ${activeSlot + 1} reset to Flat 0 dB", Toast.LENGTH_SHORT).show()
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Flatten Slot ${activeSlot + 1}?")
+            .setMessage("Reset all bands and preamp to 0.0 dB? Unsaved changes in this slot will be lost.")
+            .setPositiveButton("Flatten") { _, _ ->
+                ensureEditableSlot()
+                val flat = PeqDefaults.flatBands()
+                val cur = slots[activeSlot]
+                cur.preampDb = 0f
+                for (i in 0 until PeqDefaults.NUM_BANDS) cur.bands[i] = flat[i]
+                markDirty()
+                Ks01Service.usbExec.execute {
+                    for (i in 0 until PeqDefaults.NUM_BANDS) hid.setPeqBand(i, flat[i])
+                    hid.setPreampDsp(0f, peqEnabled, cur.balanceDb, cur.softClip, cur.autoHeadroom, cur.crossfeed)
+                }
+                renderCurrentTab()
+                Toast.makeText(this, "Slot ${activeSlot + 1} reset to Flat 0 dB", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     })
     tabContent.addView(makeHairline())
 }
@@ -410,13 +581,41 @@ private fun MainActivity.showApoImportDialog() {
     }
     wrap.addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
+    val confirmAndImport: (String) -> Unit = { txt ->
+        val parsed = PeqDefaults.parseApoText(txt)
+        if (parsed == null) {
+            Toast.makeText(this, "No Squiglink / Equalizer APO filters found", Toast.LENGTH_SHORT).show()
+        } else {
+            val cur = slots[activeSlot]
+            val trim = if (hid.isConnected) lastAutoTrimDb else null
+            val reason = preampTransitionConfirmReason(
+                "Importing APO",
+                peqEnabled,
+                cur.preampDb,
+                cur.autoHeadroom,
+                trim,
+                parsed.preampDb
+            )
+            if (reason != null) {
+                AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Import APO?")
+                    .setMessage("Warning: $reason")
+                    .setPositiveButton("Confirm Import") { _, _ -> applyApoImport(txt) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            } else {
+                applyApoImport(txt)
+            }
+        }
+    }
+
     val dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
         .setTitle("Import Squiglink / APO")
         .setView(wrap)
-        .setPositiveButton("Import") { _, _ -> applyApoImport(input.text.toString()) }
+        .setPositiveButton("Import") { _, _ -> confirmAndImport(input.text.toString()) }
         .setNeutralButton("Paste") { _, _ ->
             val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-            if (txt.isNotBlank()) applyApoImport(txt)
+            if (txt.isNotBlank()) confirmAndImport(txt)
             else Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
         }
         .setNegativeButton("Cancel", null)

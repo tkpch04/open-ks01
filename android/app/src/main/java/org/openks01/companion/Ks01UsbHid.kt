@@ -40,7 +40,8 @@ data class DeviceStatus(
     val btnMap: IntArray,
     val autoHeadroom: Boolean,
     val crossfeed: Int,
-    val volPct: Int
+    val volPct: Int,
+    val autoTrimDb: Float?
 )
 
 data class ExtStatus(
@@ -52,7 +53,8 @@ data class ExtStatus(
     val rateProfileEn: Boolean,
     val profFilter: IntArray,
     val profDpll: IntArray,
-    val activeSlotName: String
+    val activeSlotName: String,
+    val thermalFlags: Int = 0
 )
 
 class Ks01UsbHid(private val context: Context) {
@@ -254,6 +256,7 @@ class Ks01UsbHid(private val context: Context) {
         val xfeed = (flags61 and 0x03).coerceIn(0, 3)
         val isMuted = ((flags61 and 0x40) != 0) || (lastAtten == 0xFF)
         val isDsd = (flags61 and 0x80) != 0
+        val autoTrimDb = if (r.size >= 63) -(r[62].toInt() and 0xFF) / 10f else null
 
         return DeviceStatus(
             sampleRateHz = fs,
@@ -282,7 +285,8 @@ class Ks01UsbHid(private val context: Context) {
             btnMap = btnMap,
             autoHeadroom = autoHr,
             crossfeed = xfeed,
-            volPct = volPct
+            volPct = volPct,
+            autoTrimDb = autoTrimDb
         )
     }
 
@@ -306,8 +310,10 @@ class Ks01UsbHid(private val context: Context) {
         val rawName = r.copyOfRange(16, 32)
         val endIdx = rawName.indexOf(0.toByte()).let { if (it < 0) rawName.size else it }
         val name = String(rawName, 0, endIdx, Charsets.US_ASCII).trim()
+        val fwVer = r[2].toInt() and 0xFF
+        val thermFlags = if (fwVer >= 49 && r.size >= 47) (r[46].toInt() and 0xFF) else 0
         return ExtStatus(
-            fwVersion = r[2].toInt() and 0xFF,
+            fwVersion = fwVer,
             slotCount = (r[3].toInt() and 0xFF).coerceAtLeast(4),
             bandCount = (r[4].toInt() and 0xFF).coerceAtLeast(10),
             stereoWidthPct = (r[6].toInt() and 0xFF).coerceIn(0, 200),
@@ -315,7 +321,8 @@ class Ks01UsbHid(private val context: Context) {
             rateProfileEn = r[8].toInt() != 0,
             profFilter = pf,
             profDpll = pd,
-            activeSlotName = name
+            activeSlotName = name,
+            thermalFlags = thermFlags
         )
     }
 

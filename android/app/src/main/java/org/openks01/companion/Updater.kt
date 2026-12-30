@@ -35,7 +35,7 @@ data class ReleaseInfo(
 )
 
 object Updater {
-    const val APP_VERSION = "1.2.0"
+    const val APP_VERSION = "2.1.0"
     private const val GITHUB_REPO = "tkpch04/open-ks01"
     private const val PREFS_NAME = "openks01_prefs"
     private const val KEY_HIDE_WELCOME = "hide_welcome_guide"
@@ -98,6 +98,27 @@ object Updater {
         }
     }
 
+    private fun parseEkfAssetFromExpandedHtml(html: String): String? {
+        val needle = "/$GITHUB_REPO/releases/download/"
+        var fallback: String? = null
+        var start = 0
+        while (true) {
+            val idx = html.indexOf(needle, start)
+            if (idx < 0) return fallback
+            val pathStart = idx + needle.length
+            var end = pathStart
+            while (end < html.length && html[end] !in charArrayOf('"', '\'', '<', '>', ' ')) end++
+            val path = html.substring(pathStart, end)
+            val fname = path.substringAfterLast('/').lowercase()
+            if (fname.endsWith(".ekf") && !fname.contains("fault_test")) {
+                val url = "https://github.com$needle$path"
+                if (fname.startsWith("open_ks01_v")) return url
+                if (fname == "open_ks01.ekf" && fallback == null) fallback = url
+            }
+            start = end
+        }
+    }
+
     // Uses github.com redirect + expanded_assets HTML instead of api.github.com
     // to avoid the 60 req/hr unauthenticated GitHub API rate limit on mobile CGNAT IPs.
     fun checkLatestRelease(): ReleaseInfo? {
@@ -137,7 +158,7 @@ object Updater {
         }
 
         val apkUrl = parseAssetFromExpandedHtml(assetsHtml, "open-ks01-companion.apk")
-        val ekfUrl = parseAssetFromExpandedHtml(assetsHtml, "open_ks01.ekf")
+        val ekfUrl = parseEkfAssetFromExpandedHtml(assetsHtml)
         return ReleaseInfo(tag, htmlUrl, apkUrl, ekfUrl)
     }
 
