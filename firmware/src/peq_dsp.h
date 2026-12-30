@@ -78,7 +78,6 @@ typedef struct {
 } peq_engine_t;
 
 void peq_init(peq_engine_t *peq, uint32_t sample_rate_hz);
-void peq_load_preset_kz_pr2(peq_engine_t *peq);
 void peq_load_preset_flat(peq_engine_t *peq);
 void peq_set_sample_rate(peq_engine_t *peq, uint32_t sample_rate_hz);
 void peq_set_band(peq_engine_t *peq, uint8_t idx, peq_band_cfg_t cfg);

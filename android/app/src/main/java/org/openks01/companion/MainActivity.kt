@@ -38,10 +38,11 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var hid: Ks01UsbHid
     private val uiHandler = Handler(Looper.getMainLooper())
     internal val slots = PeqDefaults.defaultSlots()
-    internal val shortSlotNames = arrayOf("TAME", "WARM", "CUSTOM", "FLAT")
+    internal val shortSlotNames = arrayOf("FLAT", "WARM", "VOCAL", "USER")
 
     internal var activeSlot = 0
     internal var selectedBand = 0
+    internal var visibleBands = 10
     internal var peqEnabled = true
     internal var protectSlots = true
     private var flashDirty = false
@@ -152,6 +153,9 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         hid = Ks01UsbHid.shared(this)
+        visibleBands = getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE)
+            .getInt("visible_bands", 10)
+            .let { if (it in PeqDefaults.bandCountChoices) it else 10 }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -273,6 +277,9 @@ class MainActivity : AppCompatActivity() {
         slot.autoHeadroom = st.autoHeadroom
         slot.crossfeed = st.crossfeed
         for (i in 0..9) bands[i]?.let { slot.bands[i] = it }
+        val needed = PeqDefaults.minBandsForSlot(slot.bands)
+        if (needed > visibleBands) visibleBands = needed
+        if (selectedBand >= visibleBands) selectedBand = 0
 
         updateHeaderLine()
         updateVolumeRow()
@@ -358,7 +365,8 @@ class MainActivity : AppCompatActivity() {
 
     internal fun computeGraphHeightPx(): Int {
         val screenDp = resources.displayMetrics.heightPixels / resources.displayMetrics.density
-        val availForGraph = (screenDp - 486f).coerceIn(170f, 240f)
+        val chromeDp = if (visibleBands <= 5) 438f else 486f
+        val availForGraph = (screenDp - chromeDp).coerceIn(170f, 268f)
         return (availForGraph * resources.displayMetrics.density).roundToInt()
     }
 
@@ -610,27 +618,76 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun ensureEditableSlot() {
-        if (protectSlots && activeSlot < 2) {
+        if (protectSlots && activeSlot < 3) {
             val src = slots[activeSlot]
-            val dst = slots[2]
+            val dst = slots[3]
             dst.preampDb = src.preampDb
             dst.balanceDb = src.balanceDb
             dst.softClip = src.softClip
             dst.autoHeadroom = src.autoHeadroom
             dst.crossfeed = src.crossfeed
             for (i in 0..9) dst.bands[i] = src.bands[i].copy()
-            activeSlot = 2
+            activeSlot = 3
             val copyBands = Array(10) { i -> dst.bands[i].copy() }
             val pre = dst.preampDb; val bal = dst.balanceDb; val sc = dst.softClip
             val ah = dst.autoHeadroom; val xf = dst.crossfeed; val en = peqEnabled
             Ks01Service.usbExec.execute {
-                hid.switchPresetSlot(2)
+                hid.switchPresetSlot(3)
                 for (i in 0..9) hid.setPeqBand(i, copyBands[i])
                 hid.setPreampDsp(pre, en, bal, sc, ah, xf)
             }
             refreshSlotTabsHighlight()
             refreshBandGridHighlight()
         }
+    }
+
+    internal fun updateVisibleBands(count: Int) {
+        val chosen = if (count in PeqDefaults.bandCountChoices) count else 10
+        visibleBands = chosen
+        getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE)
+            .edit().putInt("visible_bands", chosen).apply()
+        if (selectedBand >= chosen) selectedBand = chosen - 1
+
+        val hasHiddenActive = (chosen until 10).any {
+            kotlin.math.abs(slots[activeSlot].bands[it].gainDb) >= 0.05f
+        }
+        if (hasHiddenActive) {
+            ensureEditableSlot()
+            val defaults = PeqDefaults.flatBands()
+            for (i in chosen until 10) {
+                slots[activeSlot].bands[i] = defaults[i]
+                sendBandAsync(i, defaults[i])
+            }
+        }
+        renderCurrentTab()
+    }
+
+    internal fun applyApoImport(text: String) {
+        val parsed = PeqDefaults.parseApoText(text)
+        if (parsed == null) {
+            Toast.makeText(this, "No Squiglink / Equalizer APO filters found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        ensureEditableSlot()
+        val s = slots[activeSlot]
+        s.preampDb = parsed.preampDb
+        for (i in 0..9) s.bands[i] = parsed.bands[i].copy()
+        val needed = PeqDefaults.minBandsForSlot(s.bands)
+        if (needed > visibleBands) {
+            visibleBands = needed
+            getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE)
+                .edit().putInt("visible_bands", visibleBands).apply()
+        }
+        markDirty()
+        val copyBands = Array(10) { i -> s.bands[i].copy() }
+        val pre = s.preampDb; val bal = s.balanceDb; val sc = s.softClip
+        val ah = s.autoHeadroom; val xf = s.crossfeed; val en = peqEnabled
+        Ks01Service.usbExec.execute {
+            for (i in 0..9) hid.setPeqBand(i, copyBands[i])
+            hid.setPreampDsp(pre, en, bal, sc, ah, xf)
+        }
+        renderCurrentTab()
+        Toast.makeText(this, "Imported ${parsed.activeCount} filters into Slot ${activeSlot + 1}", Toast.LENGTH_SHORT).show()
     }
 
     private fun refreshSlotTabsHighlight() {

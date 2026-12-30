@@ -2,8 +2,27 @@ use crate::app::{OpenKs01App, PRESETS_DIR};
 use crate::audio_win::{set_endpoint_mute, set_endpoint_volume};
 use crate::peq::{
     export_equalizer_apo, export_wavelet_graphic_eq, flat_bands, parse_preset, serialize_preset,
-    BandType, PeqBand, NUM_BANDS, NUM_SLOTS,
+    BandType, PeqBand, BAND_COUNT_CHOICES, NUM_BANDS, NUM_SLOTS,
 };
+
+fn browse_apo_file() -> Option<String> {
+    let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Squiglink / Equalizer APO (*.txt)|*.txt|All (*.*)|*.*'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }";
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .output()
+        .ok()?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path.is_empty() { None } else { Some(path) }
+}
+
+fn read_clipboard_text() -> Option<String> {
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", "Get-Clipboard -Raw"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if text.trim().is_empty() { None } else { Some(text) }
+}
 use crate::theme::{ACCENT, DANGER_RED, HAIRLINE, OK_GREEN, SURFACE, TEXT_DIM, TEXT_PRIMARY};
 use crate::ui::eq_graph::draw_eq_graph;
 use crate::ui::knobs::rotary_knob;
@@ -35,7 +54,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             });
         peq_toggle_changed = ui.checkbox(&mut app.peq_enabled, "PEQ On").changed();
         ui.checkbox(&mut app.lock_factory_slots, "Protect Slots")
-            .on_hover_text("Auto-copies edits from factory slots into Slot 3 (User Custom).");
+            .on_hover_text("Auto-copies edits from factory slots into Slot 4 (User Custom).");
         if !app.peq_enabled && app.crossfeed == 0 {
             ui.colored_label(OK_GREEN, "BIT-PERFECT");
         }
@@ -109,6 +128,17 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                     }
                 }
             });
+
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Bands").color(TEXT_DIM));
+        for n in BAND_COUNT_CHOICES {
+            let sel = app.visible_bands == n;
+            if ui.selectable_label(sel, format!("{n}")).clicked() && !sel {
+                app.set_visible_bands(n);
+            }
+        }
     });
 
     if slot_dsp_changed {
@@ -128,15 +158,16 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     draw_eq_graph(app, ui);
     ui.add_space(8.0);
 
-    // 10-band horizontal knob strip
+    // Dynamic horizontal knob strip (adapts cleanly to 3 / 5 / 7 / 10 active bands)
+    let vis = app.visible_bands.clamp(1, NUM_BANDS);
     let avail_w = ui.available_width();
-    let card_w = ((avail_w - 9.0 * 8.0) / 10.0 - 12.0).clamp(72.0, 118.0);
+    let card_w = ((avail_w - (vis.saturating_sub(1) as f32) * 8.0) / (vis as f32) - 12.0).clamp(72.0, 168.0);
 
     egui::ScrollArea::horizontal().id_salt("eq_strip_scroll").show(ui, |ui| {
         let mut updates: Vec<(usize, PeqBand)> = Vec::new();
         let mut bands_copy = app.slots[app.active_slot].bands;
         ui.horizontal_top(|ui| {
-            for (i, b) in bands_copy.iter_mut().enumerate().take(NUM_BANDS) {
+            for (i, b) in bands_copy.iter_mut().enumerate().take(vis) {
                 let mut changed = false;
                 let active = app.peq_enabled && b.kind != BandType::Bypass;
                 let is_focused = app.dragging_band == Some(i);
@@ -292,6 +323,34 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         }
 
         ui.separator();
+        if ui
+            .button("Import APO...")
+            .on_hover_text("Load Equalizer APO / Squiglink / AutoEQ .txt file")
+            .clicked()
+        {
+            if let Some(p) = browse_apo_file() {
+                match std::fs::read_to_string(&p) {
+                    Ok(txt) => {
+                        let name = std::path::Path::new(&p)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("APO");
+                        app.apply_apo_import(&txt, name);
+                    }
+                    Err(e) => app.export_notice = format!("Read failed: {e}"),
+                }
+            }
+        }
+        if ui
+            .button("Paste APO")
+            .on_hover_text("Paste Squiglink / AutoEQ filter text from clipboard")
+            .clicked()
+        {
+            match read_clipboard_text() {
+                Some(txt) => app.apply_apo_import(&txt, "clipboard"),
+                None => app.export_notice = "Clipboard is empty.".to_string(),
+            }
+        }
         let slot = &app.slots[app.active_slot];
         if ui.button("Copy APO").clicked() {
             ui.ctx().copy_text(export_equalizer_apo(&slot.bands, slot.preamp_db));

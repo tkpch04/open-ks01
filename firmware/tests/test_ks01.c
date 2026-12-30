@@ -127,7 +127,7 @@ static void test_dac_oled_and_config(void) {
     oled_state_t oled;
     assert(oled_init(&oled, &ops) == 0);
     assert(oled_set_flip_180(&oled, &ops, true) == 0 && oled.flip_180);
-    oled_render_status(&oled, 192000u, false, 35u, "KZ PR2", 1u);
+    oled_render_status(&oled, 192000u, false, 35u, "Warm Harman", 1u);
     int non_zero = 0;
     for (size_t p = 0; p < OLED_PAGES; ++p)
         for (size_t x = 0; x < OLED_WIDTH; ++x)
@@ -158,7 +158,7 @@ static void test_safety_boot_and_hid(void) {
     uint8_t req[KS01_HID_PAYLOAD_LEN] = {0};
     uint8_t resp[KS01_HID_PAYLOAD_LEN] = {0};
 
-    /* Switch to Preset Slot 1 (KZ PR2 Warm) */
+    /* Switch to Preset Slot 1 (Warm Harman) */
     req[0] = HID_CMD_SWITCH_PRESET_SLOT;
     req[1] = 1u;
     assert(ks01_hid_handle_packet(&dev, req, resp) == 0 && dev.cfg.active_slot == 1u);

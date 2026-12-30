@@ -38,35 +38,121 @@ data class PresetSlot(
     val bands: Array<PeqBand>
 )
 
+data class ApoImportResult(
+    val preampDb: Float,
+    val bands: Array<PeqBand>,
+    val activeCount: Int
+)
+
 object PeqDefaults {
     val defaultFreqs = floatArrayOf(32f, 64f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 12000f)
+    val bandCountChoices = intArrayOf(3, 5, 7, 10)
 
     fun flatBands(): Array<PeqBand> =
         Array(10) { i -> PeqBand(BandType.PEAK, defaultFreqs[i], 0f, 1.41f) }
 
     fun defaultSlots(): Array<PresetSlot> {
-        val tame = flatBands()
-        tame[0] = PeqBand(BandType.LOW_SHELF, 65f, 2.5f, 0.71f)
-        tame[2] = PeqBand(BandType.PEAK, 250f, -0.5f, 1.20f)
-        tame[5] = PeqBand(BandType.PEAK, 2200f, 1.5f, 1.40f)
-        tame[6] = PeqBand(BandType.PEAK, 4500f, -1.0f, 2.00f)
-        tame[7] = PeqBand(BandType.PEAK, 6400f, -1.5f, 2.50f)
-        tame[8] = PeqBand(BandType.PEAK, 8000f, -4.5f, 2.80f)
-        tame[9] = PeqBand(BandType.PEAK, 10500f, -2.5f, 3.50f)
-
         val warm = flatBands()
-        warm[0] = PeqBand(BandType.LOW_SHELF, 80f, 3.5f, 0.71f)
-        warm[2] = PeqBand(BandType.PEAK, 250f, -1.5f, 1.10f)
-        warm[5] = PeqBand(BandType.PEAK, 2500f, 1.5f, 1.50f)
-        warm[8] = PeqBand(BandType.PEAK, 8000f, -5.5f, 2.50f)
-        warm[9] = PeqBand(BandType.PEAK, 11500f, -3.0f, 3.00f)
+        warm[0] = PeqBand(BandType.LOW_SHELF, 85f, 2.5f, 0.71f)
+        warm[3] = PeqBand(BandType.PEAK, 200f, 0.8f, 0.90f)
+        warm[7] = PeqBand(BandType.PEAK, 3200f, -1.0f, 1.40f)
+        warm[9] = PeqBand(BandType.PEAK, 10000f, 0.6f, 1.00f)
+
+        val vocal = flatBands()
+        vocal[3] = PeqBand(BandType.PEAK, 220f, -1.0f, 0.90f)
+        vocal[6] = PeqBand(BandType.PEAK, 1800f, 1.5f, 1.20f)
+        vocal[7] = PeqBand(BandType.PEAK, 3500f, 1.8f, 1.50f)
+        vocal[9] = PeqBand(BandType.HIGH_SHELF, 10000f, 1.5f, 0.71f)
 
         return arrayOf(
-            PresetSlot("KZ PR2 Tame", -3.0f, 0f, true, false, 0, tame),
-            PresetSlot("KZ PR2 Warm", -4.0f, 0f, true, false, 0, warm),
-            PresetSlot("User Custom", 0f, 0f, true, false, 0, flatBands()),
-            PresetSlot("Flat Ref", 0f, 0f, false, false, 0, flatBands())
+            PresetSlot("Flat Ref", 0f, 0f, true, false, 0, flatBands()),
+            PresetSlot("Warm Harman", -2.5f, 0f, true, false, 0, warm),
+            PresetSlot("Vocal Detail", -2.0f, 0f, true, false, 0, vocal),
+            PresetSlot("User Custom", 0f, 0f, true, false, 0, flatBands())
         )
+    }
+
+    fun minBandsForSlot(bands: Array<PeqBand>): Int {
+        var highest = 1
+        for (i in bands.indices.reversed()) {
+            val b = bands[i]
+            if (b.type != BandType.BYPASS && kotlin.math.abs(b.gainDb) >= 0.05f) {
+                highest = i + 1
+                break
+            }
+        }
+        return bandCountChoices.firstOrNull { it >= highest } ?: 10
+    }
+
+    private fun parseFloatLoose(tok: String): Float? =
+        tok.trim().replace(',', '.').toFloatOrNull()
+
+    fun parseApoText(text: String): ApoImportResult? {
+        var preamp = 0f
+        val bands = flatBands()
+        var idx = 0
+        var sawPreamp = false
+
+        for (raw in text.lineSequence()) {
+            val line = raw.substringBefore('#').trim()
+            if (line.isEmpty()) continue
+            val lower = line.lowercase()
+            if (lower.startsWith("preamp:")) {
+                val firstTok = line.substring(7).trim().split(Regex("\\s+")).firstOrNull()
+                firstTok?.let(::parseFloatLoose)?.let {
+                    preamp = it.coerceIn(-12f, 6f)
+                    sawPreamp = true
+                }
+                continue
+            }
+            if (!lower.startsWith("filter")) continue
+            val after = line.substringAfter(':', "").trim()
+            if (after.isEmpty()) continue
+            val toks = after.split(Regex("\\s+"))
+            if (toks.size < 4) continue
+            if (toks[0].equals("OFF", ignoreCase = true)) continue
+            val start = if (toks[0].equals("ON", ignoreCase = true)) 1 else 0
+            if (start >= toks.size) continue
+
+            val type = when (toks[start].uppercase()) {
+                "PK", "PEQ", "PEAK" -> BandType.PEAK
+                "LSC", "LS", "LSQ", "LOWSHELF" -> BandType.LOW_SHELF
+                "HSC", "HS", "HSQ", "HIGHSHELF" -> BandType.HIGH_SHELF
+                "LP", "LPQ", "LOWPASS" -> BandType.LOW_PASS
+                "HP", "HPQ", "HIGHPASS" -> BandType.HIGH_PASS
+                else -> continue
+            }
+
+            var freq: Float? = null
+            var gain = 0f
+            var q = 1.41f
+            var t = start + 1
+            while (t < toks.size) {
+                when {
+                    toks[t].equals("Fc", ignoreCase = true) && t + 1 < toks.size -> {
+                        freq = parseFloatLoose(toks[t + 1]); t += 2
+                    }
+                    toks[t].equals("Gain", ignoreCase = true) && t + 1 < toks.size -> {
+                        parseFloatLoose(toks[t + 1])?.let { gain = it }; t += 2
+                    }
+                    toks[t].equals("Q", ignoreCase = true) && t + 1 < toks.size -> {
+                        parseFloatLoose(toks[t + 1])?.let { q = it }; t += 2
+                    }
+                    else -> t += 1
+                }
+            }
+            if (freq != null && idx < 10) {
+                bands[idx] = PeqBand(
+                    type = type,
+                    freqHz = freq.coerceIn(20f, 20000f),
+                    gainDb = gain.coerceIn(-15f, 15f),
+                    q = q.coerceIn(0.20f, 12.0f)
+                )
+                idx++
+            }
+        }
+        if (idx == 0 && !sawPreamp) return null
+        return ApoImportResult(preamp, bands, idx)
     }
 
     fun bandResponseDb(b: PeqBand, freq: Double, fs: Double = 48000.0): Double {

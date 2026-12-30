@@ -254,7 +254,7 @@ void peq_init(peq_engine_t *peq, uint32_t sample_rate_hz) {
     memset(peq, 0, sizeof(*peq));
     peq->sample_rate_hz = (sample_rate_hz > 0u) ? sample_rate_hz : 48000u;
     peq->soft_clip = true;
-    peq_load_preset_kz_pr2(peq);
+    peq_load_preset_flat(peq);
 }
 
 void peq_load_preset_flat(peq_engine_t *peq) {
@@ -268,19 +268,6 @@ void peq_load_preset_flat(peq_engine_t *peq) {
     for (uint8_t i = 0; i < PEQ_NUM_BANDS; ++i) {
         peq->cfg[i] = (peq_band_cfg_t){ PEQ_BAND_PEAK, default_freqs[i], 0.0f, 1.41f };
     }
-    peq_reset_state(peq);
-    recompute_all(peq);
-}
-
-void peq_load_preset_kz_pr2(peq_engine_t *peq) {
-    peq_load_preset_flat(peq);
-    peq->enabled = true;
-    peq->pending_enabled = true;
-    peq->preamp_db = -3.0f;
-    peq->cfg[0] = (peq_band_cfg_t){ PEQ_BAND_LOWSHELF,  65.0f,   2.5f, 0.71f };
-    peq->cfg[5] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    2200.0f,   1.5f, 1.40f };
-    peq->cfg[8] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    8000.0f,  -4.5f, 2.80f };
-    peq->cfg[9] = (peq_band_cfg_t){ PEQ_BAND_PEAK,   10500.0f,  -2.5f, 3.50f };
     peq_reset_state(peq);
     recompute_all(peq);
 }

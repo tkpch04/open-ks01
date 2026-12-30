@@ -1,11 +1,19 @@
 package org.openks01.companion
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -69,6 +77,7 @@ internal fun MainActivity.renderEqTab() {
     // 2. Hero Edge-to-Edge Response Graph
     val curve = EqCurveView(this).apply {
         bands = s.bands
+        visibleBands = this@renderEqTab.visibleBands
         preampDb = s.preampDb
         peqEnabled = this@renderEqTab.peqEnabled
         selectedBand = this@renderEqTab.selectedBand
@@ -78,7 +87,7 @@ internal fun MainActivity.renderEqTab() {
             refreshEqParamCells()
         }
         onBandDragged = { idx, band, finished ->
-            if (protectSlots && activeSlot < 2) {
+            if (protectSlots && activeSlot < 3) {
                 ensureEditableSlot()
                 this.bands = slots[activeSlot].bands
                 slots[activeSlot].bands[idx] = band.copy()
@@ -94,15 +103,21 @@ internal fun MainActivity.renderEqTab() {
     tabContent.addView(curve, LinearLayout.LayoutParams(MATCH_PARENT, computeGraphHeightPx()))
     tabContent.addView(makeHairline())
 
-    // 3. 2x5 Band Selector Grid (each cell >= 48dp tall & ~80dp wide)
-    for (rowIdx in 0..1) {
+    // 3. Adaptive Band Selector Grid (1 row for 3/5 bands, 2 balanced rows for 7/10 bands; all cells >= 48dp)
+    val bandRows: List<IntRange> = when (visibleBands) {
+        3 -> listOf(0..2)
+        5 -> listOf(0..4)
+        7 -> listOf(0..3, 4..6)
+        else -> listOf(0..4, 5..9)
+    }
+    for (range in bandRows) {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (colIdx in 0..4) {
-            val bIdx = rowIdx * 5 + colIdx
+        val count = range.last - range.first + 1
+        for ((pos, bIdx) in range.withIndex()) {
             val cell = makeBandCell(bIdx)
             bandCellViews[bIdx] = cell
             row.addView(cell, LinearLayout.LayoutParams(0, dp(48), 1f))
-            if (colIdx < 4) row.addView(makeHairline(vertical = true))
+            if (pos < count - 1) row.addView(makeHairline(vertical = true))
         }
         tabContent.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
         tabContent.addView(makeHairline())
@@ -286,6 +301,94 @@ internal fun MainActivity.renderEqTab() {
 
     tabContent.addView(makeSwitchRow("Protect Slots", protectSlots) { c -> protectSlots = c })
     tabContent.addView(makeHairline())
+
+    val bandLabels = PeqDefaults.bandCountChoices.map { "$it Bands" }.toTypedArray()
+    val curBandChoice = PeqDefaults.bandCountChoices.indexOf(visibleBands).coerceAtLeast(0)
+    tabContent.addView(makeValueRow("Active Bands", "$visibleBands Bands") {
+        showChoiceSheet("Active PEQ Bands", bandLabels, curBandChoice) { pos ->
+            updateVisibleBands(PeqDefaults.bandCountChoices[pos])
+        }
+    })
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Import Squiglink / APO", "Paste", accentValue = true) {
+        showApoImportDialog()
+    })
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Flatten Slot", "Reset 0 dB") {
+        ensureEditableSlot()
+        val flat = PeqDefaults.flatBands()
+        val cur = slots[activeSlot]
+        cur.preampDb = 0f
+        for (i in 0..9) cur.bands[i] = flat[i]
+        markDirty()
+        Ks01Service.usbExec.execute {
+            for (i in 0..9) hid.setPeqBand(i, flat[i])
+            hid.setPreampDsp(0f, peqEnabled, cur.balanceDb, cur.softClip, cur.autoHeadroom, cur.crossfeed)
+        }
+        renderCurrentTab()
+        Toast.makeText(this, "Slot ${activeSlot + 1} reset to Flat 0 dB", Toast.LENGTH_SHORT).show()
+    })
+    tabContent.addView(makeHairline())
+}
+
+private fun MainActivity.showApoImportDialog() {
+    val wrap = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(Palette.SURFACE)
+        setPadding(dp(16), dp(14), dp(16), dp(8))
+    }
+    wrap.addView(TextView(this).apply {
+        text = "Paste Equalizer APO / Squiglink filter text:"
+        textSize = 12.5f
+        setTextColor(Palette.SECONDARY)
+        setPadding(0, 0, 0, dp(8))
+    })
+    val input = EditText(this).apply {
+        hint = "Preamp: -3.0 dB\nFilter 1: ON PK Fc 100 Hz Gain 2.0 dB Q 1.0"
+        setHintTextColor(Palette.MUTED_DIM)
+        setTextColor(Palette.TEXT)
+        textSize = 12.5f
+        minLines = 6
+        maxLines = 10
+        gravity = Gravity.TOP or Gravity.START
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        background = GradientDrawable().apply {
+            setColor(Palette.BG)
+            setStroke(dp(1), Palette.HAIRLINE)
+            cornerRadius = dp(4).toFloat()
+        }
+    }
+    // Auto-prefill from clipboard if it already looks like Squiglink / Equalizer APO text
+    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+    if (clip.contains("Filter", ignoreCase = true) || clip.contains("Preamp:", ignoreCase = true)) {
+        input.setText(clip)
+    }
+    wrap.addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+    val dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        .setTitle("Import Squiglink / APO")
+        .setView(wrap)
+        .setPositiveButton("Import") { _, _ -> applyApoImport(input.text.toString()) }
+        .setNeutralButton("Paste") { _, _ ->
+            val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            if (txt.isNotBlank()) applyApoImport(txt)
+            else Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+        }
+        .setNegativeButton("Cancel", null)
+        .create()
+    dlg.window?.setBackgroundDrawable(GradientDrawable().apply {
+        setColor(Palette.SURFACE)
+        setStroke(dp(1), Palette.HAIRLINE)
+        cornerRadius = dp(4).toFloat()
+    })
+    dlg.show()
+    dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Palette.ACCENT)
+    dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(Palette.TEXT)
+    dlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Palette.SECONDARY)
 }
 
 private fun MainActivity.makeBandCell(idx: Int): LinearLayout {

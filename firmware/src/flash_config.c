@@ -56,40 +56,36 @@ void ks01_cfg_load_defaults(ks01_flash_config_t *cfg) {
         .both_long     = BTN_ACT_TOGGLE_PEQ
     };
 
-    /* Slot 0: KZ PR2 - Tame 8kHz */
-    strncpy(cfg->slots[0].name, "KZ PR2 Tame", sizeof(cfg->slots[0].name) - 1);
-    cfg->slots[0].preamp_db = -3.0f;
+    /* Slot 0: Flat Reference (safe neutral default) */
+    strncpy(cfg->slots[0].name, "Flat Ref", sizeof(cfg->slots[0].name) - 1);
+    cfg->slots[0].preamp_db = 0.0f;
     cfg->slots[0].soft_clip = 1u;
     fill_flat_bands(cfg->slots[0].bands);
-    cfg->slots[0].bands[0] = (peq_band_cfg_t){ PEQ_BAND_LOWSHELF,  65.0f,  2.5f, 0.71f };
-    cfg->slots[0].bands[2] = (peq_band_cfg_t){ PEQ_BAND_PEAK,     250.0f, -0.5f, 1.20f };
-    cfg->slots[0].bands[5] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    2200.0f,  1.5f, 1.40f };
-    cfg->slots[0].bands[6] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    4500.0f, -1.0f, 2.00f };
-    cfg->slots[0].bands[7] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    6400.0f, -1.5f, 2.50f };
-    cfg->slots[0].bands[8] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    8000.0f, -4.5f, 2.80f };
-    cfg->slots[0].bands[9] = (peq_band_cfg_t){ PEQ_BAND_PEAK,   10500.0f, -2.5f, 3.50f };
 
-    /* Slot 1: KZ PR2 - Warm Harman */
-    strncpy(cfg->slots[1].name, "KZ PR2 Warm", sizeof(cfg->slots[1].name) - 1);
-    cfg->slots[1].preamp_db = -4.0f;
+    /* Slot 1: Warm Harman */
+    strncpy(cfg->slots[1].name, "Warm Harman", sizeof(cfg->slots[1].name) - 1);
+    cfg->slots[1].preamp_db = -2.5f;
     cfg->slots[1].soft_clip = 1u;
     fill_flat_bands(cfg->slots[1].bands);
-    cfg->slots[1].bands[0] = (peq_band_cfg_t){ PEQ_BAND_LOWSHELF,  80.0f,  3.5f, 0.71f };
-    cfg->slots[1].bands[2] = (peq_band_cfg_t){ PEQ_BAND_PEAK,     250.0f, -1.5f, 1.10f };
-    cfg->slots[1].bands[5] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    2500.0f,  1.5f, 1.50f };
-    cfg->slots[1].bands[8] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    8000.0f, -5.5f, 2.50f };
-    cfg->slots[1].bands[9] = (peq_band_cfg_t){ PEQ_BAND_PEAK,   11500.0f, -3.0f, 3.00f };
+    cfg->slots[1].bands[0] = (peq_band_cfg_t){ PEQ_BAND_LOWSHELF,   85.0f,  2.5f, 0.71f };
+    cfg->slots[1].bands[3] = (peq_band_cfg_t){ PEQ_BAND_PEAK,      200.0f,  0.8f, 0.90f };
+    cfg->slots[1].bands[7] = (peq_band_cfg_t){ PEQ_BAND_PEAK,     3200.0f, -1.0f, 1.40f };
+    cfg->slots[1].bands[9] = (peq_band_cfg_t){ PEQ_BAND_PEAK,    10000.0f,  0.6f, 1.00f };
 
-    /* Slot 2: Custom User */
-    strncpy(cfg->slots[2].name, "User Custom", sizeof(cfg->slots[2].name) - 1);
-    cfg->slots[2].preamp_db = 0.0f;
+    /* Slot 2: Vocal / Detail */
+    strncpy(cfg->slots[2].name, "Vocal Detail", sizeof(cfg->slots[2].name) - 1);
+    cfg->slots[2].preamp_db = -2.0f;
     cfg->slots[2].soft_clip = 1u;
     fill_flat_bands(cfg->slots[2].bands);
+    cfg->slots[2].bands[3] = (peq_band_cfg_t){ PEQ_BAND_PEAK,      220.0f, -1.0f, 0.90f };
+    cfg->slots[2].bands[6] = (peq_band_cfg_t){ PEQ_BAND_PEAK,     1800.0f,  1.5f, 1.20f };
+    cfg->slots[2].bands[7] = (peq_band_cfg_t){ PEQ_BAND_PEAK,     3500.0f,  1.8f, 1.50f };
+    cfg->slots[2].bands[9] = (peq_band_cfg_t){ PEQ_BAND_HIGHSHELF,10000.0f, 1.5f, 0.71f };
 
-    /* Slot 3: Flat Reference */
-    strncpy(cfg->slots[3].name, "Flat Ref", sizeof(cfg->slots[3].name) - 1);
+    /* Slot 3: User Custom */
+    strncpy(cfg->slots[3].name, "User Custom", sizeof(cfg->slots[3].name) - 1);
     cfg->slots[3].preamp_db = 0.0f;
-    cfg->slots[3].soft_clip = 0u;
+    cfg->slots[3].soft_clip = 1u;
     fill_flat_bands(cfg->slots[3].bands);
 
     ks01_cfg_seal(cfg);

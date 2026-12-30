@@ -10,7 +10,7 @@ Open-source bare-metal firmware, Windows desktop control app, Android companion,
 
 Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/open-ks01/releases):
 
-- `open_ks01.ekf` - Bare-metal firmware (**v45**)
+- `open_ks01.ekf` - Bare-metal firmware (**v46**)
 - `open-ks01-app.exe` - Native Windows desktop control app + `.ekf` firmware flasher (works from stock KS01 and OpenKS01)
 - `open-ks01-companion.apk` - Signed release Android companion (`minSdk 26`, `targetSdk 35`)
 - `ekf-tool.exe` - CLI `.ekf` inspector, unpacker, and packer
@@ -34,7 +34,7 @@ adb install -r open-ks01-companion.apk
 
 ## Components
 
-- **`firmware/`** - Bare-metal C11 firmware (**v45**) for MIMXRT1052 + host unit test suite:
+- **`firmware/`** - Bare-metal C11 firmware (**v46**) for MIMXRT1052 + host unit test suite:
   - Full UAC2 PCM `44.1 kHz - 768 kHz / 32-bit` + DoP DSD64/128/256 with EMA-filtered async feedback PLL (`<= +-976 PPM`) and DMA pre-buffer priming.
   - 10-band Parametric EQ (Peak, LowShelf, HighShelf, LowPass, HighPass, Bypass) with hybrid `f64` (`<= 600 Hz @ >= 88.2 kHz`) / native Cortex-M7 `f32` fast path, smoothstep crossfade on slot switch, 4-cycle C1 soft limiter, Auto-Headroom, L/R Balance, and Crossfeed.
   - `ES9038Q2M` full control: 7 digital filters, DPLL bandwidth, THD C2/C3 compensation, Anti-Standby, perceptual volume ramp, Synced OS / Independent HW volume modes, and direct `CMD_SET_HW_VOLUME` (`0x0D`).
@@ -42,11 +42,11 @@ adb install -r open-ks01-companion.apk
   - 8-gesture physical button engine (Right/Left Single/Double/Long + Both Short/Long) with standard 1-byte bitfield Consumer HID media keys.
   - CRC32-sealed 4-slot SPI NOR Flash config + built-in NXP SDP recovery bootloader + 3-strike SNVS crash guard.
 - **`app/`** - Native Windows desktop app in Rust (`eframe`/`egui` + `hidapi` + Win32 WASAPI/SMTC):
-  - Live 10-band interactive EQ graph + rotary knobs, Equalizer APO & Wavelet export, preset files, DAC & AVSG safety controls, live-state OLED preview & button mapper, and built-in `.ekf` firmware flasher.
+  - Live interactive PEQ graph + rotary knobs with configurable 3 / 5 / 7 / 10 active bands, Squiglink / AutoEQ Equalizer APO import & paste, APO / Wavelet export, preset files, DAC & AVSG safety controls, live-state OLED preview & button mapper, and direct `.ekf` firmware flasher (stock KS01 and OpenKS01).
 - **`android/`** - Lightweight native Kotlin Android Companion (`minSdk 26`, `targetSdk 35`):
   - Claims only Vendor Control HID Interface #2 so Poweramp, Apple Music, HiBy, and Spotify keep exclusive USB Audio ownership.
-  - Background `Ks01Service` foreground controller (live rate/temp/volume notification with quick `Vol -` / `Vol +` / `Preset` / `Mute` actions) + `MediaBridgeService` Now Playing to OLED sync.
-  - True 2-way sync (`GET_STATUS` + 10x `GET_PEQ_BAND`), industrial obsidian/amber UI with drag/pinch EQ graph, scrub/type parameter cells, live-state monochrome OLED previews, and 3-column button matrix.
+  - Background `Ks01Service` foreground controller (live rate/temp/volume notification with quick `Vol -` / `Vol +` / `Preset` / `Mute` actions) + `MediaBridgeService` Now Playing to OLED sync (`Show Title` toggle + manual `Sync Now`).
+  - True 2-way sync (`GET_STATUS` + 10x `GET_PEQ_BAND`), industrial obsidian/amber UI with drag/pinch EQ graph, configurable 3 / 5 / 7 / 10 active bands, Squiglink / AutoEQ paste import, scrub/type parameter cells, live-state monochrome OLED previews, and 3-column button matrix.
 - **`tools/`** - `ekf-tool` (Rust `.ekf` inspector/packer/unpacker) and `recover_ks01.py` (NXP SDP recovery utility).
 
 ## Repository Layout

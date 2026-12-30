@@ -16,6 +16,7 @@ import kotlin.math.roundToInt
 
 class EqCurveView(context: Context) : View(context) {
     var bands: Array<PeqBand> = PeqDefaults.flatBands()
+    var visibleBands: Int = 10
     var preampDb: Float = 0f
     var peqEnabled: Boolean = true
     var selectedBand: Int = 0
@@ -229,7 +230,8 @@ class EqCurveView(context: Context) : View(context) {
         canvas.drawPath(totalPath, totalCurvePaint)
 
         // 4. Band nodes plotted at each band's own (Freq, Gain) relative to 0 dB
-        for (i in bands.indices) {
+        val vis = visibleBands.coerceIn(1, bands.size)
+        for (i in 0 until vis) {
             val b = bands[i]
             val nx = freqToX(b.freqHz.toDouble())
             val ny = dbToY(b.gainDb.toDouble())
@@ -262,7 +264,8 @@ class EqCurveView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 var best = -1
                 var bestD = 30f * dp // >= 48dp diameter hit target
-                for (i in bands.indices) {
+                val vis = visibleBands.coerceIn(1, bands.size)
+                for (i in 0 until vis) {
                     val d = hypot(freqToX(bands[i].freqHz.toDouble()) - event.x, dbToY(bands[i].gainDb.toDouble()) - event.y)
                     if (d < bestD) { bestD = d; best = i }
                 }

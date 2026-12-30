@@ -48,9 +48,11 @@ pub fn draw_eq_graph(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         painter.text(Pos2::new(rect.left() + 4.0, y - 13.0), egui::Align2::LEFT_TOP, format!("{:+.0}", db), egui::FontId::proportional(10.5), TEXT_DIM);
     }
 
+    let vis = app.visible_bands.clamp(1, NUM_BANDS);
     let nearest_band = |bands: &[PeqBand], pos: Pos2, max_d: f32| -> Option<usize> {
         bands
             .iter()
+            .take(vis)
             .enumerate()
             .map(|(i, b)| (i, Pos2::new(freq_to_x(b.freq_hz as f64), db_to_y(b.gain_db as f64)).distance(pos)))
             .filter(|&(_, d)| d < max_d)
@@ -148,10 +150,11 @@ pub fn draw_eq_graph(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     let node_positions: Vec<Pos2> = slot
         .bands
         .iter()
+        .take(vis)
         .map(|b| Pos2::new(freq_to_x(b.freq_hz as f64), db_to_y(b.gain_db as f64)))
         .collect();
 
-    for (i, b) in slot.bands.iter().enumerate() {
+    for (i, b) in slot.bands.iter().take(vis).enumerate() {
         let p = node_positions[i];
         let is_focus = focus == Some(i);
         let is_active = app.peq_enabled && b.kind != BandType::Bypass && b.gain_db.abs() >= 0.05;

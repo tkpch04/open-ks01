@@ -75,52 +75,155 @@ pub fn flat_bands() -> [PeqBand; NUM_BANDS] {
 }
 
 pub fn default_slots() -> [PresetSlot; NUM_SLOTS] {
-    let mut s0 = flat_bands();
-    s0[0] = PeqBand { kind: BandType::LowShelf, freq_hz: 65.0, gain_db: 2.5, q: 0.71 };
-    s0[2] = PeqBand { kind: BandType::Peak, freq_hz: 250.0, gain_db: -0.5, q: 1.20 };
-    s0[5] = PeqBand { kind: BandType::Peak, freq_hz: 2200.0, gain_db: 1.5, q: 1.40 };
-    s0[6] = PeqBand { kind: BandType::Peak, freq_hz: 4500.0, gain_db: -1.0, q: 2.00 };
-    s0[7] = PeqBand { kind: BandType::Peak, freq_hz: 6400.0, gain_db: -1.5, q: 2.50 };
-    s0[8] = PeqBand { kind: BandType::Peak, freq_hz: 8000.0, gain_db: -4.5, q: 2.80 };
-    s0[9] = PeqBand { kind: BandType::Peak, freq_hz: 10500.0, gain_db: -2.5, q: 3.50 };
+    let mut warm = flat_bands();
+    warm[0] = PeqBand { kind: BandType::LowShelf, freq_hz: 85.0, gain_db: 2.5, q: 0.71 };
+    warm[3] = PeqBand { kind: BandType::Peak, freq_hz: 200.0, gain_db: 0.8, q: 0.90 };
+    warm[7] = PeqBand { kind: BandType::Peak, freq_hz: 3200.0, gain_db: -1.0, q: 1.40 };
+    warm[9] = PeqBand { kind: BandType::Peak, freq_hz: 10000.0, gain_db: 0.6, q: 1.00 };
 
-    let mut s1 = flat_bands();
-    s1[0] = PeqBand { kind: BandType::LowShelf, freq_hz: 80.0, gain_db: 3.5, q: 0.71 };
-    s1[2] = PeqBand { kind: BandType::Peak, freq_hz: 250.0, gain_db: -1.5, q: 1.10 };
-    s1[5] = PeqBand { kind: BandType::Peak, freq_hz: 2500.0, gain_db: 1.5, q: 1.50 };
-    s1[8] = PeqBand { kind: BandType::Peak, freq_hz: 8000.0, gain_db: -5.5, q: 2.50 };
-    s1[9] = PeqBand { kind: BandType::Peak, freq_hz: 11500.0, gain_db: -3.0, q: 3.00 };
+    let mut vocal = flat_bands();
+    vocal[3] = PeqBand { kind: BandType::Peak, freq_hz: 220.0, gain_db: -1.0, q: 0.90 };
+    vocal[6] = PeqBand { kind: BandType::Peak, freq_hz: 1800.0, gain_db: 1.5, q: 1.20 };
+    vocal[7] = PeqBand { kind: BandType::Peak, freq_hz: 3500.0, gain_db: 1.8, q: 1.50 };
+    vocal[9] = PeqBand { kind: BandType::HighShelf, freq_hz: 10000.0, gain_db: 1.5, q: 0.71 };
 
     [
         PresetSlot {
-            name: "Slot 1: KZ PR2 Tame 8kHz".to_string(),
-            preamp_db: -3.0,
-            balance_db: 0.0,
-            soft_clip: true,
-            bands: s0,
-        },
-        PresetSlot {
-            name: "Slot 2: KZ PR2 Warm Harman".to_string(),
-            preamp_db: -4.0,
-            balance_db: 0.0,
-            soft_clip: true,
-            bands: s1,
-        },
-        PresetSlot {
-            name: "Slot 3: User Custom".to_string(),
+            name: "Slot 1: Flat Ref".to_string(),
             preamp_db: 0.0,
             balance_db: 0.0,
             soft_clip: true,
             bands: flat_bands(),
         },
         PresetSlot {
-            name: "Slot 4: Flat Reference".to_string(),
+            name: "Slot 2: Warm Harman".to_string(),
+            preamp_db: -2.5,
+            balance_db: 0.0,
+            soft_clip: true,
+            bands: warm,
+        },
+        PresetSlot {
+            name: "Slot 3: Vocal Detail".to_string(),
+            preamp_db: -2.0,
+            balance_db: 0.0,
+            soft_clip: true,
+            bands: vocal,
+        },
+        PresetSlot {
+            name: "Slot 4: User Custom".to_string(),
             preamp_db: 0.0,
             balance_db: 0.0,
-            soft_clip: false,
+            soft_clip: true,
             bands: flat_bands(),
         },
     ]
+}
+
+pub const BAND_COUNT_CHOICES: [usize; 4] = [3, 5, 7, 10];
+
+pub fn min_bands_for_slot(bands: &[PeqBand; NUM_BANDS]) -> usize {
+    let highest = bands
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, b)| b.kind != BandType::Bypass && b.gain_db.abs() >= 0.05)
+        .map(|(i, _)| i + 1)
+        .unwrap_or(1);
+    BAND_COUNT_CHOICES
+        .into_iter()
+        .find(|&n| n >= highest)
+        .unwrap_or(NUM_BANDS)
+}
+
+fn parse_f32_loose(tok: &str) -> Option<f32> {
+    let clean = tok.trim().replace(',', ".");
+    clean.parse::<f32>().ok()
+}
+
+pub fn parse_equalizer_apo(text: &str) -> Result<(f32, [PeqBand; NUM_BANDS], usize), String> {
+    let mut preamp_db = 0.0f32;
+    let mut bands = flat_bands();
+    let mut idx = 0usize;
+    let mut saw_preamp = false;
+
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("preamp:") {
+            let rest = line[7..].trim();
+            if let Some(val) = rest.split_whitespace().next().and_then(parse_f32_loose) {
+                preamp_db = val.clamp(-12.0, 6.0);
+                saw_preamp = true;
+            }
+            continue;
+        }
+        if !lower.starts_with("filter") {
+            continue;
+        }
+        let Some((_, after_colon)) = line.split_once(':') else {
+            continue;
+        };
+        let toks: Vec<&str> = after_colon.split_whitespace().collect();
+        if toks.len() < 4 {
+            continue;
+        }
+        if toks[0].eq_ignore_ascii_case("off") {
+            continue;
+        }
+        let start = if toks[0].eq_ignore_ascii_case("on") { 1 } else { 0 };
+        if start >= toks.len() {
+            continue;
+        }
+        let kind = match toks[start].to_ascii_uppercase().as_str() {
+            "PK" | "PEQ" | "PEAK" => BandType::Peak,
+            "LSC" | "LS" | "LSQ" | "LOWSHELF" => BandType::LowShelf,
+            "HSC" | "HS" | "HSQ" | "HIGHSHELF" => BandType::HighShelf,
+            "LP" | "LPQ" | "LOWPASS" => BandType::LowPass,
+            "HP" | "HPQ" | "HIGHPASS" => BandType::HighPass,
+            _ => continue,
+        };
+        let mut freq = None;
+        let mut gain = 0.0f32;
+        let mut q = 1.41f32;
+        let mut t = start + 1;
+        while t < toks.len() {
+            if toks[t].eq_ignore_ascii_case("fc") && t + 1 < toks.len() {
+                freq = parse_f32_loose(toks[t + 1]);
+                t += 2;
+            } else if toks[t].eq_ignore_ascii_case("gain") && t + 1 < toks.len() {
+                if let Some(g) = parse_f32_loose(toks[t + 1]) {
+                    gain = g;
+                }
+                t += 2;
+            } else if toks[t].eq_ignore_ascii_case("q") && t + 1 < toks.len() {
+                if let Some(qv) = parse_f32_loose(toks[t + 1]) {
+                    q = qv;
+                }
+                t += 2;
+            } else {
+                t += 1;
+            }
+        }
+        if let Some(f) = freq {
+            if idx < NUM_BANDS {
+                bands[idx] = PeqBand {
+                    kind,
+                    freq_hz: f.clamp(20.0, 20_000.0),
+                    gain_db: gain.clamp(-15.0, 15.0),
+                    q: q.clamp(0.2, 12.0),
+                };
+                idx += 1;
+            }
+        }
+    }
+
+    if idx == 0 && !saw_preamp {
+        return Err("No Equalizer APO / Squiglink filters found.".to_string());
+    }
+    Ok((preamp_db, bands, idx))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -353,28 +456,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kz_pr2_tames_8khz_peak() {
+    fn default_slots_are_universal() {
         let slots = default_slots();
-        let g8k = total_response_db(&slots[0].bands, slots[0].preamp_db, true, 8000.0);
-        let g1k = total_response_db(&slots[0].bands, slots[0].preamp_db, true, 1000.0);
-        assert!(g8k < g1k - 4.0, "expected 8kHz attenuation: g8k={g8k}, g1k={g1k}");
+        let flat_1k = total_response_db(&slots[0].bands, slots[0].preamp_db, true, 1000.0);
+        assert!(flat_1k.abs() < 0.01);
+        let warm_60 = total_response_db(&slots[1].bands, slots[1].preamp_db, true, 60.0);
+        let warm_1k = total_response_db(&slots[1].bands, slots[1].preamp_db, true, 1000.0);
+        assert!(warm_60 > warm_1k + 1.5, "expected warm bass lift: warm_60={warm_60}, warm_1k={warm_1k}");
+    }
+
+    #[test]
+    fn squiglink_apo_import_works() {
+        let sample = "\
+Preamp: -4.2 dB
+Filter 1: ON LSC Fc 105 Hz Gain 3.5 dB Q 0.71
+Filter 2: ON PK Fc 250 Hz Gain -1.2 dB Q 1.40
+Filter 3: OFF PK Fc 500 Hz Gain 5.0 dB Q 1.00
+Filter 4: ON HSC Fc 8000 Hz Gain -2.5 dB Q 0.70
+";
+        let (pre, bands, count) = parse_equalizer_apo(sample).expect("parse squiglink");
+        assert_eq!(count, 3);
+        assert!((pre - (-4.2)).abs() < 0.01);
+        assert_eq!(bands[0].kind, BandType::LowShelf);
+        assert!((bands[0].freq_hz - 105.0).abs() < 0.1);
+        assert_eq!(bands[1].kind, BandType::Peak);
+        assert_eq!(bands[2].kind, BandType::HighShelf);
+        assert_eq!(min_bands_for_slot(&bands), 3);
     }
 
     #[test]
     fn exports_are_valid() {
         let slots = default_slots();
-        let apo = export_equalizer_apo(&slots[0].bands, slots[0].preamp_db);
-        assert!(apo.starts_with("Preamp: -3.0 dB"));
-        assert!(apo.contains("Fc 8000 Hz Gain -4.5 dB"));
-        let wav = export_wavelet_graphic_eq(&slots[0].bands, slots[0].preamp_db);
+        let apo = export_equalizer_apo(&slots[1].bands, slots[1].preamp_db);
+        assert!(apo.starts_with("Preamp: -2.5 dB"));
+        assert!(apo.contains("LSC Fc 85 Hz Gain 2.5 dB"));
+        let wav = export_wavelet_graphic_eq(&slots[1].bands, slots[1].preamp_db);
         assert!(wav.starts_with("GraphicEQ: 20.0 "));
         assert_eq!(wav.split(';').count(), 127);
 
-        let text = serialize_preset(&slots[0]);
+        let text = serialize_preset(&slots[1]);
         let parsed = parse_preset(&text).expect("round-trip preset parse");
-        assert_eq!(parsed.name, slots[0].name);
-        assert!((parsed.preamp_db - slots[0].preamp_db).abs() < 0.01);
-        assert!((parsed.bands[8].freq_hz - 8000.0).abs() < 0.5);
-        assert!((parsed.bands[8].gain_db - (-4.5)).abs() < 0.05);
+        assert_eq!(parsed.name, slots[1].name);
+        assert!((parsed.preamp_db - slots[1].preamp_db).abs() < 0.01);
+        assert!((parsed.bands[0].freq_hz - 85.0).abs() < 0.5);
     }
 }

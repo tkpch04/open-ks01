@@ -34,7 +34,7 @@ class Ks01Service : Service() {
         @Volatile var statusListener: ((DeviceStatus?) -> Unit)? = null
         @Volatile private var runningInstance: Ks01Service? = null
 
-        private val slotNames = arrayOf("KZ PR2 Tame", "KZ PR2 Warm", "User Custom", "Flat Ref")
+        private val slotNames = arrayOf("Flat Ref", "Warm Harman", "Vocal Detail", "User Custom")
 
         fun start(context: Context) {
             val i = Intent(context.applicationContext, Ks01Service::class.java)

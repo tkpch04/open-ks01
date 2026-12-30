@@ -2,7 +2,7 @@ use crate::audio_win::{list_render_endpoints, set_endpoint_volume, AudioEndpoint
 use crate::flasher::FlashProgress;
 use crate::hid::{DeviceStatus, Ks01HidClient};
 use crate::media_win;
-use crate::peq::{default_slots, PresetSlot, NUM_SLOTS};
+use crate::peq::{default_slots, flat_bands, min_bands_for_slot, parse_equalizer_apo, PresetSlot, NUM_BANDS, NUM_SLOTS};
 use crate::theme::{ACCENT, ACCENT_FILL, BG_BLACK, HAIRLINE, OK_GREEN, SURFACE, TEXT_DIM, TEXT_PRIMARY};
 use crate::ui;
 use eframe::egui;
@@ -30,6 +30,7 @@ pub struct OpenKs01App {
     pub auto_headroom: bool,
     pub crossfeed: u8,
     pub slots: [PresetSlot; NUM_SLOTS],
+    pub visible_bands: usize,
     pub dragging_band: Option<usize>,
     pub last_drag_send: Instant,
     pub preset_name_input: String,
@@ -109,9 +110,10 @@ impl OpenKs01App {
             auto_headroom: true,
             crossfeed: 0,
             slots,
+            visible_bands: 10,
             dragging_band: None,
             last_drag_send: Instant::now(),
-            preset_name_input: "My_KZ_PR2".to_string(),
+            preset_name_input: "My_Preset".to_string(),
             saved_presets: Vec::new(),
             selected_saved_preset: None,
             flash_dirty: false,
@@ -179,16 +181,58 @@ impl OpenKs01App {
         }
     }
 
-    /// If editing a protected factory slot (0, 1, 3) while lock_factory_slots is ON,
-    /// seamlessly clone the current curve into Slot 2 (User Custom) and switch to it.
+    /// If editing a protected factory slot (0, 1, 2) while lock_factory_slots is ON,
+    /// seamlessly clone the current curve into Slot 4 (User Custom) and switch to it.
     pub fn ensure_editable_slot(&mut self) {
-        if self.lock_factory_slots && self.active_slot != 2 {
+        if self.lock_factory_slots && self.active_slot != 3 {
             let mut cloned = self.slots[self.active_slot].clone();
-            cloned.name = "User Custom".to_string();
-            self.slots[2] = cloned;
-            self.active_slot = 2;
-            self.hid.switch_preset_slot(2);
+            cloned.name = "Slot 4: User Custom".to_string();
+            self.slots[3] = cloned;
+            self.active_slot = 3;
+            self.hid.switch_preset_slot(3);
             self.sync_active_slot();
+        }
+    }
+
+    pub fn set_visible_bands(&mut self, count: usize) {
+        let clamped = match count {
+            0..=3 => 3,
+            4..=5 => 5,
+            6..=7 => 7,
+            _ => NUM_BANDS,
+        };
+        self.visible_bands = clamped;
+        if let Some(d) = self.dragging_band {
+            if d >= clamped {
+                self.dragging_band = None;
+            }
+        }
+        let has_hidden_active = self.slots[self.active_slot].bands[clamped..]
+            .iter()
+            .any(|b| b.gain_db.abs() >= 0.05);
+        if has_hidden_active {
+            self.ensure_editable_slot();
+            let defaults = flat_bands();
+            for i in clamped..NUM_BANDS {
+                self.slots[self.active_slot].bands[i] = defaults[i];
+                self.hid.set_peq_band(i, defaults[i]);
+            }
+            self.flash_dirty = true;
+        }
+    }
+
+    pub fn apply_apo_import(&mut self, text: &str, label: &str) {
+        match parse_equalizer_apo(text) {
+            Ok((preamp_db, bands, count)) => {
+                self.ensure_editable_slot();
+                let s = &mut self.slots[self.active_slot];
+                s.preamp_db = preamp_db;
+                s.bands = bands;
+                self.visible_bands = min_bands_for_slot(&bands).max(self.visible_bands);
+                self.sync_active_slot();
+                self.export_notice = format!("Imported {count} filters ({label}) into Slot {}", self.active_slot + 1);
+            }
+            Err(e) => self.export_notice = format!("Import failed: {e}"),
         }
     }
 
