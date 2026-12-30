@@ -107,6 +107,15 @@ static void test_peq_dsp_and_limiter(void) {
     peq_process_stereo_f32(&peq, glide, 2);
     assert(fabsf(glide[0]) < 0.05f && peq.width_smooth_rem > 0u);
 
+    /* Width=0% (Mono) MUST preserve L/R Balance & independent L/R panning */
+    peq_load_preset_flat(&peq);
+    peq_set_width_and_loudness(&peq, 0u, 0u);
+    peq_set_balance_and_limiter(&peq, -30.0f, true);
+    peq_reset_state(&peq);
+    float pan_mono[2] = { 0.8f, 0.2f };
+    peq_process_stereo_f32(&peq, pan_mono, 1);
+    assert(fabsf(pan_mono[0] - 0.5f) < 0.01f && fabsf(pan_mono[1]) < 0.001f);
+
     /* Dynamic ISO 226 Loudness: zero at max vol (atten=0), bass+treble lift at -30 dB (atten=60) */
     peq_load_preset_flat(&peq);
     peq_set_width_and_loudness(&peq, 100u, 100u);

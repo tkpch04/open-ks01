@@ -632,6 +632,11 @@ static void peq_process_chunk(peq_engine_t *peq, float *interleaved, size_t fram
     const bool do_xf = (peq->crossfeed != 0u && peq->xfeed_mix > 0.0);
     const bool do_w = (peq->width_smooth_rem > 0u || fabsf(peq->stereo_width - 1.0f) >= 1e-3f);
 
+    /* 1. M/S Stereo Width runs BEFORE L/R Balance & L/R PEQ so Mono (0%) never cancels panning or ear calibration */
+    if (do_w) {
+        apply_stereo_width_smooth(peq, interleaved, frames);
+    }
+
     if (do_peq) {
         if (peq->gain_smooth_rem == 0u) {
             const float gl = (float)peq->gain_l;
@@ -664,10 +669,6 @@ static void peq_process_chunk(peq_engine_t *peq, float *interleaved, size_t fram
     if (do_loud) {
         run_biquad(&peq->loud_bq[0], interleaved, frames);
         run_biquad(&peq->loud_bq[1], interleaved, frames);
-    }
-
-    if (do_w) {
-        apply_stereo_width_smooth(peq, interleaved, frames);
     }
 
     if (do_xf) {
@@ -713,6 +714,10 @@ static void peq_process_old_chunk(peq_engine_t *peq, float *interleaved, size_t 
     const bool do_w = (fabsf(peq->old_width - 1.0f) >= 1e-3f);
     if (!do_peq && !do_loud && !do_xf && !do_w) return;
 
+    if (do_w) {
+        apply_stereo_width(interleaved, frames, peq->old_width);
+    }
+
     if (do_peq) {
         const float gl = (float)peq->old_gain_l;
         const float gr = (float)peq->old_gain_r;
@@ -728,10 +733,6 @@ static void peq_process_old_chunk(peq_engine_t *peq, float *interleaved, size_t 
     if (do_loud) {
         run_biquad(&peq->old_loud_bq[0], interleaved, frames);
         run_biquad(&peq->old_loud_bq[1], interleaved, frames);
-    }
-
-    if (do_w) {
-        apply_stereo_width(interleaved, frames, peq->old_width);
     }
 
     if (do_xf) {
