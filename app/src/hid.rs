@@ -29,6 +29,11 @@ pub struct ExtStatus {
     pub prof_filter: [u8; 3],
     pub prof_dpll: [u8; 3],
     pub active_slot_name: String,
+    pub dsp_load_avg_pct: Option<f32>,
+    pub dsp_load_peak_pct: Option<f32>,
+    pub dsp_load_peak_frames: Option<u16>,
+    pub timing_us: Option<[u16; 4]>,
+    pub thermal_flags: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +54,8 @@ pub struct DeviceStatus {
     pub anti_standby: bool,
     pub soft_ramp: bool,
     pub dac_chip_id: u8,
+    pub temp_c: Option<i8>,
+    pub usb_rx_frames: u32,
     pub last_atten: u8,
     pub overrun_count: u32,
     pub underrun_count: u32,
@@ -57,6 +64,7 @@ pub struct DeviceStatus {
     pub btn_map: [u8; 8],
     pub auto_headroom: bool,
     pub crossfeed: u8,
+    pub auto_trim_db: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -251,20 +259,72 @@ impl Ks01HidClient {
         self.send_packet(&p);
     }
 
+    fn drain_input(&self) {
+        if let Some(dev) = &self.device {
+            let mut junk = [0u8; 64];
+            for _ in 0..32 {
+                match dev.read_timeout(&mut junk, 0) {
+                    Ok(n) if n > 0 => continue,
+                    _ => break,
+                }
+            }
+        }
+    }
+
+    fn read_matching_reply(&self, expected_cmd: u8, min_payload: usize, timeout_ms: i32) -> Option<([u8; 64], usize, usize)> {
+        let dev = self.device.as_ref()?;
+        let mut resp = [0u8; 64];
+        for _ in 0..8 {
+            let n = dev.read_timeout(&mut resp, timeout_ms).ok()?;
+            if n == 0 {
+                return None;
+            }
+            let off = if resp[0] == HID_REPORT_ID { 1 } else { 0 };
+            if n >= off + min_payload && resp[off] == expected_cmd {
+                if resp[off + 1] != 0 {
+                    return None;
+                }
+                return Some((resp, off, n));
+            }
+        }
+        None
+    }
+
     pub fn get_ext_status(&mut self) -> Option<ExtStatus> {
         let mut pkt = [0u8; 64];
         pkt[0] = HID_REPORT_ID;
         pkt[1] = CMD_GET_EXT_STATUS;
+        self.drain_input();
         self.device.as_ref()?.write(&pkt).ok()?;
-        let mut resp = [0u8; 64];
-        let n = self.device.as_ref()?.read_timeout(&mut resp, 200).ok()?;
-        let off = if n > 0 && resp[0] == HID_REPORT_ID { 1 } else { 0 };
-        if n < off + 32 || resp[off] != CMD_GET_EXT_STATUS || resp[off + 1] != 0 {
-            return None;
-        }
+        let (resp, off, n) = self.read_matching_reply(CMD_GET_EXT_STATUS, 32, 120)?;
         let r = &resp[off..];
         let name_end = r[16..32].iter().position(|&b| b == 0).unwrap_or(16);
         let active_slot_name = String::from_utf8_lossy(&r[16..16 + name_end]).trim().to_string();
+        let has_dsp_load = (r[5] & 0x40) != 0 && n >= off + 36;
+        let (dsp_load_avg_pct, dsp_load_peak_pct) = if has_dsp_load {
+            let avg_pm = u16::from_le_bytes([r[32], r[33]]);
+            let peak_pm = u16::from_le_bytes([r[34], r[35]]);
+            (Some(avg_pm as f32 / 10.0), Some(peak_pm as f32 / 10.0))
+        } else {
+            (None, None)
+        };
+        let has_timing = (r[5] & 0x80) != 0 && n >= off + 44;
+        let timing_us = if has_timing {
+            Some([
+                u16::from_le_bytes([r[36], r[37]]),
+                u16::from_le_bytes([r[38], r[39]]),
+                u16::from_le_bytes([r[40], r[41]]),
+                u16::from_le_bytes([r[42], r[43]]),
+            ])
+        } else {
+            None
+        };
+        let dsp_load_peak_frames = if (r[5] & 0x80) != 0 && n >= off + 46 {
+            Some(u16::from_le_bytes([r[44], r[45]]))
+        } else {
+            None
+        };
+        let thermal_flags = if r[2] >= 49 && n >= off + 47 { r[46] } else { 0 };
         Some(ExtStatus {
             fw_version: r[2],
             stereo_width_pct: r[6].min(200),
@@ -273,6 +333,11 @@ impl Ks01HidClient {
             prof_filter: [r[9].min(6), r[10].min(6), r[11].min(6)],
             prof_dpll: [r[12].min(15), r[13].min(15), r[14].min(15)],
             active_slot_name,
+            dsp_load_avg_pct,
+            dsp_load_peak_pct,
+            dsp_load_peak_frames,
+            timing_us,
+            thermal_flags,
         })
     }
 
@@ -348,21 +413,14 @@ impl Ks01HidClient {
         let mut pkt = [0u8; 64];
         pkt[0] = HID_REPORT_ID;
         pkt[1] = CMD_GET_STATUS;
+        self.drain_input();
         let write_ok = self.device.as_ref().map(|d| d.write(&pkt).is_ok()).unwrap_or(false);
         if !write_ok {
             self.device = None;
             self.connected_label = None;
             return None;
         }
-        let mut resp = [0u8; 64];
-        let n = self.device.as_ref()?.read_timeout(&mut resp, 250).ok()?;
-        if n < 52 {
-            return None;
-        }
-        let off = if resp[0] == HID_REPORT_ID { 1 } else { 0 };
-        if n < off + 52 || resp[off] != CMD_GET_STATUS || resp[off + 1] != 0 {
-            return None;
-        }
+        let (resp, off, n) = self.read_matching_reply(CMD_GET_STATUS, 52, 150)?;
         let r = &resp[off..];
         let mut btn_map = [1, 4, 6, 2, 5, 3, 9, 10];
         if n >= off + 60 {
@@ -372,6 +430,11 @@ impl Ks01HidClient {
             (r[60] != 0, (r[61] & 0x03).min(3), (r[61] & 0x80) != 0)
         } else {
             (false, 0, false)
+        };
+        let auto_trim_db = if n >= off + 63 {
+            Some(-(r[62] as f32) / 10.0)
+        } else {
+            None
         };
         Some(DeviceStatus {
             sample_rate_hz: u32::from_le_bytes([r[2], r[3], r[4], r[5]]),
@@ -390,6 +453,8 @@ impl Ks01HidClient {
             anti_standby: r[19] != 0,
             soft_ramp: r[23] != 0,
             dac_chip_id: r[24],
+            temp_c: (r[26] > 0 && r[26] <= 120).then_some(r[26] as i8),
+            usb_rx_frames: u32::from_le_bytes([r[28], r[29], r[30], r[31]]),
             last_atten: r[40],
             overrun_count: u32::from_le_bytes([r[41], r[42], r[43], r[44]]),
             underrun_count: u32::from_le_bytes([r[45], r[46], r[47], r[48]]),
@@ -398,6 +463,7 @@ impl Ks01HidClient {
             btn_map,
             auto_headroom,
             crossfeed,
+            auto_trim_db,
         })
     }
 

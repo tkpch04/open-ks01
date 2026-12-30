@@ -1,6 +1,6 @@
 use crate::app::OpenKs01App;
 use crate::peq::{default_slots, total_response_db};
-use crate::theme::{section_heading, ACCENT, BG_BLACK, HAIRLINE, SURFACE, TEXT_DIM, TEXT_PRIMARY};
+use crate::theme::{section_heading};
 use eframe::egui::{self, Color32, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 
 const OLED_MODES: [&str; 6] = [
@@ -43,10 +43,11 @@ fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
         let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
         let p = ui.painter_at(rect);
 
-        p.rect_filled(rect, Rounding::same(2.0), SURFACE);
-        p.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, HAIRLINE));
+        p.rect_filled(rect, Rounding::same(2.0), crate::theme::surface());
+        p.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, crate::theme::hairline()));
         let screen = rect.shrink(5.0);
-        p.rect_filled(screen, Rounding::same(1.0), BG_BLACK);
+        // Physical SSD1306 OLED panel is always deep black regardless of app theme
+        p.rect_filled(screen, Rounding::same(1.0), Color32::from_rgb(0x05, 0x05, 0x05));
 
         if !app.oled_enabled {
             p.text(
@@ -54,7 +55,7 @@ fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
                 egui::Align2::CENTER_CENTER,
                 "OLED SLEEP",
                 egui::FontId::proportional(11.5),
-                TEXT_DIM,
+                Color32::from_rgb(0x8E, 0x8E, 0x8E),
             );
         } else {
             let alpha = ((app.oled_brightness as f32 / 255.0).clamp(0.28, 1.0) * 255.0) as u8;
@@ -154,7 +155,7 @@ fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
                 egui::Align2::RIGHT_BOTTOM,
                 if app.oled_flip_180 { "180deg" } else { "0deg" },
                 egui::FontId::proportional(8.5),
-                TEXT_DIM,
+                dim,
             );
         }
 
@@ -163,12 +164,12 @@ fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
         } else {
             "SSD1306 128x32 Preview (Demo Mode - Static)"
         };
-        ui.label(egui::RichText::new(cap).small().color(TEXT_DIM));
+        ui.label(egui::RichText::new(cap).small().color(crate::theme::dim()));
     });
 }
 
 pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
-    section_heading(ui, "OLED Display");
+    section_heading(ui, "OLED display");
     let mut oled_changed = false;
     ui.horizontal_top(|ui| {
         draw_oled_preview(app, ui);
@@ -179,7 +180,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 .min_col_width(136.0)
                 .spacing([16.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Display Mode").color(TEXT_DIM));
+                    ui.label(egui::RichText::new("Display Mode").color(crate::theme::dim()));
                     let mut m_idx = (app.oled_mode as usize).min(OLED_MODES.len() - 1);
                     egui::ComboBox::from_id_salt("oled_mode_combo")
                         .width(180.0)
@@ -194,15 +195,23 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                         });
                     ui.end_row();
 
-                    ui.label(egui::RichText::new("Auto-Off Timeout").color(TEXT_DIM));
-                    oled_changed |= ui.add(egui::Slider::new(&mut app.oled_timeout_sec, 0..=120).suffix(" s")).changed();
+                    ui.label(egui::RichText::new("Auto-Off Timeout").color(crate::theme::dim()));
+                    let mut to_f = app.oled_timeout_sec as f32;
+                    if crate::ui::controls::precision_slider(ui, &mut to_f, 0.0..=120.0, 15.0, 1.0, 132.0, 0.0, false, |v| format!("{v:.0} s")).changed() {
+                        app.oled_timeout_sec = to_f.round().clamp(0.0, 120.0) as u8;
+                        oled_changed = true;
+                    }
                     ui.end_row();
 
-                    ui.label(egui::RichText::new("Brightness").color(TEXT_DIM));
-                    oled_changed |= ui.add(egui::Slider::new(&mut app.oled_brightness, 10..=255)).changed();
+                    ui.label(egui::RichText::new("Brightness").color(crate::theme::dim()));
+                    let mut br_f = app.oled_brightness as f32;
+                    if crate::ui::controls::precision_slider(ui, &mut br_f, 10.0..=255.0, 128.0, 1.0, 132.0, 0.0, false, |v| format!("{v:.0}")).changed() {
+                        app.oled_brightness = br_f.round().clamp(10.0, 255.0) as u8;
+                        oled_changed = true;
+                    }
                     ui.end_row();
 
-                    ui.label(egui::RichText::new("Scroll Speed").color(TEXT_DIM));
+                    ui.label(egui::RichText::new("Scroll Speed").color(crate::theme::dim()));
                     const SPEED_LABELS: [&str; 5] = ["Static", "Very Slow", "Slow (Smooth)", "Normal", "Fast"];
                     let mut sp = (app.oled_marquee_speed as usize).min(4);
                     egui::ComboBox::from_id_salt("oled_scroll_speed")
@@ -248,7 +257,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     section_heading(ui, "Appearance");
     let mut theme_changed = false;
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("Theme").color(TEXT_DIM));
+        ui.label(egui::RichText::new("Theme").color(crate::theme::dim()));
         let mut tm = (app.prefs.theme_mode as usize).min(crate::theme::THEME_MODES.len() - 1);
         egui::ComboBox::from_id_salt("ui_theme_mode")
             .width(120.0)
@@ -257,24 +266,75 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 for (i, lbl) in crate::theme::THEME_MODES.iter().enumerate() {
                     if ui.selectable_value(&mut tm, i, *lbl).changed() {
                         app.prefs.theme_mode = tm as u8;
+                        app.prefs.custom_bg = None;
+                        app.prefs.custom_surface = None;
+                        app.prefs.custom_text = None;
                         theme_changed = true;
                     }
                 }
             });
 
-        ui.label(egui::RichText::new("Accent").color(TEXT_DIM));
+        ui.label(egui::RichText::new("Accent").color(crate::theme::dim()));
         for (i, name) in crate::theme::ACCENT_NAMES.iter().enumerate() {
-            let col = crate::theme::ACCENT_COLORS[i];
-            let sel = app.prefs.theme_accent as usize == i;
+            let sel = app.prefs.custom_accent.is_none() && app.prefs.theme_accent as usize == i;
+            let col = if sel { crate::theme::accent_on_fill() } else { crate::theme::text() };
             if ui
-                .selectable_label(sel, egui::RichText::new(*name).color(if sel { col } else { TEXT_PRIMARY }))
+                .selectable_label(sel, egui::RichText::new(*name).color(col))
                 .clicked()
             {
                 app.prefs.theme_accent = i as u8;
+                app.prefs.custom_accent = None;
                 theme_changed = true;
             }
         }
         theme_changed |= ui.checkbox(&mut app.prefs.high_contrast, "High Contrast").changed();
+    });
+    ui.add_space(4.0);
+    let swatch_stroke = Stroke::new(1.0_f32, crate::theme::blend(crate::theme::bg(), crate::theme::text(), 0.65));
+    let swatch = |ui: &mut egui::Ui, lbl: &str, rgb: &mut [u8; 3]| -> bool {
+        ui.label(egui::RichText::new(lbl).color(crate::theme::dim()));
+        let mut ch = false;
+        egui::Frame::none()
+            .stroke(swatch_stroke)
+            .rounding(Rounding::same(2.0))
+            .inner_margin(egui::Margin::same(1.0))
+            .show(ui, |ui| {
+                ch = ui.color_edit_button_srgb(rgb).changed();
+            });
+        ch
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Custom").color(crate::theme::dim()));
+        let mut c_bg = app.prefs.custom_bg.unwrap_or_else(|| { let c = crate::theme::bg(); [c.r(), c.g(), c.b()] });
+        if swatch(ui, "BG", &mut c_bg) {
+            app.prefs.custom_bg = Some(c_bg);
+            theme_changed = true;
+        }
+        let mut c_sf = app.prefs.custom_surface.unwrap_or_else(|| { let c = crate::theme::surface(); [c.r(), c.g(), c.b()] });
+        if swatch(ui, "Surface", &mut c_sf) {
+            app.prefs.custom_surface = Some(c_sf);
+            theme_changed = true;
+        }
+        let mut c_tx = app.prefs.custom_text.unwrap_or_else(|| { let c = crate::theme::text(); [c.r(), c.g(), c.b()] });
+        if swatch(ui, "Text", &mut c_tx) {
+            app.prefs.custom_text = Some(c_tx);
+            theme_changed = true;
+        }
+        let mut c_ac = app.prefs.custom_accent.unwrap_or_else(|| { let c = crate::theme::accent(); [c.r(), c.g(), c.b()] });
+        if swatch(ui, "Accent", &mut c_ac) {
+            app.prefs.custom_accent = Some(c_ac);
+            theme_changed = true;
+        }
+        if ui.small_button("Reset Theme").clicked() {
+            app.prefs.theme_mode = 0;
+            app.prefs.theme_accent = 0;
+            app.prefs.high_contrast = false;
+            app.prefs.custom_bg = None;
+            app.prefs.custom_surface = None;
+            app.prefs.custom_text = None;
+            app.prefs.custom_accent = None;
+            theme_changed = true;
+        }
     });
     if theme_changed {
         app.prefs.save();
@@ -283,23 +343,27 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             app.prefs.theme_mode,
             app.prefs.theme_accent,
             app.prefs.high_contrast,
+            app.prefs.custom_bg,
+            app.prefs.custom_surface,
+            app.prefs.custom_text,
+            app.prefs.custom_accent,
         );
     }
 
     ui.add_space(16.0);
     ui.separator();
     ui.add_space(8.0);
-    section_heading(ui, "Hardware Buttons (8 Gestures)");
+    section_heading(ui, "Hardware buttons (8 gestures)");
 
     let mut map_changed = false;
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("Presets").color(TEXT_DIM));
+        ui.label(egui::RichText::new("Presets").color(crate::theme::dim()));
         for (name, map) in BTN_PRESETS {
             let active = app.btn_map == map;
             let btn = egui::Button::new(
-                egui::RichText::new(name).color(if active { ACCENT } else { TEXT_PRIMARY }),
+                egui::RichText::new(name).color(if active { crate::theme::accent_on_surface() } else { crate::theme::text_on_surface() }),
             )
-            .stroke(Stroke::new(1.0_f32, if active { ACCENT } else { HAIRLINE }));
+            .stroke(Stroke::new(1.0_f32, if active { crate::theme::accent() } else { crate::theme::hairline() }));
             if ui.add(btn).clicked() {
                 app.btn_map = map;
                 map_changed = true;
@@ -324,7 +388,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         .spacing([16.0, 8.0])
         .show(ui, |ui| {
             for (i, lbl) in labels.iter().enumerate() {
-                ui.label(egui::RichText::new(*lbl).color(TEXT_DIM));
+                ui.label(egui::RichText::new(*lbl).color(crate::theme::dim()));
                 let mut act = (app.btn_map[i] as usize).min(BTN_ACTIONS.len() - 1);
                 egui::ComboBox::from_id_salt(("btn_act", i))
                     .width(180.0)

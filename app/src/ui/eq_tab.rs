@@ -6,24 +6,23 @@ use crate::peq::{
 };
 
 fn browse_apo_file() -> Option<String> {
-    let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Squiglink / Equalizer APO (*.txt)|*.txt|All (*.*)|*.*'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }";
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-STA", "-Command", script])
-        .output()
-        .ok()?;
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if path.is_empty() { None } else { Some(path) }
+    crate::ui::controls::pick_open_file(
+        "Import Squiglink / Equalizer APO (.txt)",
+        &[
+            ("Squiglink / Equalizer APO (*.txt)", "*.txt"),
+            ("All Files (*.*)", "*.*"),
+        ],
+    )
 }
 
 fn read_clipboard_text() -> Option<String> {
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-STA", "-Command", "Get-Clipboard -Raw"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    if text.trim().is_empty() { None } else { Some(text) }
+    crate::ui::controls::read_clipboard_text()
 }
-use crate::theme::{ACCENT, DANGER_RED, HAIRLINE, OK_GREEN, SURFACE, TEXT_DIM, TEXT_PRIMARY};
+use crate::theme::{danger_on_surface, ok_col, warn_col};
+use crate::ui::controls::{
+    peq_off_confirm_reason, precision_slider, precision_slider_ex, preamp_raise_confirm_reason,
+    preamp_transition_confirm_reason, show_level_jump_banner, LevelJumpConfirm, SliderOpts,
+};
 use crate::ui::eq_graph::draw_eq_graph;
 use crate::ui::knobs::rotary_knob;
 use eframe::egui::{self, Rounding, Stroke};
@@ -39,22 +38,51 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
 
     // Row 1: [Slot / PEQ] | [Output: Vol, Preamp, L/R Bal]
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("Slot").color(TEXT_DIM));
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(egui::RichText::new("Slot").color(crate::theme::dim()));
         let cur_name = app.slots[app.active_slot].name.clone();
+        let mut req_slot = None;
         egui::ComboBox::from_id_salt("slot_combo")
-            .width(132.0)
+            .width(118.0)
             .selected_text(cur_name)
             .show_ui(ui, |ui| {
                 for i in 0..NUM_SLOTS {
                     let name = app.slots[i].name.clone();
-                    if ui.selectable_value(&mut app.active_slot, i, name).changed() {
-                        app.slot_rename_buf = app.slots[i].name.clone();
-                        app.hid.switch_preset_slot(i);
-                        app.sync_active_slot();
+                    if ui.selectable_label(app.active_slot == i, name).clicked() && app.active_slot != i {
+                        req_slot = Some(i);
                     }
                 }
             });
-        ui.add(egui::TextEdit::singleline(&mut app.slot_rename_buf).hint_text("Slot name").desired_width(92.0));
+        if let Some(next_slot) = req_slot {
+            let trim = if app.hid.is_connected() {
+                app.hw_status.as_ref().and_then(|s| s.auto_trim_db)
+            } else {
+                None
+            };
+            let cur_pre = app.slots[app.active_slot].preamp_db;
+            let next_pre = app.slots[next_slot].preamp_db;
+            let act = format!("Switching to Slot {}", next_slot + 1);
+            if let Some(reason) = preamp_transition_confirm_reason(
+                &act,
+                app.peq_enabled,
+                cur_pre,
+                app.auto_headroom,
+                trim,
+                next_pre,
+            ) {
+                app.confirm_level_jump = Some(LevelJumpConfirm::SwitchSlot {
+                    slot: next_slot,
+                    reason,
+                });
+            } else {
+                app.active_slot = next_slot;
+                app.slot_rename_buf = app.slots[next_slot].name.clone();
+                app.confirm_level_jump = None;
+                app.hid.switch_preset_slot(next_slot);
+                app.sync_active_slot();
+            }
+        }
+        ui.add(egui::TextEdit::singleline(&mut app.slot_rename_buf).hint_text("Slot name").desired_width(78.0));
         if ui.small_button("Set").on_hover_text("Rename active slot on KS01 (15 chars max)").clicked() {
             let clean: String = app.slot_rename_buf.trim().chars().take(15).collect();
             if !clean.is_empty() {
@@ -63,7 +91,27 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 app.flash_dirty = true;
             }
         }
-        peq_toggle_changed = ui.checkbox(&mut app.peq_enabled, "PEQ On").changed();
+        let mut peq_ui = app.peq_enabled;
+        if ui.checkbox(&mut peq_ui, "PEQ On").changed() {
+            if peq_ui {
+                app.peq_enabled = true;
+                app.confirm_level_jump = None;
+                peq_toggle_changed = true;
+            } else {
+                let trim = if app.hid.is_connected() {
+                    app.hw_status.as_ref().and_then(|s| s.auto_trim_db)
+                } else {
+                    None
+                };
+                if let Some(reason) = peq_off_confirm_reason(pre, app.auto_headroom, trim) {
+                    app.confirm_level_jump = Some(LevelJumpConfirm::PeqOff { reason });
+                } else {
+                    app.peq_enabled = false;
+                    app.confirm_level_jump = None;
+                    peq_toggle_changed = true;
+                }
+            }
+        }
         ui.checkbox(&mut app.lock_factory_slots, "Protect Slots")
             .on_hover_text("Auto-copies edits from factory slots into Slot 4 (User Custom).");
         if !app.peq_enabled
@@ -71,69 +119,77 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             && app.stereo_width_pct == 100
             && app.loudness_pct == 0
         {
-            ui.colored_label(OK_GREEN, "BIT-PERFECT");
+            ui.colored_label(ok_col(), "BIT-PERFECT");
         }
 
-        ui.add_space(4.0);
         ui.separator();
-        ui.add_space(4.0);
 
         let guard_on = app.safety_guard_active;
         let max_cap = app.max_vol_pct as f32;
+        let start_vol = app.startup_vol_pct as f32;
         if let Some(ep) = app.endpoints.iter_mut().find(|e| e.is_ks01) {
-            ui.label(egui::RichText::new("Vol").color(TEXT_DIM));
+            ui.label(egui::RichText::new("Vol").color(crate::theme::dim()))
+                .on_hover_text(format!("Notch & snap at Startup Vol ({start_vol:.0}%), capped at Max ({max_cap:.0}%) when AVSG is on"));
             let mut vol = ep.volume_pct.round();
             let hi = if guard_on { max_cap } else { 100.0 };
-            if ui
-                .add_sized([110.0, 18.0], egui::Slider::new(&mut vol, 0.0..=hi).fixed_decimals(0).suffix("%"))
-                .changed()
-            {
+            let def_v = start_vol.clamp(0.0, hi);
+            if precision_slider(ui, &mut vol, 0.0..=hi, def_v, 1.0, 80.0, 2.5, false, |v| format!("{v:.0}%")).changed() {
                 ep.volume_pct = vol;
                 let _ = set_endpoint_volume(&ep.id, vol);
             }
             let mute_txt = egui::RichText::new(if ep.muted { "Muted" } else { "Mute" })
-                .color(if ep.muted { DANGER_RED } else { TEXT_PRIMARY });
+                .color(if ep.muted { danger_on_surface() } else { crate::theme::text_on_surface() });
             if ui.button(mute_txt).clicked() {
                 ep.muted = !ep.muted;
                 let _ = set_endpoint_mute(&ep.id, ep.muted);
             }
-            ui.add_space(4.0);
         }
 
-        ui.label(egui::RichText::new("Preamp").color(TEXT_DIM));
-        slot_dsp_changed |= ui
-            .add_sized([110.0, 18.0], egui::Slider::new(&mut pre, -12.0..=6.0).step_by(0.5).suffix(" dB"))
-            .changed();
-
-        ui.label(egui::RichText::new("L/R Bal").color(TEXT_DIM));
-        let bal_suffix = if bal <= -29.5 {
-            " (L)"
-        } else if bal >= 29.5 {
-            " (R)"
-        } else {
-            " dB"
+        ui.label(egui::RichText::new("Preamp").color(crate::theme::dim()))
+            .on_hover_text("Drag (Shift=fine), scroll, or double-click to reset 0.0 dB (confirms raises >= 1.5 dB)");
+        let pre_opts = SliderOpts {
+            allow_scroll: true,
+            allow_double_click_reset: false,
+            allow_type: false,
         };
-        slot_dsp_changed |= ui
-            .add_sized([110.0, 18.0], egui::Slider::new(&mut bal, -30.0..=30.0).step_by(0.5).suffix(bal_suffix))
-            .changed();
-        if bal.abs() > 0.01 && ui.small_button("C").on_hover_text("Center L/R (0 dB)").clicked() {
-            bal = 0.0;
+        let pre_resp = precision_slider_ex(ui, &mut pre, -12.0..=6.0, 0.0, 0.1, 84.0, 0.5, true, pre_opts, |v| format!("{v:+.1} dB"));
+        if pre_resp.double_clicked() && pre.abs() > 1e-4 {
+            if let Some(reason) = preamp_raise_confirm_reason(pre, 0.0) {
+                app.confirm_level_jump = Some(LevelJumpConfirm::PreampRaise { target_db: 0.0, reason });
+            } else {
+                pre = 0.0;
+                slot_dsp_changed = true;
+                app.confirm_level_jump = None;
+            }
+        } else if pre_resp.changed() {
+            slot_dsp_changed = true;
+            app.confirm_level_jump = None;
+        }
+
+        ui.label(egui::RichText::new("L/R Bal").color(crate::theme::dim()))
+            .on_hover_text("Drag (Shift=fine), scroll, or double-click to center 0.0 dB");
+        if precision_slider(ui, &mut bal, -30.0..=30.0, 0.0, 0.5, 84.0, 1.5, true, |v| {
+            if v <= -29.5 { "L only".to_string() }
+            else if v >= 29.5 { "R only".to_string() }
+            else { format!("{v:+.1} dB") }
+        }).changed() {
             slot_dsp_changed = true;
         }
     });
 
-    ui.add_space(4.0);
+    ui.add_space(3.0);
     // Row 2: [DSP]
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("DSP").color(TEXT_DIM));
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(egui::RichText::new("DSP").color(crate::theme::dim()));
         slot_dsp_changed |= ui.checkbox(&mut clip, "Soft Clip").changed();
         global_dsp_changed |= ui.checkbox(&mut app.auto_headroom, "Auto-HR").changed();
 
         const XF_LABELS: [&str; 4] = ["Off", "Low (25%)", "Med (40%)", "High (55%)"];
         let mut xf = (app.crossfeed as usize).min(3);
-        ui.label(egui::RichText::new("Crossfeed").color(TEXT_DIM));
+        ui.label(egui::RichText::new("Crossfeed").color(crate::theme::dim()));
         egui::ComboBox::from_id_salt("xfeed_combo")
-            .width(92.0)
+            .width(88.0)
             .selected_text(XF_LABELS[xf])
             .show_ui(ui, |ui| {
                 for (i, lbl) in XF_LABELS.iter().enumerate() {
@@ -144,19 +200,37 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 }
             });
 
-        ui.add_space(4.0);
         ui.separator();
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new("Width").color(TEXT_DIM))
-            .on_hover_text("M/S Stereo Width (0%=Mono, 100%=Bypass, 200%=Wide)");
-        let w_resp = ui.add_sized([82.0, 18.0], egui::Slider::new(&mut app.stereo_width_pct, 0..=200).suffix("%"));
-        ui.label(egui::RichText::new("Loudness").color(TEXT_DIM))
-            .on_hover_text("ISO 226 dynamic loudness follows ES9038Q2M volume attenuation");
-        let l_resp = ui.add_sized([74.0, 18.0], egui::Slider::new(&mut app.loudness_pct, 0..=100).suffix("%"));
+        ui.label(egui::RichText::new("Width").color(crate::theme::dim()))
+            .on_hover_text("M/S Stereo Width: 0% Mono | 100% Normal (default) | 200% Wide. Drag (Shift=fine), scroll, or double-click.");
+        let mut wf = app.stereo_width_pct as f32;
+        let w_resp = precision_slider(ui, &mut wf, 0.0..=200.0, 100.0, 1.0, 88.0, 7.0, true, |v| format!("{v:.0}%"));
+        if w_resp.changed() {
+            app.stereo_width_pct = wf.round().clamp(0.0, 200.0) as u8;
+        }
+        ui.label(egui::RichText::new("Loudness").color(crate::theme::dim()))
+            .on_hover_text("ISO 226 dynamic loudness (0% Off). Drag (Shift=fine), scroll, or double-click.");
+        let mut lf = app.loudness_pct as f32;
+        let l_resp = precision_slider(ui, &mut lf, 0.0..=100.0, 0.0, 1.0, 78.0, 0.0, false, |v| format!("{v:.0}%"));
+        if l_resp.changed() {
+            app.loudness_pct = lf.round().clamp(0.0, 100.0) as u8;
+        }
+        if (app.stereo_width_pct != 100 || app.loudness_pct != 0 || app.crossfeed != 0 || bal.abs() > 0.01)
+            && ui.small_button("Reset DSP").on_hover_text("Reset Width 100%, Loudness 0%, Crossfeed Off, Balance 0 dB").clicked()
+        {
+            app.stereo_width_pct = 100;
+            app.loudness_pct = 0;
+            app.crossfeed = 0;
+            bal = 0.0;
+            slot_dsp_changed = true;
+            global_dsp_changed = true;
+            ext_dsp_changed = true;
+        }
         if w_resp.drag_stopped() || l_resp.drag_stopped() {
             ext_dsp_changed = true;
         } else if (w_resp.changed() || l_resp.changed())
-            && app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35)
+            && ((!w_resp.dragged() && !l_resp.dragged())
+                || app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35))
         {
             app.last_drag_send = std::time::Instant::now();
             ext_dsp_changed = true;
@@ -165,12 +239,19 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.separator();
         ui.add_space(4.0);
-        ui.label(egui::RichText::new("Bands").color(TEXT_DIM));
+        ui.label(egui::RichText::new("Bands").color(crate::theme::dim()));
         for n in BAND_COUNT_CHOICES {
             let sel = app.visible_bands == n;
             if ui.selectable_label(sel, format!("{n}")).clicked() && !sel {
                 app.set_visible_bands(n);
             }
+        }
+        ui.separator();
+        ui.checkbox(&mut app.rta_enabled, "RTA")
+            .on_hover_text("Real-time WASAPI loopback input spectrum (before KS01 DSP)");
+        if app.rta_enabled {
+            ui.checkbox(&mut app.rta_show_predicted, "Predicted")
+                .on_hover_text("Overlay input spectrum + computed EQ and preamp response");
         }
     });
 
@@ -198,41 +279,73 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         app.flash_dirty = true;
     }
 
-    ui.add_space(8.0);
-    draw_eq_graph(app, ui);
-    ui.add_space(8.0);
+    show_level_jump_banner(app, ui);
 
-    // Dynamic horizontal knob strip (adapts cleanly to 3 / 5 / 7 / 10 active bands)
+    if let Some(st) = &app.hw_status {
+        if !st.is_dsd && st.sample_rate_hz >= 705_600 && app.peq_enabled {
+            ui.colored_label(warn_col(), "Warning: 768 kHz with many bands may crackle");
+        }
+    }
+
+    // Dynamic vertical scaling across 720p / 768p / 1080p / 2K / 4K / 21:9
+    let rem_h = ui.available_height();
+    let (knob_hz, knob_db, knob_q, strip_gap_y, strip_pad_y, below_graph_h) = if rem_h < 540.0 {
+        (30.0_f32, 36.0_f32, 28.0_f32, 3.0_f32, 4.0_f32, 308.0_f32)
+    } else if rem_h < 760.0 {
+        (36.0_f32, 44.0_f32, 34.0_f32, 4.0_f32, 5.0_f32, 346.0_f32)
+    } else {
+        (40.0_f32, 48.0_f32, 38.0_f32, 6.0_f32, 6.0_f32, 378.0_f32)
+    };
+    let graph_h = (rem_h - below_graph_h).clamp(135.0, 500.0);
+
+    ui.add_space(6.0);
+    draw_eq_graph(app, ui, graph_h);
+    ui.add_space(6.0);
+
+    // Dynamic horizontal knob strip (adapts cleanly to 3 / 5 / 7 / 10 active bands & ultrawide)
     let vis = app.visible_bands.clamp(1, NUM_BANDS);
     let avail_w = ui.available_width();
-    let card_w = ((avail_w - (vis.saturating_sub(1) as f32) * 8.0) / (vis as f32) - 12.0).clamp(72.0, 168.0);
+    let card_w = ((avail_w - (vis.saturating_sub(1) as f32) * 8.0) / (vis as f32) - 12.0).clamp(74.0, 220.0);
 
     egui::ScrollArea::horizontal().id_salt("eq_strip_scroll").show(ui, |ui| {
-        let mut updates: Vec<(usize, PeqBand)> = Vec::new();
+        let mut updates: Vec<(usize, PeqBand, bool)> = Vec::new();
+        let mut any_knob_drag_stopped = false;
         let mut bands_copy = app.slots[app.active_slot].bands;
         ui.horizontal_top(|ui| {
             for (i, b) in bands_copy.iter_mut().enumerate().take(vis) {
                 let mut changed = false;
+                let mut dragging = false;
                 let active = app.peq_enabled && b.kind != BandType::Bypass;
                 let is_focused = app.dragging_band == Some(i);
 
                 egui::Frame::none()
-                    .fill(SURFACE)
-                    .stroke(Stroke::new(1.0_f32, if is_focused { ACCENT } else { HAIRLINE }))
+                    .fill(crate::theme::surface())
+                    .stroke(Stroke::new(1.0_f32, if is_focused { crate::theme::accent() } else { crate::theme::hairline() }))
                     .rounding(Rounding::same(2.0))
-                    .inner_margin(egui::Margin::symmetric(5.0, 6.0))
+                    .inner_margin(egui::Margin::symmetric(5.0, strip_pad_y))
                     .show(ui, |ui| {
                         ui.set_width(card_w);
+                        ui.spacing_mut().item_spacing.y = strip_gap_y;
                         ui.vertical_centered(|ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     egui::RichText::new(format!("B{}", i + 1))
                                         .strong()
-                                        .color(if is_focused { ACCENT } else { TEXT_PRIMARY }),
+                                        .color(if is_focused { crate::theme::accent_on_surface() } else { crate::theme::text_on_surface() }),
                                 );
                                 let ch_lbl = match b.ch { 1 => "L", 2 => "R", _ => "ST" };
                                 if ui.small_button(ch_lbl).on_hover_text("Cycle channel: ST (Both) / L / R").clicked() {
                                     b.ch = (b.ch + 1) % 3;
+                                    changed = true;
+                                }
+                                if ui.small_button("D").on_hover_text(format!("Reset B{} to default ({:.0} Hz, 0.0 dB, Q 1.41, ST)", i + 1, crate::peq::DEF_FREQS[i])).clicked() {
+                                    *b = PeqBand {
+                                        kind: BandType::Peak,
+                                        ch: 0,
+                                        freq_hz: crate::peq::DEF_FREQS[i],
+                                        gain_db: 0.0,
+                                        q: 1.41,
+                                    };
                                     changed = true;
                                 }
                             });
@@ -263,62 +376,80 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                                 format!("{:.0}", b.freq_hz)
                             };
                             let default_f = crate::peq::DEF_FREQS[i];
-                            if rotary_knob(
+                            let f_resp = rotary_knob(
                                 ui,
                                 &mut log_f,
                                 20.0_f32.log10()..=20_000.0_f32.log10(),
                                 default_f.log10(),
-                                38.0,
+                                knob_hz,
                                 "Hz",
                                 &f_txt,
                                 active,
-                            )
-                            .changed()
-                            {
+                            );
+                            if f_resp.changed() {
                                 b.freq_hz = 10.0_f32.powf(log_f).round().clamp(20.0, 20_000.0);
                                 changed = true;
                             }
+                            if f_resp.dragged() {
+                                dragging = true;
+                            }
+                            if f_resp.drag_stopped() {
+                                any_knob_drag_stopped = true;
+                            }
 
                             let g_txt = format!("{:+.1}", b.gain_db);
-                            if rotary_knob(ui, &mut b.gain_db, -15.0..=15.0, 0.0, 46.0, "dB", &g_txt, active)
-                                .changed()
-                            {
+                            let g_resp = rotary_knob(ui, &mut b.gain_db, -15.0..=15.0, 0.0, knob_db, "dB", &g_txt, active);
+                            if g_resp.changed() {
                                 b.gain_db = (b.gain_db * 10.0).round() / 10.0;
                                 changed = true;
                             }
+                            if g_resp.dragged() {
+                                dragging = true;
+                            }
+                            if g_resp.drag_stopped() {
+                                any_knob_drag_stopped = true;
+                            }
 
                             let q_txt = format!("{:.2}", b.q);
-                            if rotary_knob(ui, &mut b.q, 0.2..=12.0, 1.41, 36.0, "Q", &q_txt, active)
-                                .changed()
-                            {
+                            let q_resp = rotary_knob(ui, &mut b.q, 0.2..=12.0, 1.41, knob_q, "Q", &q_txt, active);
+                            if q_resp.changed() {
                                 b.q = (b.q * 100.0).round() / 100.0;
                                 changed = true;
+                            }
+                            if q_resp.dragged() {
+                                dragging = true;
+                            }
+                            if q_resp.drag_stopped() {
+                                any_knob_drag_stopped = true;
                             }
                         });
                     });
 
                 if changed {
-                    updates.push((i, *b));
+                    updates.push((i, *b, !dragging));
                 }
             }
         });
 
         if !updates.is_empty() {
             app.ensure_editable_slot();
-            for (i, band) in updates {
+            for (i, band, immediate) in updates {
                 app.slots[app.active_slot].bands[i] = band;
-                app.hid.set_peq_band(i, band);
+                app.send_peq_band_throttled(i, band, immediate);
             }
-            app.flash_dirty = true;
+        }
+        if any_knob_drag_stopped {
+            app.flush_pending_drag_band();
         }
     });
 
-    ui.add_space(8.0);
-    ui.separator();
     ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(2.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("Preset File").color(TEXT_DIM));
-        ui.add(egui::TextEdit::singleline(&mut app.preset_name_input).desired_width(136.0));
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(egui::RichText::new("Preset File").color(crate::theme::dim()));
+        ui.add(egui::TextEdit::singleline(&mut app.preset_name_input).desired_width(120.0));
         if ui.button("Save").clicked() {
             let path = OpenKs01App::preset_file_path(&app.preset_name_input);
             let _ = std::fs::create_dir_all(PRESETS_DIR);
@@ -353,24 +484,57 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             let path = OpenKs01App::preset_file_path(&name);
             match std::fs::read_to_string(&path).ok().and_then(|t| parse_preset(&t)) {
                 Some(loaded) => {
-                    app.ensure_editable_slot();
-                    app.slots[app.active_slot] = loaded;
-                    app.preset_name_input = name.clone();
-                    app.selected_saved_preset = Some(name);
-                    app.sync_active_slot();
-                    app.export_notice = format!("Loaded into Slot {} ({})", app.active_slot + 1, path.display());
+                    let trim = if app.hid.is_connected() {
+                        app.hw_status.as_ref().and_then(|s| s.auto_trim_db)
+                    } else {
+                        None
+                    };
+                    let cur_pre = app.slots[app.active_slot].preamp_db;
+                    let act = format!("Loading preset '{name}'");
+                    if let Some(reason) = preamp_transition_confirm_reason(
+                        &act,
+                        app.peq_enabled,
+                        cur_pre,
+                        app.auto_headroom,
+                        trim,
+                        loaded.preamp_db,
+                    ) {
+                        app.confirm_level_jump = Some(LevelJumpConfirm::LoadPreset {
+                            name,
+                            loaded,
+                            path_display: path.display().to_string(),
+                            reason,
+                        });
+                    } else {
+                        app.ensure_editable_slot();
+                        app.slots[app.active_slot] = loaded;
+                        app.preset_name_input = name.clone();
+                        app.selected_saved_preset = Some(name);
+                        app.confirm_level_jump = None;
+                        app.sync_active_slot();
+                        app.export_notice = format!("Loaded into Slot {} ({})", app.active_slot + 1, path.display());
+                    }
                 }
                 None => app.export_notice = format!("Parse failed: {}", path.display()),
             }
         }
 
-        if ui.button("Flatten").clicked() {
-            app.ensure_editable_slot();
-            let s = &mut app.slots[app.active_slot];
-            s.preamp_db = 0.0;
-            s.bands = flat_bands();
-            app.sync_active_slot();
-            app.export_notice = format!("Reset Slot {} to Flat 0 dB.", app.active_slot + 1);
+        if app.confirm_flatten {
+            ui.colored_label(warn_col(), "Reset all bands to 0 dB?");
+            if ui.button(egui::RichText::new("Yes, Flatten").color(danger_on_surface())).clicked() {
+                app.confirm_flatten = false;
+                app.ensure_editable_slot();
+                let s = &mut app.slots[app.active_slot];
+                s.preamp_db = 0.0;
+                s.bands = flat_bands();
+                app.sync_active_slot();
+                app.export_notice = format!("Reset Slot {} to Flat 0 dB.", app.active_slot + 1);
+            }
+            if ui.button("Cancel").clicked() {
+                app.confirm_flatten = false;
+            }
+        } else if ui.button("Flatten").on_hover_text("Zero all bands & preamp to 0.0 dB (asks confirmation)").clicked() {
+            app.confirm_flatten = true;
         }
 
         ui.separator();
@@ -385,8 +549,36 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                         let name = std::path::Path::new(&p)
                             .file_name()
                             .and_then(|s| s.to_str())
-                            .unwrap_or("APO");
-                        app.apply_apo_import(&txt, name);
+                            .unwrap_or("APO")
+                            .to_string();
+                        match crate::peq::parse_equalizer_apo(&txt) {
+                            Ok((preamp_db, _, _)) => {
+                                let trim = if app.hid.is_connected() {
+                                    app.hw_status.as_ref().and_then(|s| s.auto_trim_db)
+                                } else {
+                                    None
+                                };
+                                let cur_pre = app.slots[app.active_slot].preamp_db;
+                                let act = format!("Importing APO '{name}'");
+                                if let Some(reason) = preamp_transition_confirm_reason(
+                                    &act,
+                                    app.peq_enabled,
+                                    cur_pre,
+                                    app.auto_headroom,
+                                    trim,
+                                    preamp_db,
+                                ) {
+                                    app.confirm_level_jump = Some(LevelJumpConfirm::ImportApo {
+                                        text: txt,
+                                        label: name,
+                                        reason,
+                                    });
+                                } else {
+                                    app.apply_apo_import(&txt, &name);
+                                }
+                            }
+                            Err(e) => app.export_notice = format!("Import failed: {e}"),
+                        }
                     }
                     Err(e) => app.export_notice = format!("Read failed: {e}"),
                 }
@@ -398,7 +590,33 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             .clicked()
         {
             match read_clipboard_text() {
-                Some(txt) => app.apply_apo_import(&txt, "clipboard"),
+                Some(txt) => match crate::peq::parse_equalizer_apo(&txt) {
+                    Ok((preamp_db, _, _)) => {
+                        let trim = if app.hid.is_connected() {
+                            app.hw_status.as_ref().and_then(|s| s.auto_trim_db)
+                        } else {
+                            None
+                        };
+                        let cur_pre = app.slots[app.active_slot].preamp_db;
+                        if let Some(reason) = preamp_transition_confirm_reason(
+                            "Pasting APO",
+                            app.peq_enabled,
+                            cur_pre,
+                            app.auto_headroom,
+                            trim,
+                            preamp_db,
+                        ) {
+                            app.confirm_level_jump = Some(LevelJumpConfirm::ImportApo {
+                                text: txt,
+                                label: "clipboard".to_string(),
+                                reason,
+                            });
+                        } else {
+                            app.apply_apo_import(&txt, "clipboard");
+                        }
+                    }
+                    Err(e) => app.export_notice = format!("Import failed: {e}"),
+                },
                 None => app.export_notice = "Clipboard is empty.".to_string(),
             }
         }
@@ -422,7 +640,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             };
         }
         if !app.export_notice.is_empty() {
-            ui.colored_label(OK_GREEN, &app.export_notice);
+            ui.colored_label(ok_col(), &app.export_notice);
         }
     });
 }

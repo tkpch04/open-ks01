@@ -1,5 +1,5 @@
-use crate::theme::{ACCENT, HAIRLINE, SURFACE, SURFACE_ACTIVE, SURFACE_HOVER, TEXT_DIM, TEXT_PRIMARY};
-use eframe::egui::{self, Color32, Pos2, Response, Sense, Stroke, Vec2};
+
+use eframe::egui::{self, Pos2, Response, Sense, Stroke, Vec2};
 
 /// Clean flat rotary knob: drag vertically to turn, scroll to nudge, double-click to reset.
 pub fn rotary_knob(
@@ -30,7 +30,9 @@ pub fn rotary_knob(
             resp.mark_changed();
         }
     }
-    if resp.hovered() {
+    let page_scrolling = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("sp_page_scrolling")).unwrap_or(false));
+    let ptr_over = resp.hovered() && ui.input(|i| i.pointer.hover_pos().map(|p| rect.contains(p)).unwrap_or(false));
+    if ptr_over && !page_scrolling {
         let scroll = ui.input(|i| i.raw_scroll_delta.y);
         if scroll.abs() > 0.1 {
             let step = span * if ui.input(|i| i.modifiers.shift) { 0.002 } else { 0.008 };
@@ -39,13 +41,18 @@ pub fn rotary_knob(
                 *value = next;
                 resp.mark_changed();
             }
+            ui.ctx().input_mut(|i| {
+                i.raw_scroll_delta.y = 0.0;
+                i.smooth_scroll_delta.y = 0.0;
+            });
         }
     }
 
     if ui.is_rect_visible(rect) {
         let p = ui.painter_at(rect);
-        let center = Pos2::new(rect.center().x, rect.top() + size * 0.5 + 1.0);
-        let r = size * 0.44;
+        // Leave room for the outer arc (r + 3.0) plus half-stroke (1.0) + 1 px AA margin inside rect.
+        let center = Pos2::new(rect.center().x, rect.top() + size * 0.5);
+        let r = (size * 0.5 - 5.0).max(8.0);
         let norm = ((*value - lo) / span).clamp(0.0, 1.0);
 
         let a_start = 135.0_f32.to_radians();
@@ -67,16 +74,16 @@ pub fn rotary_knob(
 
         p.add(egui::Shape::line(
             arc_pts(a_start, a_start + a_sweep, r + 3.0),
-            Stroke::new(2.0_f32, HAIRLINE),
+            Stroke::new(2.0_f32, crate::theme::hairline()),
         ));
         let arc_col = if focused {
-            ACCENT
+            crate::theme::accent()
         } else if active && non_default {
-            Color32::from_rgb(0xB8, 0xB8, 0xB8)
+            crate::theme::text_on_surface()
         } else if active {
-            Color32::from_rgb(0x66, 0x66, 0x66)
+            crate::theme::dim_on_surface()
         } else {
-            Color32::from_rgb(0x3D, 0x3D, 0x3D)
+            crate::theme::hairline()
         };
         p.add(egui::Shape::line(
             arc_pts(a_start, a_cur, r + 3.0),
@@ -84,34 +91,40 @@ pub fn rotary_knob(
         ));
 
         let fill = if resp.dragged() {
-            SURFACE_ACTIVE
+            crate::theme::surface_active()
         } else if resp.hovered() {
-            SURFACE_HOVER
+            crate::theme::surface_hover()
         } else {
-            SURFACE
+            crate::theme::surface()
         };
         p.circle_filled(center, r, fill);
-        p.circle_stroke(center, r, Stroke::new(1.0_f32, if focused { ACCENT } else { HAIRLINE }));
+        p.circle_stroke(center, r, Stroke::new(1.0_f32, if focused { crate::theme::accent() } else { crate::theme::hairline() }));
 
         let ptr_end = Pos2::new(center.x + a_cur.cos() * (r - 2.0), center.y + a_cur.sin() * (r - 2.0));
         let ptr_start = Pos2::new(center.x + a_cur.cos() * (r * 0.35), center.y + a_cur.sin() * (r * 0.35));
-        let ptr_col = if focused { ACCENT } else if active { TEXT_PRIMARY } else { TEXT_DIM };
+        let ptr_col = if focused {
+            crate::theme::accent()
+        } else if active {
+            crate::theme::text_on_surface()
+        } else {
+            crate::theme::dim_on_surface()
+        };
         p.line_segment([ptr_start, ptr_end], Stroke::new(1.8_f32, ptr_col));
 
-        // Proportional sans for values (monospace reserved for hex & logs)
+        // Numeric values always use primary text color (or dim when bypassed)
         p.text(
             Pos2::new(rect.center().x, center.y + r + 5.0),
             egui::Align2::CENTER_TOP,
             val_text,
             egui::FontId::proportional(11.0),
-            if focused { ACCENT } else if active { TEXT_PRIMARY } else { TEXT_DIM },
+            if active { crate::theme::text_on_surface() } else { crate::theme::dim_on_surface() },
         );
         p.text(
             Pos2::new(rect.center().x, center.y + r + 17.0),
             egui::Align2::CENTER_TOP,
             label,
             egui::FontId::proportional(9.5),
-            TEXT_DIM,
+            crate::theme::dim_on_surface(),
         );
     }
 

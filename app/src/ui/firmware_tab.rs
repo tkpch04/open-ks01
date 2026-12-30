@@ -1,20 +1,17 @@
 use crate::app::OpenKs01App;
 use crate::flasher;
-use crate::theme::{flat_surface_frame, section_heading, ACCENT, DANGER_RED, OK_GREEN, TEXT_DIM, TEXT_PRIMARY, WARN_COL};
+use crate::theme::{danger_col, danger_on_surface, flat_surface_frame, ok_col, section_heading, warn_col, warn_on_surface};
 use eframe::egui;
 
 fn browse_ekf_file() -> Option<String> {
-    let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'EKF Firmware (*.ekf)|*.ekf|All (*.*)|*.*'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }";
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-STA", "-Command", script])
-        .output()
-        .ok()?;
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if path.is_empty() { None } else { Some(path) }
+    crate::ui::controls::pick_open_file(
+        "Select OpenKS01 Firmware (.ekf)",
+        &[("EKF Firmware (*.ekf)", "*.ekf"), ("All Files (*.*)", "*.*")],
+    )
 }
 
 pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
-    section_heading(ui, "Firmware Flasher (.ekf)");
+    section_heading(ui, "Firmware flasher (.ekf)");
 
     let (is_running, prog, stage, ok, done, logs) = {
         let s = app.flash_state.lock().unwrap();
@@ -25,7 +22,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     }
 
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("File").color(TEXT_DIM));
+        ui.label(egui::RichText::new("File").color(crate::theme::dim()));
         ui.add_enabled(
             !is_running,
             egui::TextEdit::singleline(&mut app.ekf_path).desired_width(360.0),
@@ -39,9 +36,28 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         if ui.add_enabled(!is_running, egui::Button::new("Verify")).clicked() {
             match flasher::load_ekf_file(&app.ekf_path) {
                 Ok((info, _)) => {
+                    let file_fw = (info.version & 0xFFFF) as u16;
+                    let ver_tag = if file_fw > 0 {
+                        if app.hid.is_connected() && app.fw_version > 0 {
+                            let cur = app.fw_version as u16;
+                            let rel = if file_fw > cur {
+                                "Upgrade"
+                            } else if file_fw == cur {
+                                "Same"
+                            } else {
+                                "Downgrade"
+                            };
+                            format!("FW v{cur} > v{file_fw} ({rel})")
+                        } else {
+                            format!("FW v{file_fw}")
+                        }
+                    } else {
+                        format!("v0x{:08X}", info.version)
+                    };
                     app.ekf_check_output = format!(
-                        "{} | {} B raw ({} B packed) | CRC 0x{:08X} ({}) | SP=0x{:08X} Reset=0x{:08X} | {:04}-{:02}-{:02} | v0x{:08X}",
+                        "{} | {} | {} B raw ({} B packed) | CRC 0x{:08X} ({}) | SP=0x{:08X} Reset=0x{:08X} | {:04}-{:02}-{:02}",
                         info.label,
+                        ver_tag,
                         info.uncompressed_size,
                         info.compressed_size,
                         info.stored_crc,
@@ -50,8 +66,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                         info.reset_handler,
                         info.year,
                         info.month,
-                        info.day,
-                        info.version
+                        info.day
                     );
                 }
                 Err(e) => app.ekf_check_output = format!("Verify failed: {e}"),
@@ -88,7 +103,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             app.trigger_update_check(true);
         }
         if !app.update_banner_msg.is_empty() {
-            ui.label(egui::RichText::new(&app.update_banner_msg).small().color(TEXT_DIM));
+            ui.label(egui::RichText::new(&app.update_banner_msg).small().color(crate::theme::dim()));
         }
     });
 
@@ -97,11 +112,11 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         flat_surface_frame().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
-                    WARN_COL,
+                    warn_on_surface(),
                     "Warning: Rebooting into NXP SDP Bootloader (1FC9:0130) stops audio until flashed or replugged.",
                 );
                 if ui
-                    .button(egui::RichText::new("Confirm Reboot").strong().color(DANGER_RED))
+                    .button(egui::RichText::new("Confirm Reboot").strong().color(danger_on_surface()))
                     .clicked()
                 {
                     app.hid.reboot_bootloader();
@@ -126,11 +141,11 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         ui.add(egui::ProgressBar::new(prog).show_percentage().animate(is_running));
         let col = if is_running {
-            ACCENT
+            crate::theme::accent_text()
         } else if ok {
-            OK_GREEN
+            ok_col()
         } else {
-            DANGER_RED
+            danger_col()
         };
         ui.colored_label(col, &stage);
         if !logs.is_empty() {
@@ -153,7 +168,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     ui.separator();
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        section_heading(ui, "USB HID Devices");
+        section_heading(ui, "USB HID devices");
         ui.add_space(8.0);
         if ui.button("Rescan").clicked() {
             app.hid.scan_devices();
@@ -174,7 +189,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
 
     if filtered.is_empty() {
         ui.colored_label(
-            TEXT_DIM,
+            crate::theme::dim(),
             "No KS01 or Bootloader HID devices found (tick 'Show all devices' to inspect other USB HIDs).",
         );
         return;
@@ -186,7 +201,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
             for h in ["VID:PID", "UsagePg", "Product", "Manufacturer", "Tag", "Action"] {
-                ui.label(egui::RichText::new(h).strong().color(TEXT_DIM));
+                ui.label(egui::RichText::new(h).strong().color(crate::theme::dim()));
             }
             ui.end_row();
 
@@ -196,15 +211,15 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 ui.label(if d.product.is_empty() { "-" } else { &d.product });
                 ui.label(if d.manufacturer.is_empty() { "-" } else { &d.manufacturer });
                 if d.is_nxp_sdp {
-                    ui.colored_label(WARN_COL, "Warning: NXP SDP Bootloader");
+                    ui.colored_label(warn_col(), "Warning: NXP SDP Bootloader");
                 } else if d.vid == 0x20B1 && d.pid == 0x0008 {
-                    ui.colored_label(ACCENT, "Stock KS01 (Ready to Flash)");
+                    ui.colored_label(crate::theme::accent_text(), "Stock KS01 (Ready to Flash)");
                 } else if d.is_ks01_candidate && d.usage_page == 0xFF00 {
-                    ui.colored_label(OK_GREEN, "OpenKS01 Control");
+                    ui.colored_label(ok_col(), "OpenKS01 Control");
                 } else if d.is_ks01_candidate {
-                    ui.colored_label(TEXT_PRIMARY, "Media HID");
+                    ui.colored_label(crate::theme::text(), "Media HID");
                 } else {
-                    ui.colored_label(TEXT_DIM, "-");
+                    ui.colored_label(crate::theme::dim(), "-");
                 }
                 if ui.button("Open").clicked() {
                     app.hid.connect_entry(d);

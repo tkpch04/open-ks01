@@ -173,7 +173,14 @@ pub fn unpack_ekf(bytes: &[u8]) -> Result<Vec<u8>, String> {
     decompress_czip(&bytes[data_off..data_off + data_len])
 }
 
-pub fn pack_ekf(core_bin: &[u8], label: &str, year: u16, month: u8, day: u8) -> Result<Vec<u8>, String> {
+pub fn pack_ekf(
+    core_bin: &[u8],
+    label: &str,
+    year: u16,
+    month: u8,
+    day: u8,
+    fw_ver: u16,
+) -> Result<Vec<u8>, String> {
     if core_bin.len() < 8 {
         return Err("core binary must be at least 8 bytes (ARM vector table)".to_string());
     }
@@ -200,7 +207,8 @@ pub fn pack_ekf(core_bin: &[u8], label: &str, year: u16, month: u8, day: u8) -> 
     out[0x00..0x04].copy_from_slice(&EKF_MAGIC.to_le_bytes());
     out[0x04..0x08].copy_from_slice(&(EKF_HEADER_SIZE as u32).to_le_bytes());
     out[0x08..0x0C].copy_from_slice(&(total_size as u32).to_le_bytes());
-    out[0x10..0x14].copy_from_slice(&EKF_VERSION.to_le_bytes());
+    let ver_field = EKF_VERSION | (fw_ver as u32);
+    out[0x10..0x14].copy_from_slice(&ver_field.to_le_bytes());
     out[0x14..0x18].copy_from_slice(&date_raw.to_le_bytes());
     out[0x1C..0x20].copy_from_slice(&1u32.to_le_bytes());
 
@@ -240,7 +248,7 @@ mod tests {
         fake_core[0..4].copy_from_slice(&0x2002_0000u32.to_le_bytes());
         fake_core[4..8].copy_from_slice(&0x0000_2415u32.to_le_bytes());
 
-        let ekf = pack_ekf(&fake_core, "EROS AM1", 2026, 12, 29).unwrap();
+        let ekf = pack_ekf(&fake_core, "EROS AM1", 2026, 12, 29, 48).unwrap();
         let info = inspect_ekf(&ekf).unwrap();
         assert!(info.crc_valid);
         assert_eq!(info.label, "EROS AM1");
@@ -256,7 +264,7 @@ mod tests {
     #[test]
     fn detects_crc_corruption() {
         let fake_core = vec![0x11u8; 256];
-        let mut ekf = pack_ekf(&fake_core, "EROS AM1", 2026, 1, 1).unwrap();
+        let mut ekf = pack_ekf(&fake_core, "EROS AM1", 2026, 1, 1, 0).unwrap();
         ekf[0x170] ^= 0xFF;
         let info = inspect_ekf(&ekf);
         assert!(info.is_err() || !info.unwrap().crc_valid);

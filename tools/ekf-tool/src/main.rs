@@ -6,7 +6,7 @@ fn usage() -> ! {
     eprintln!("Usage:");
     eprintln!("  ekf-tool inspect <file.ekf>");
     eprintln!("  ekf-tool unpack  <file.ekf> <out.bin>");
-    eprintln!("  ekf-tool pack    <core.bin> <out.ekf> [--label <str>] [--date YYYY-MM-DD]");
+    eprintln!("  ekf-tool pack    <core.bin> <out.ekf> [--label <str>] [--date YYYY-MM-DD] [--fw-ver <num>]");
     process::exit(1);
 }
 
@@ -43,7 +43,12 @@ fn run() -> Result<(), String> {
             println!("Total size:    {} bytes", info.total_size);
             println!("Label:         {}", info.label);
             println!("Build date:    {:04}-{:02}-{:02}", info.year, info.month, info.day);
-            println!("Version:       0x{:08x}", info.version);
+            let fw_ver = info.version & 0xFFFF;
+            if fw_ver > 0 {
+                println!("Version:       0x{:08x} (FW v{})", info.version, fw_ver);
+            } else {
+                println!("Version:       0x{:08x}", info.version);
+            }
             println!(
                 "CRC32:         0x{:08x} ({})",
                 info.stored_crc,
@@ -73,7 +78,8 @@ fn run() -> Result<(), String> {
             let src = args.get(2).ok_or("missing <core.bin>")?;
             let dst = args.get(3).ok_or("missing <out.ekf>")?;
             let mut label = "EROS AM1".to_string();
-            let mut date = (2026u16, 12u8, 29u8);
+            let mut date = (2026u16, 12u8, 30u8);
+            let mut fw_ver = 0u16;
             let mut i = 4;
             while i < args.len() {
                 match args[i].as_str() {
@@ -85,11 +91,20 @@ fn run() -> Result<(), String> {
                         date = parse_date(args.get(i + 1).ok_or("missing --date value")?)?;
                         i += 2;
                     }
+                    "--fw-ver" => {
+                        fw_ver = args
+                            .get(i + 1)
+                            .ok_or("missing --fw-ver value")?
+                            .trim_start_matches('v')
+                            .parse::<u16>()
+                            .map_err(|_| "invalid --fw-ver number")?;
+                        i += 2;
+                    }
                     other => return Err(format!("unknown flag: {other}")),
                 }
             }
             let core = fs::read(src).map_err(|e| format!("read {src}: {e}"))?;
-            let ekf_bytes = ekf::pack_ekf(&core, &label, date.0, date.1, date.2)?;
+            let ekf_bytes = ekf::pack_ekf(&core, &label, date.0, date.1, date.2, fw_ver)?;
             fs::write(dst, &ekf_bytes).map_err(|e| format!("write {dst}: {e}"))?;
             println!("Packed {} bytes -> {dst} ({} bytes)", core.len(), ekf_bytes.len());
             Ok(())

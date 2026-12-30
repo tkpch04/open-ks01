@@ -1,0 +1,1627 @@
+use crate::app::OpenKs01App;
+use crate::audio_win::get_endpoint_peak_lr;
+use crate::peq::{BandType, NUM_BANDS};
+use crate::theme::{self, section_heading};
+use crate::ui::controls::{peq_off_confirm_reason, show_level_jump_banner, LevelJumpConfirm};
+use crate::ui::signal_path_editor;
+use crate::ui::signal_path_visuals::{
+    draw_crossfeed_visual, draw_loudness_visual, draw_os_peak_meter, draw_peq_visual,
+    draw_preamp_bal_visual, draw_softclip_visual, draw_width_visual,
+};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
+use std::time::{Duration, Instant};
+
+const NUM_DSP: usize = 6;
+const MIN_FONT: f32 = 12.0;
+const ANIM_DURATION_S: f32 = 0.20;
+const DOT_SPEED_PX_S: f32 = 36.0;
+const DOT_SPACING_PX: f32 = 76.0;
+
+pub const DAC_FILTERS: [&str; 7] = [
+    "Apodizing Fast",
+    "Fast Linear",
+    "Slow Linear",
+    "Fast Min Phase",
+    "Slow Min Phase",
+    "Corrected Min",
+    "Brick Wall",
+];
+
+pub const XF_LABELS: [&str; 4] = ["Off", "Low 25%", "Med 40%", "High 55%"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StationId {
+    OsOutput,
+    Usb,
+    Width,
+    PreampBal,
+    Peq,
+    Loudness,
+    Crossfeed,
+    SoftClip,
+    Dac,
+    Output,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LrMode {
+    Stereo,
+    Split(bool, bool),
+    Mix,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PathMode {
+    DsdDirect,
+    DspBypass,
+    DspActive,
+}
+
+#[derive(Clone, Copy)]
+pub enum DspAction {
+    ToggleWidth,
+    TogglePeqShared,
+    ToggleLoudness,
+    ToggleCrossfeed,
+    ToggleSoftClip,
+}
+
+pub struct SignalPathState {
+    bypass_t: [f32; NUM_DSP],
+    initialized: bool,
+    dot_phase: f32,
+    reduced_motion: bool,
+    last_rm_check: Instant,
+    pub os_peak_lr: Option<(f32, f32)>,
+    last_meter_poll: Instant,
+    last_width_pct: Option<u8>,
+    last_loudness_pct: Option<u8>,
+    last_crossfeed: Option<u8>,
+    pub selected_station: Option<StationId>,
+    last_page_top: Option<f32>,
+    last_page_scroll_at: Instant,
+}
+
+impl SignalPathState {
+    pub fn new() -> Self {
+        Self {
+            bypass_t: [0.0; NUM_DSP],
+            initialized: false,
+            dot_phase: 0.0,
+            reduced_motion: query_os_reduced_motion(),
+            last_rm_check: Instant::now(),
+            os_peak_lr: None,
+            last_meter_poll: Instant::now() - Duration::from_secs(1),
+            last_width_pct: None,
+            last_loudness_pct: None,
+            last_crossfeed: None,
+            selected_station: None,
+            last_page_top: None,
+            last_page_scroll_at: Instant::now() - Duration::from_secs(5),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn query_os_reduced_motion() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut anim: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut anim as *mut i32 as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    ok && anim == 0
+}
+
+#[cfg(not(windows))]
+fn query_os_reduced_motion() -> bool {
+    false
+}
+
+fn evaluate_dsp_flags(
+    is_dsd: bool,
+    peq_enabled: bool,
+    preamp_db: f32,
+    balance_db: f32,
+    auto_headroom: bool,
+    soft_clip: bool,
+    crossfeed: u8,
+    stereo_width_pct: u8,
+    loudness_pct: u8,
+    active_peq_bands: usize,
+    has_lr_peq: bool,
+) -> (PathMode, [bool; NUM_DSP], [LrMode; NUM_DSP]) {
+    let width_on = !is_dsd && stereo_width_pct != 100;
+    let pre_bal_on = !is_dsd
+        && peq_enabled
+        && (preamp_db.abs() >= 0.05 || balance_db.abs() >= 0.05 || auto_headroom);
+    let peq_on = !is_dsd && peq_enabled && active_peq_bands > 0;
+    let loud_on = !is_dsd && loudness_pct > 0;
+    let xfeed_on = !is_dsd && crossfeed > 0;
+    let clip_on = !is_dsd && soft_clip && (peq_enabled || loudness_pct > 0);
+
+    let true_bypass = !peq_enabled && crossfeed == 0 && loudness_pct == 0 && stereo_width_pct == 100;
+    let mode = if is_dsd {
+        PathMode::DsdDirect
+    } else if true_bypass {
+        PathMode::DspBypass
+    } else {
+        PathMode::DspActive
+    };
+
+    let bypassed = [!width_on, !pre_bal_on, !peq_on, !loud_on, !xfeed_on, !clip_on];
+
+    let bal_lr = if pre_bal_on && balance_db.abs() >= 0.05 {
+        LrMode::Split(balance_db < 29.5, balance_db > -29.5)
+    } else {
+        LrMode::Stereo
+    };
+    let lr = [
+        if width_on { LrMode::Mix } else { LrMode::Stereo },
+        bal_lr,
+        if peq_on && has_lr_peq { LrMode::Split(true, true) } else { LrMode::Stereo },
+        LrMode::Stereo,
+        if xfeed_on { LrMode::Mix } else { LrMode::Stereo },
+        LrMode::Stereo,
+    ];
+
+    (mode, bypassed, lr)
+}
+
+fn fmt_rate_short(hz: u32) -> String {
+    if hz == 0 {
+        "unknown".to_string()
+    } else if hz % 1000 == 0 {
+        format!("{} kHz", hz / 1000)
+    } else {
+        format!("{:.1} kHz", hz as f32 / 1000.0)
+    }
+}
+
+fn truncate_ascii(s: &str, max_chars: usize) -> String {
+    let mut out: String = s.chars().take(max_chars).collect();
+    if s.chars().count() > max_chars {
+        out.push_str("...");
+    }
+    out
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn draw_arrow(p: &egui::Painter, tip: Pos2, dir: Vec2, col: Color32) {
+    let len = dir.length().max(1e-4);
+    let d = dir / len;
+    let n = Vec2::new(-d.y, d.x);
+    let back = tip - d * 6.0;
+    p.add(egui::Shape::convex_polygon(vec![tip, back + n * 3.2, back - n * 3.2], col, Stroke::NONE));
+}
+
+fn build_bypass_arch(x0: f32, x1: f32, cy: f32, y_top: f32) -> Vec<Pos2> {
+    let lift = (cy - y_top).max(0.0);
+    let rad = (lift * 0.45).min(12.0).min((x1 - x0) * 0.25);
+    let mut pts = Vec::with_capacity(20);
+    pts.push(Pos2::new(x0, cy));
+    if lift < 1.0 {
+        pts.push(Pos2::new(x1, cy));
+        return pts;
+    }
+    pts.push(Pos2::new(x0, y_top + rad));
+    for k in 1..=5 {
+        let a = std::f32::consts::PI + (k as f32 / 5.0) * std::f32::consts::FRAC_PI_2;
+        pts.push(Pos2::new(x0 + rad + a.cos() * rad, y_top + rad + a.sin() * rad));
+    }
+    for k in 0..=5 {
+        let a = -std::f32::consts::FRAC_PI_2 + (k as f32 / 5.0) * std::f32::consts::FRAC_PI_2;
+        pts.push(Pos2::new(x1 - rad + a.cos() * rad, y_top + rad + a.sin() * rad));
+    }
+    pts.push(Pos2::new(x1, cy));
+    pts
+}
+
+fn draw_dots_on_polylines(p: &egui::Painter, paths: &[Vec<Pos2>], phase_px: f32, col: Color32) {
+    let mut dist = 0.0_f32;
+    let mut next_dot = phase_px.rem_euclid(DOT_SPACING_PX);
+    if next_dot < 4.0 {
+        next_dot += DOT_SPACING_PX;
+    }
+    for pts in paths {
+        if pts.len() < 2 {
+            continue;
+        }
+        for seg in pts.windows(2) {
+            let (a, b) = (seg[0], seg[1]);
+            let seg_len = a.distance(b);
+            if seg_len < 1e-3 {
+                continue;
+            }
+            while next_dot <= dist + seg_len {
+                let local_t = ((next_dot - dist) / seg_len).clamp(0.0, 1.0);
+                let pos = Pos2::new(a.x + (b.x - a.x) * local_t, a.y + (b.y - a.y) * local_t);
+                p.circle_filled(pos, 1.8, col);
+                next_dot += DOT_SPACING_PX;
+            }
+            dist += seg_len;
+        }
+    }
+}
+
+fn draw_backed_badge(p: &egui::Painter, pos: Pos2, txt: &str, fg: Color32, bg: Color32) {
+    let galley = p.layout_no_wrap(txt.to_string(), FontId::proportional(MIN_FONT), fg);
+    let r = Align2::CENTER_CENTER.anchor_size(pos, galley.size()).expand2(Vec2::new(3.0, 1.0));
+    p.rect_filled(r, Rounding::same(2.0), bg);
+    p.rect_stroke(r, Rounding::same(2.0), Stroke::new(1.0_f32, theme::hairline()));
+    p.galley(Align2::CENTER_CENTER.anchor_size(pos, galley.size()).min, galley, fg);
+}
+
+fn draw_switch(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    rect: Rect,
+    id_salt: &str,
+    is_on: bool,
+    disabled: bool,
+    tip: &str,
+) -> (bool, bool) {
+    let resp = ui.interact(
+        rect,
+        ui.id().with(("sp_sw", id_salt)),
+        if disabled { Sense::hover() } else { Sense::click() },
+    );
+    if !disabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let acc = theme::accent();
+    let line = theme::hairline();
+    let fill = if disabled {
+        theme::bg()
+    } else if is_on {
+        acc
+    } else {
+        theme::blend(theme::bg(), theme::text(), 0.10)
+    };
+    let stroke_col = if (resp.hovered() || is_on) && !disabled { acc } else { line };
+    p.rect_filled(rect, Rounding::same(2.0), fill);
+    p.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, stroke_col));
+
+    let thumb_w = rect.width() * 0.44;
+    let thumb_x = if is_on { rect.right() - thumb_w - 2.0 } else { rect.left() + 2.0 };
+    let thumb = Rect::from_min_max(
+        Pos2::new(thumb_x, rect.top() + 2.0),
+        Pos2::new(thumb_x + thumb_w, rect.bottom() - 2.0),
+    );
+    let thumb_fill = if is_on && !disabled {
+        theme::surface()
+    } else if disabled {
+        line
+    } else {
+        theme::text_on_surface()
+    };
+    p.rect_filled(thumb, Rounding::same(1.5), thumb_fill);
+    let clicked = !disabled && resp.clicked();
+    let hovered = resp.hovered();
+    resp.on_hover_text(tip);
+    (clicked, hovered)
+}
+
+fn draw_row_header(p: &egui::Painter, pos: Pos2, label: &str, right_note: Option<&str>, right_x: f32) {
+    p.text(pos, Align2::LEFT_TOP, label, FontId::proportional(13.0), theme::text());
+    if let Some(note) = right_note {
+        p.text(Pos2::new(right_x, pos.y + 0.5), Align2::RIGHT_TOP, note, FontId::proportional(MIN_FONT), theme::dim());
+    }
+}
+
+fn toggle_selection(selected: &mut Option<StationId>, clicked: StationId) {
+    if *selected == Some(clicked) {
+        *selected = None;
+    } else {
+        *selected = Some(clicked);
+    }
+}
+
+/// Compact top console strip shown when a station is selected in the detail editor.
+fn draw_compact_rack_strip(
+    app: &OpenKs01App,
+    ui: &mut egui::Ui,
+    hw: Option<&crate::hid::DeviceStatus>,
+    is_dsd: bool,
+    dsp_bypassed: &[bool; NUM_DSP],
+    bypass_t: &[f32; NUM_DSP],
+    dots_moving: bool,
+    dot_phase: f32,
+    selected: StationId,
+    clicked_station: &mut Option<StationId>,
+    pending_action: &mut Option<DspAction>,
+) {
+    let slot = &app.slots[app.active_slot];
+    let vis = app.visible_bands.clamp(1, NUM_BANDS);
+    let active_bands = slot
+        .bands
+        .iter()
+        .take(vis)
+        .filter(|b| match b.kind {
+            BandType::Bypass => false,
+            BandType::LowPass | BandType::HighPass => true,
+            _ => b.gain_db.abs() >= 0.05,
+        })
+        .count();
+    let ep = app.endpoints.iter().find(|e| e.is_ks01);
+
+    struct CompactItem {
+        title: &'static str,
+        val: String,
+        id: Option<StationId>,
+        dsp_idx: Option<usize>,
+    }
+
+    let items = [
+        CompactItem {
+            title: "Source",
+            val: app
+                .now_playing_shared
+                .lock()
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|t| truncate_ascii(&t, 10))
+                .unwrap_or_else(|| "unknown".to_string()),
+            id: None,
+            dsp_idx: None,
+        },
+        CompactItem {
+            title: "OS Out",
+            val: ep
+                .map(|e| if e.muted { "Muted".to_string() } else { format!("{:.0}%", e.volume_pct.round()) })
+                .unwrap_or_else(|| "unknown".to_string()),
+            id: Some(StationId::OsOutput),
+            dsp_idx: None,
+        },
+        CompactItem {
+            title: "USB",
+            val: hw
+                .map(|st| if st.is_dsd { "DSD".to_string() } else { fmt_rate_short(st.sample_rate_hz) })
+                .unwrap_or_else(|| "unknown".to_string()),
+            id: Some(StationId::Usb),
+            dsp_idx: None,
+        },
+        CompactItem {
+            title: "Width",
+            val: format!("{}%", app.stereo_width_pct),
+            id: Some(StationId::Width),
+            dsp_idx: Some(0),
+        },
+        CompactItem {
+            title: "Pre+Bal",
+            val: format!("{:+.1} dB", slot.preamp_db),
+            id: Some(StationId::PreampBal),
+            dsp_idx: Some(1),
+        },
+        CompactItem {
+            title: "PEQ",
+            val: format!("{active_bands}/{vis}"),
+            id: Some(StationId::Peq),
+            dsp_idx: Some(2),
+        },
+        CompactItem {
+            title: "Loud",
+            val: format!("{}%", app.loudness_pct),
+            id: Some(StationId::Loudness),
+            dsp_idx: Some(3),
+        },
+        CompactItem {
+            title: "Xfeed",
+            val: XF_LABELS[(app.crossfeed as usize).min(3)].to_string(),
+            id: Some(StationId::Crossfeed),
+            dsp_idx: Some(4),
+        },
+        CompactItem {
+            title: "Clip",
+            val: if !dsp_bypassed[5] { "On" } else { "Off" }.to_string(),
+            id: Some(StationId::SoftClip),
+            dsp_idx: Some(5),
+        },
+        CompactItem {
+            title: "DAC",
+            val: format!("F{} D{}", app.dac_filter + 1, app.dpll_bw),
+            id: Some(StationId::Dac),
+            dsp_idx: None,
+        },
+        CompactItem {
+            title: "Output",
+            val: "3.5mm".to_string(),
+            id: Some(StationId::Output),
+            dsp_idx: None,
+        },
+    ];
+
+    let avail_w = ui.available_width().max(520.0);
+    let gap = 16.0_f32;
+    let pad = 8.0_f32;
+    let min_tile_w = 96.0_f32;
+    let two_rows = avail_w < items.len() as f32 * min_tile_w + (items.len() - 1) as f32 * gap + pad * 2.0;
+    let rows: Vec<std::ops::Range<usize>> = if two_rows { vec![0..6, 6..11] } else { vec![0..11] };
+    let arc_h = 20.0_f32;
+    let tile_h = 54.0_f32;
+    let row_gap = 14.0_f32;
+    let total_h = if two_rows {
+        arc_h + tile_h + row_gap + arc_h + tile_h + 6.0
+    } else {
+        arc_h + tile_h + 6.0
+    };
+
+    let (strip_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, total_h), Sense::hover());
+    let p = ui.painter_at(strip_rect);
+    let bg_col = theme::bg();
+    let surf_col = theme::surface();
+    let line_col = theme::hairline();
+    let track_col = theme::text();
+    let dim_col = theme::dim();
+    let acc_col = theme::accent();
+
+    p.rect_filled(strip_rect, Rounding::same(2.0), bg_col);
+    p.rect_stroke(strip_rect, Rounding::same(2.0), Stroke::new(1.0_f32, line_col));
+
+    let mut rects = [Rect::NOTHING; 11];
+    for (ri, range) in rows.iter().enumerate() {
+        let count = range.len();
+        let w = (strip_rect.width() - pad * 2.0 - (count - 1) as f32 * gap) / count as f32;
+        let y = strip_rect.top() + arc_h + (ri as f32) * (tile_h + row_gap + arc_h);
+        for (k, idx) in range.clone().enumerate() {
+            rects[idx] = Rect::from_min_size(Pos2::new(strip_rect.left() + pad + k as f32 * (w + gap), y), Vec2::new(w, tile_h));
+        }
+    }
+
+    let mut dot_paths: Vec<Vec<Pos2>> = Vec::new();
+    let mut arches: Vec<(Vec<Pos2>, Pos2, Pos2, Pos2, Color32, f32)> = Vec::new();
+
+    for i in 0..items.len() {
+        let r = rects[i];
+        let cy = r.center().y;
+        let u = items[i].dsp_idx.map(|di| smoothstep(bypass_t[di])).unwrap_or(0.0);
+        let row_start = i == 0 || (two_rows && i == 6);
+        let row_end = i == items.len() - 1 || (two_rows && i == 5);
+
+        if !row_start {
+            let prev = rects[i - 1];
+            let seg = vec![Pos2::new(prev.right(), cy), Pos2::new(r.left(), cy)];
+            let col = if u > 0.5 { theme::blend(track_col, line_col, 0.5) } else { track_col };
+            p.line_segment([seg[0], seg[1]], Stroke::new(1.6_f32, col));
+            if u < 0.5 {
+                draw_arrow(&p, Pos2::new(r.left() - 1.0, cy), Vec2::new(1.0, 0.0), track_col);
+                if dots_moving {
+                    dot_paths.push(seg);
+                }
+            }
+        }
+
+        if u > 0.01 {
+            let x0 = if row_start { r.left() - 5.0 } else { r.left() - gap * 0.42 };
+            let x1 = if row_end { r.right() + 5.0 } else { r.right() + gap * 0.42 };
+            let arch_y = cy + ((r.top() - 12.0) - cy) * u;
+            let pts = build_bypass_arch(x0, x1, cy, arch_y);
+            let arc_col = theme::blend(line_col, track_col, u);
+            arches.push((pts, Pos2::new(x0, cy), Pos2::new(x1, cy), Pos2::new((x0 + x1) * 0.5 + 2.0, arch_y), arc_col, u));
+        }
+    }
+
+    if dots_moving {
+        draw_dots_on_polylines(&p, &dot_paths, dot_phase, acc_col);
+    }
+
+    for (i, item) in items.iter().enumerate() {
+        let r = rects[i];
+        let u = item.dsp_idx.map(|di| smoothstep(bypass_t[di])).unwrap_or(0.0);
+        let is_dimmed = u > 0.5;
+        let is_sel = item.id == Some(selected);
+        let clickable = item.id.is_some();
+
+        let resp = ui.interact(r, ui.id().with(("sp_cmp", i)), if clickable { Sense::click() } else { Sense::hover() });
+        let hovered = clickable && resp.hovered();
+
+        let fill = if is_sel {
+            theme::surface_hover()
+        } else if is_dimmed {
+            bg_col
+        } else {
+            surf_col
+        };
+        let border = if is_sel || hovered { acc_col } else { line_col };
+        p.rect_filled(r, Rounding::same(2.0), fill);
+        p.rect_stroke(r, Rounding::same(2.0), Stroke::new(if is_sel || hovered { 1.5_f32 } else { 1.0_f32 }, border));
+
+        let title_col = if is_sel {
+            theme::accent_on_surface()
+        } else if is_dimmed {
+            dim_col
+        } else {
+            theme::text_on_surface()
+        };
+        let val_col = if is_dimmed { dim_col } else { theme::text_on_surface() };
+
+        p.text(Pos2::new(r.left() + 6.0, r.top() + 5.0), Align2::LEFT_TOP, item.title, FontId::proportional(MIN_FONT), title_col);
+        p.text(Pos2::new(r.left() + 6.0, r.bottom() - 6.0), Align2::LEFT_BOTTOM, &item.val, FontId::proportional(MIN_FONT), val_col);
+
+        // Compact switch on DSP tiles (except Pre+Bal which shares PEQ's switch)
+        let mut sw_clicked = false;
+        let mut sw_hovered = false;
+        if let Some(di) = item.dsp_idx {
+            if di != 1 {
+                let sw_r = Rect::from_min_size(Pos2::new(r.right() - 30.0, r.top() + 6.0), Vec2::new(24.0, 12.0));
+                let (is_on, tip, act) = match di {
+                    0 => (app.stereo_width_pct != 100, "Toggle Width", DspAction::ToggleWidth),
+                    2 => (app.peq_enabled, "Toggle shared PEQ On", DspAction::TogglePeqShared),
+                    3 => (app.loudness_pct > 0, "Toggle Loudness", DspAction::ToggleLoudness),
+                    4 => (app.crossfeed > 0, "Toggle Crossfeed", DspAction::ToggleCrossfeed),
+                    _ => (slot.soft_clip, "Toggle Soft Clip", DspAction::ToggleSoftClip),
+                };
+                let (c, h) = draw_switch(ui, &p, sw_r, item.title, is_on && !is_dsd, is_dsd, tip);
+                sw_clicked = c;
+                sw_hovered = h;
+                if c {
+                    *pending_action = Some(act);
+                }
+            }
+        }
+
+        if hovered && !sw_hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if clickable && resp.clicked() && !sw_clicked && !sw_hovered {
+            *clicked_station = item.id;
+        }
+    }
+
+    let mut arch_dots: Vec<Vec<Pos2>> = Vec::new();
+    for (pts, p0, p3, apex, col, u) in arches {
+        p.add(egui::Shape::line(pts.clone(), Stroke::new(1.6_f32, col)));
+        if u > 0.35 {
+            draw_arrow(&p, apex, Vec2::new(1.0, 0.0), col);
+        }
+        p.circle_filled(p0, 2.2, col);
+        p.circle_filled(p3, 2.2, col);
+        if u > 0.5 && dots_moving {
+            arch_dots.push(pts);
+        }
+    }
+    if dots_moving && !arch_dots.is_empty() {
+        draw_dots_on_polylines(&p, &arch_dots, dot_phase, acc_col);
+    }
+}
+
+pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
+    // Detect outer ScrollArea motion so scrolling the page never tweaks knobs or faders
+    let cur_top = ui.min_rect().top();
+    if let Some(prev_top) = app.signal_path_state.last_page_top {
+        if (cur_top - prev_top).abs() > 0.5 {
+            app.signal_path_state.last_page_scroll_at = Instant::now();
+        }
+    }
+    app.signal_path_state.last_page_top = Some(cur_top);
+    let page_scrolling = app.signal_path_state.last_page_scroll_at.elapsed() < Duration::from_millis(180);
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::new("sp_page_scrolling"), page_scrolling);
+        d.remove::<bool>(egui::Id::new("sp_esc_consumed"));
+    });
+
+    // Sync switch memory from live app state (changes from other tabs or hardware buttons)
+    if app.stereo_width_pct != 100 {
+        app.signal_path_state.last_width_pct = Some(app.stereo_width_pct);
+    }
+    if app.loudness_pct > 0 {
+        app.signal_path_state.last_loudness_pct = Some(app.loudness_pct);
+    }
+    if app.crossfeed > 0 {
+        app.signal_path_state.last_crossfeed = Some(app.crossfeed);
+    }
+
+    if app.signal_path_state.last_rm_check.elapsed() >= Duration::from_secs(5) {
+        app.signal_path_state.reduced_motion = query_os_reduced_motion();
+        app.signal_path_state.last_rm_check = Instant::now();
+    }
+    let reduced_motion = app.signal_path_state.reduced_motion;
+
+    if app.signal_path_state.last_meter_poll.elapsed() >= Duration::from_millis(33) {
+        app.signal_path_state.last_meter_poll = Instant::now();
+        app.signal_path_state.os_peak_lr = app
+            .endpoints
+            .iter()
+            .find(|e| e.is_ks01)
+            .and_then(|ep| get_endpoint_peak_lr(&ep.id));
+    }
+
+    let connected = app.hid.is_connected();
+    let hw = if connected { app.hw_status.clone() } else { None };
+    let is_dsd = hw.as_ref().map(|s| s.is_dsd).unwrap_or(false);
+    let slot = app.slots[app.active_slot].clone();
+    let vis = app.visible_bands.clamp(1, NUM_BANDS);
+
+    let mut active_bands = 0usize;
+    let mut l_bands = 0usize;
+    let mut r_bands = 0usize;
+    for b in slot.bands.iter().take(vis) {
+        let active = match b.kind {
+            BandType::Bypass => false,
+            BandType::LowPass | BandType::HighPass => true,
+            _ => b.gain_db.abs() >= 0.05,
+        };
+        if active {
+            active_bands += 1;
+            if b.ch == 1 {
+                l_bands += 1;
+            } else if b.ch == 2 {
+                r_bands += 1;
+            }
+        }
+    }
+    let has_lr_peq = l_bands > 0 || r_bands > 0;
+
+    let (mode, dsp_bypassed, dsp_lr) = evaluate_dsp_flags(
+        is_dsd,
+        app.peq_enabled,
+        slot.preamp_db,
+        slot.balance_db,
+        app.auto_headroom,
+        slot.soft_clip,
+        app.crossfeed,
+        app.stereo_width_pct,
+        app.loudness_pct,
+        active_bands,
+        has_lr_peq,
+    );
+
+    let dt = ui.ctx().input(|i| i.stable_dt).clamp(0.0, 0.05);
+    let mut any_animating = false;
+    for i in 0..NUM_DSP {
+        let target = if dsp_bypassed[i] { 1.0_f32 } else { 0.0_f32 };
+        if !app.signal_path_state.initialized || reduced_motion {
+            app.signal_path_state.bypass_t[i] = target;
+        } else {
+            let cur = app.signal_path_state.bypass_t[i];
+            let diff = target - cur;
+            if diff.abs() > 1e-3 {
+                let step = (dt / ANIM_DURATION_S).max(0.01);
+                app.signal_path_state.bypass_t[i] = if diff.abs() <= step {
+                    target
+                } else {
+                    cur + diff.signum() * step
+                };
+                any_animating = true;
+            } else {
+                app.signal_path_state.bypass_t[i] = target;
+            }
+        }
+    }
+    app.signal_path_state.initialized = true;
+
+    let dots_moving = app.usb_streaming && !reduced_motion;
+    if dots_moving {
+        app.signal_path_state.dot_phase =
+            (app.signal_path_state.dot_phase + dt * DOT_SPEED_PX_S).rem_euclid(DOT_SPACING_PX);
+    }
+
+    let os_meter_moving = app
+        .signal_path_state
+        .os_peak_lr
+        .map(|(l, r)| l > 0.001 || r > 0.001)
+        .unwrap_or(false);
+
+    if any_animating || dots_moving {
+        ui.ctx().request_repaint();
+    } else if os_meter_moving {
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+
+    let mut pending_action: Option<DspAction> = None;
+    let mut clicked_station: Option<StationId> = None;
+    let mut close_editor = false;
+
+    // Header row
+    ui.horizontal_wrapped(|ui| {
+        section_heading(ui, "Signal path");
+        ui.add_space(6.0);
+        let (mode_lbl, mode_col) = match mode {
+            PathMode::DsdDirect => ("DSD direct", theme::accent_text()),
+            PathMode::DspBypass => ("DSP bypass", theme::ok_col()),
+            PathMode::DspActive => ("DSP active", theme::text()),
+        };
+        ui.label(egui::RichText::new(mode_lbl).strong().color(mode_col));
+        ui.separator();
+        let (stream_lbl, stream_col) = if !connected || app.prev_rx_frames.is_none() {
+            ("Stream: unknown", theme::dim())
+        } else if app.usb_streaming {
+            ("Stream: active", theme::ok_col())
+        } else {
+            ("Stream: idle", theme::dim())
+        };
+        ui.label(egui::RichText::new(stream_lbl).color(stream_col));
+        ui.separator();
+
+        // Temperature, thermal status, DSP load (avg / peak), and Underruns side-by-side
+        let temp_txt = match hw.as_ref().and_then(|s| s.temp_c) {
+            Some(t) => format!("Temp: {t} C"),
+            None => "Temp: unknown".to_string(),
+        };
+        let therm_col = if (app.thermal_flags & 0x07) != 0 {
+            theme::warn_col()
+        } else {
+            theme::dim()
+        };
+        ui.label(egui::RichText::new(temp_txt).color(therm_col));
+        if (app.thermal_flags & 0x02) != 0 {
+            ui.label(egui::RichText::new("THERMAL MUTE").strong().color(theme::warn_col()));
+        } else if (app.thermal_flags & 0x01) != 0 {
+            ui.label(egui::RichText::new("THERMAL WARN").strong().color(theme::warn_col()));
+        } else if (app.thermal_flags & 0x04) != 0 {
+            ui.label(egui::RichText::new("TEMP SENSOR ERR").strong().color(theme::warn_col()));
+        }
+        ui.separator();
+
+        let peak_disp = app.dsp_load_peak_hold_pct.or(app.dsp_load_peak_pct);
+        let (dsp_txt, dsp_col) = match (app.dsp_load_avg_pct, peak_disp) {
+            (Some(avg), Some(pk)) => {
+                let fr_tag = if app.show_diagnostics {
+                    match app.dsp_load_peak_hold_frames {
+                        Some(fr) if fr > 0 => format!(" ({fr} fr)"),
+                        _ => String::new(),
+                    }
+                } else {
+                    String::new()
+                };
+                (
+                    format!("DSP load: {avg:.1}% avg / {pk:.1}% peak{fr_tag}"),
+                    if pk >= 85.0 { theme::warn_col() } else { theme::text() },
+                )
+            }
+            _ => ("DSP load: unknown".to_string(), theme::dim()),
+        };
+        ui.label(egui::RichText::new(dsp_txt).color(dsp_col));
+        ui.separator();
+
+        let (un_txt, un_col) = match &hw {
+            Some(st) if st.underrun_count > 0 => (format!("Underruns: {}", st.underrun_count), theme::warn_col()),
+            Some(_) => ("Underruns: 0".to_string(), theme::ok_col()),
+            None => ("Underruns: unknown".to_string(), theme::dim()),
+        };
+        ui.label(egui::RichText::new(un_txt).color(un_col));
+        ui.separator();
+
+        ui.checkbox(&mut app.show_diagnostics, "Diagnostics");
+        if app.show_diagnostics {
+            if let Some([gap, tud, hid, other]) = app.timing_max_us {
+                let tm_col = if gap >= 2000 { theme::warn_col() } else { theme::text() };
+                ui.label(
+                    egui::RichText::new(format!("Max us: gap {gap} | usb {tud} | hid {hid} | loop {other}"))
+                        .color(tm_col),
+                )
+                .on_hover_text("Peak microseconds since last Reset: audio read gap, tud_task, HID callback, main loop outside USB");
+                if ui.small_button("Reset").clicked() {
+                    app.timing_max_us = Some([0, 0, 0, 0]);
+                }
+            } else {
+                ui.label(egui::RichText::new("Timing: unknown").color(theme::dim()))
+                    .on_hover_text("Requires firmware with GET_EXT_STATUS timing counters (cap 0x80)");
+            }
+        }
+
+        if let Some(st) = &hw {
+            if !st.is_dsd && st.sample_rate_hz >= 705_600 && app.peq_enabled {
+                ui.separator();
+                ui.colored_label(theme::warn_col(), "Warning: 768 kHz with many bands may crackle");
+            }
+        }
+
+        if reduced_motion {
+            ui.separator();
+            ui.label(egui::RichText::new("Reduced motion").color(theme::dim()));
+        }
+        ui.separator();
+        let hint = if app.signal_path_state.selected_station.is_some() {
+            "Esc or click selected station to close editor"
+        } else {
+            "Click a station to edit; switch toggles bypass"
+        };
+        ui.label(egui::RichText::new(hint).color(theme::dim()));
+    });
+
+    show_level_jump_banner(app, ui);
+
+    ui.add_space(4.0);
+
+    // =========================================================================
+    // MODE A: STATION SELECTED -> COMPACT TOP RACK + LARGE DETAIL EDITOR PANEL
+    // =========================================================================
+    if let Some(sel_station) = app.signal_path_state.selected_station {
+        let bypass_t = app.signal_path_state.bypass_t;
+        let dot_phase = app.signal_path_state.dot_phase;
+        draw_compact_rack_strip(
+            app,
+            ui,
+            hw.as_ref(),
+            is_dsd,
+            &dsp_bypassed,
+            &bypass_t,
+            dots_moving,
+            dot_phase,
+            sel_station,
+            &mut clicked_station,
+            &mut pending_action,
+        );
+        ui.add_space(8.0);
+        let editor_h = ui.available_height().max(260.0);
+        signal_path_editor::show_editor(app, ui, sel_station, editor_h, &mut pending_action, &mut close_editor);
+
+        let esc_consumed = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("sp_esc_consumed")).unwrap_or(false));
+        if !esc_consumed && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close_editor = true;
+        }
+    } else {
+        // =====================================================================
+        // MODE B: FULL 3-ROW STUDIO RACK (Input / DSP / Output)
+        // =====================================================================
+        let avail_w = ui.available_width().max(640.0);
+        let avail_h = ui.available_height().max(420.0);
+
+        let row_lbl_h = 20.0_f32;
+        let inter_row_h = 22.0_f32;
+        let input_h = 90.0_f32;
+        let output_h = 74.0_f32;
+
+        let dsp_pad = 16.0_f32;
+        let dsp_gap_single = 38.0_f32;
+        let min_single_dsp_w = 6.0 * 176.0 + 5.0 * dsp_gap_single + dsp_pad * 2.0;
+        let dsp_two_rows = avail_w < min_single_dsp_w;
+        let dsp_gap = if dsp_two_rows { 64.0_f32 } else { dsp_gap_single };
+        let wide_lr_tracks = dsp_gap >= 56.0;
+
+        let weights = [0.95_f32, 0.98, 1.24, 0.95, 0.95, 0.93];
+        let avg_card_w = if dsp_two_rows {
+            (avail_w - dsp_pad * 2.0 - 2.0 * dsp_gap) / 3.0
+        } else {
+            (avail_w - dsp_pad * 2.0 - 5.0 * dsp_gap) / 6.0
+        };
+        let vis_w_est = (avg_card_w - 14.0).max(120.0);
+        let vis_h = (vis_w_est * 0.80).clamp(142.0, 214.0);
+        let dsp_header_h = 30.0_f32;
+        let dsp_footer_h = 50.0_f32;
+        let dsp_card_h = dsp_header_h + 6.0 + vis_h + 6.0 + dsp_footer_h;
+
+        let arc_head = 32.0_f32;
+        let subrow_gap = 28.0_f32;
+        let dsp_section_h = if dsp_two_rows {
+            arc_head + dsp_card_h + subrow_gap + arc_head + dsp_card_h + 12.0
+        } else {
+            arc_head + dsp_card_h + 12.0
+        };
+
+        let rack_h = row_lbl_h + input_h + inter_row_h + row_lbl_h + dsp_section_h + inter_row_h + row_lbl_h + output_h;
+        let top_pad = ((avail_h - rack_h) * 0.5).max(2.0);
+        let total_canvas_h = (top_pad + rack_h + 4.0).max(avail_h.min(rack_h + top_pad * 2.0));
+
+        let bypass_t = app.signal_path_state.bypass_t;
+        let dot_phase = app.signal_path_state.dot_phase;
+        let os_peak_lr = app.signal_path_state.os_peak_lr;
+        let ep = app.endpoints.iter().find(|e| e.is_ks01).cloned();
+        let track = app
+            .now_playing_shared
+            .lock()
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let (canvas_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, total_canvas_h), Sense::hover());
+        let p = ui.painter_at(canvas_rect);
+
+        let bg_col = theme::bg();
+        let surf_col = theme::surface();
+        let line_col = theme::hairline();
+        let track_col = theme::text();
+        let dim_col = theme::dim();
+        let acc_col = theme::accent();
+        let quiet_conn = theme::blend(line_col, track_col, 0.35);
+
+        let mut dot_paths: Vec<Vec<Pos2>> = Vec::new();
+
+        // ROW 1: INPUT
+        let y_in_hdr = canvas_rect.top() + top_pad;
+        draw_row_header(&p, Pos2::new(canvas_rect.left(), y_in_hdr), "Input", None, canvas_rect.right());
+        let y_in_top = y_in_hdr + row_lbl_h;
+        let in_gap = 26.0_f32;
+        let in_avail = canvas_rect.width() - in_gap * 2.0;
+        let w_src = in_avail * 0.27;
+        let w_os = in_avail * 0.44;
+        let w_usb = in_avail * 0.29;
+
+        let r_src = Rect::from_min_size(Pos2::new(canvas_rect.left(), y_in_top), Vec2::new(w_src, input_h));
+        let r_os = Rect::from_min_size(Pos2::new(r_src.right() + in_gap, y_in_top), Vec2::new(w_os, input_h));
+        let r_usb = Rect::from_min_size(Pos2::new(r_os.right() + in_gap, y_in_top), Vec2::new(w_usb, input_h));
+
+        for (a, b) in [(r_src, r_os), (r_os, r_usb)] {
+            let cy = a.center().y;
+            let seg = vec![Pos2::new(a.right(), cy), Pos2::new(b.left(), cy)];
+            p.line_segment([seg[0], seg[1]], Stroke::new(1.6_f32, quiet_conn));
+            draw_arrow(&p, Pos2::new(b.left() - 1.0, cy), Vec2::new(1.0, 0.0), quiet_conn);
+            if dots_moving {
+                dot_paths.push(seg);
+            }
+        }
+
+        // Source (non-clickable)
+        p.rect_filled(r_src, Rounding::same(2.0), surf_col);
+        p.rect_stroke(r_src, Rounding::same(2.0), Stroke::new(1.0_f32, line_col));
+        p.text(Pos2::new(r_src.left() + 10.0, r_src.top() + 8.0), Align2::LEFT_TOP, "Source", FontId::proportional(13.0), theme::text_on_surface());
+        let src_track = track.map(|t| truncate_ascii(&t, 30)).unwrap_or_else(|| "Track: unknown".to_string());
+        p.text(Pos2::new(r_src.left() + 10.0, r_src.top() + 30.0), Align2::LEFT_TOP, src_track, FontId::proportional(MIN_FONT), theme::text_on_surface());
+        p.text(Pos2::new(r_src.left() + 10.0, r_src.top() + 50.0), Align2::LEFT_TOP, "Format: unknown", FontId::proportional(MIN_FONT), theme::dim_on_surface());
+
+        // OS Output
+        {
+            let resp = ui.interact(r_os, ui.id().with("sp_os"), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                clicked_station = Some(StationId::OsOutput);
+            }
+            p.rect_filled(r_os, Rounding::same(2.0), surf_col);
+            p.rect_stroke(r_os, Rounding::same(2.0), Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { acc_col } else { line_col }));
+            let left_w = r_os.width() * 0.54;
+            p.text(Pos2::new(r_os.left() + 10.0, r_os.top() + 8.0), Align2::LEFT_TOP, "OS Output", FontId::proportional(13.0), theme::text_on_surface());
+            let (fmt_txt, vol_txt) = if let Some(ref ep) = ep {
+                let f = if ep.sample_rate_hz > 0 {
+                    format!("Windows format: {} / {}b", fmt_rate_short(ep.sample_rate_hz), ep.bits_per_sample)
+                } else {
+                    "Windows format: unknown".to_string()
+                };
+                let v = if ep.muted {
+                    "Muted".to_string()
+                } else {
+                    format!("Vol {:.0}% | AVSG {}", ep.volume_pct.round(), if app.safety_guard_active { "On" } else { "Off" })
+                };
+                (f, v)
+            } else {
+                ("Windows format: unknown".to_string(), "Endpoint: unknown".to_string())
+            };
+            p.text(Pos2::new(r_os.left() + 10.0, r_os.top() + 30.0), Align2::LEFT_TOP, fmt_txt, FontId::proportional(MIN_FONT), theme::text_on_surface());
+            p.text(Pos2::new(r_os.left() + 10.0, r_os.top() + 50.0), Align2::LEFT_TOP, vol_txt, FontId::proportional(MIN_FONT), theme::dim_on_surface());
+
+            let meter_rect = Rect::from_min_max(
+                Pos2::new(r_os.left() + left_w, r_os.top() + 8.0),
+                Pos2::new(r_os.right() - 8.0, r_os.bottom() - 8.0),
+            );
+            draw_os_peak_meter(&p, meter_rect, os_peak_lr);
+            resp.on_hover_text("Open OS Output volume & mute");
+        }
+
+        // USB UAC2 (read-only inspector)
+        {
+            let resp = ui.interact(r_usb, ui.id().with("sp_usb"), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                clicked_station = Some(StationId::Usb);
+            }
+            p.rect_filled(r_usb, Rounding::same(2.0), surf_col);
+            p.rect_stroke(r_usb, Rounding::same(2.0), Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { acc_col } else { line_col }));
+            p.text(Pos2::new(r_usb.left() + 10.0, r_usb.top() + 8.0), Align2::LEFT_TOP, "USB UAC2", FontId::proportional(13.0), theme::text_on_surface());
+            let (usb_fmt, usb_err) = if let Some(ref st) = hw {
+                let fmt = if st.is_dsd {
+                    let mult = if st.sample_rate_hz >= 705_600 { 256 } else if st.sample_rate_hz >= 352_800 { 128 } else { 64 };
+                    format!("DSD{mult} (DoP) / 1-bit")
+                } else {
+                    format!("PCM {} / 32-bit", fmt_rate_short(st.sample_rate_hz))
+                };
+                (fmt, format!("Overrun {} | Underrun {}", st.overrun_count, st.underrun_count))
+            } else {
+                ("Stream: unknown".to_string(), "Overrun/Underrun: unknown".to_string())
+            };
+            p.text(Pos2::new(r_usb.left() + 10.0, r_usb.top() + 30.0), Align2::LEFT_TOP, usb_fmt, FontId::proportional(MIN_FONT), theme::text_on_surface());
+            p.text(Pos2::new(r_usb.left() + 10.0, r_usb.top() + 50.0), Align2::LEFT_TOP, usb_err, FontId::proportional(MIN_FONT), theme::dim_on_surface());
+            let fw_txt = if app.fw_version > 0 { format!("FW v{}", app.fw_version) } else { "FW: unknown".to_string() };
+            p.text(Pos2::new(r_usb.right() - 10.0, r_usb.top() + 8.0), Align2::RIGHT_TOP, fw_txt, FontId::proportional(MIN_FONT), theme::dim_on_surface());
+            resp.on_hover_text("Inspect USB telemetry (read-only)");
+        }
+
+        // ROW 2: DSP RACK
+        let y_dsp_hdr = y_in_top + input_h + inter_row_h;
+        let dsp_note = match mode {
+            PathMode::DsdDirect => "DSD direct - all DSP bypassed",
+            PathMode::DspBypass => "DSP bypass - bit-perfect PCM",
+            PathMode::DspActive => "Width > Preamp/Bal > PEQ > Loudness > Crossfeed > Soft Clip",
+        };
+        draw_row_header(&p, Pos2::new(canvas_rect.left(), y_dsp_hdr), "DSP", Some(dsp_note), canvas_rect.right());
+
+        let dsp_box = Rect::from_min_size(
+            Pos2::new(canvas_rect.left(), y_dsp_hdr + row_lbl_h),
+            Vec2::new(canvas_rect.width(), dsp_section_h),
+        );
+        p.rect_filled(dsp_box, Rounding::same(2.0), bg_col);
+        p.rect_stroke(dsp_box, Rounding::same(2.0), Stroke::new(1.0_f32, line_col));
+
+        {
+            let mid_y = y_in_top + input_h + inter_row_h * 0.5;
+            let x_from = r_usb.center().x;
+            let x_to = dsp_box.left() + 48.0;
+            let pts = vec![
+                Pos2::new(x_from, r_usb.bottom()),
+                Pos2::new(x_from, mid_y),
+                Pos2::new(x_to, mid_y),
+                Pos2::new(x_to, dsp_box.top()),
+            ];
+            p.add(egui::Shape::line(pts.clone(), Stroke::new(1.5_f32, quiet_conn)));
+            draw_arrow(&p, Pos2::new(x_to, dsp_box.top() - 1.0), Vec2::new(0.0, 1.0), quiet_conn);
+            if dots_moving {
+                dot_paths.push(pts);
+            }
+        }
+
+        let mut dsp_rects = [Rect::NOTHING; NUM_DSP];
+        let subrows: Vec<std::ops::Range<usize>> = if dsp_two_rows { vec![0..3, 3..6] } else { vec![0..6] };
+        for (sri, range) in subrows.iter().enumerate() {
+            let count = range.len();
+            let w_sum: f32 = range.clone().map(|k| weights[k]).sum();
+            let inner_w = dsp_box.width() - dsp_pad * 2.0 - (count.saturating_sub(1) as f32) * dsp_gap;
+            let y_top = dsp_box.top() + arc_head + (sri as f32) * (dsp_card_h + subrow_gap + arc_head);
+            let mut x = dsp_box.left() + dsp_pad;
+            for i in range.clone() {
+                let w = inner_w * (weights[i] / w_sum);
+                dsp_rects[i] = Rect::from_min_size(Pos2::new(x, y_top), Vec2::new(w, dsp_card_h));
+                x += w + dsp_gap;
+            }
+        }
+
+        let peq_bay_bracket = Rect::from_min_max(
+            Pos2::new(dsp_rects[1].left() - 3.0, dsp_rects[1].top() - 3.0),
+            Pos2::new(dsp_rects[2].right() + 3.0, dsp_rects[2].bottom() + 3.0),
+        );
+        p.rect_stroke(
+            peq_bay_bracket,
+            Rounding::same(3.0),
+            Stroke::new(1.0_f32, theme::blend(line_col, if app.peq_enabled && !is_dsd { acc_col } else { line_col }, 0.45)),
+        );
+
+        let mut bypass_arches: Vec<(Vec<Pos2>, Pos2, Pos2, Pos2, Color32, f32)> = Vec::new();
+        for i in 0..NUM_DSP {
+            let r = dsp_rects[i];
+            let cy = r.center().y;
+            let u = smoothstep(bypass_t[i]);
+            let jx_l = r.left() - dsp_gap * 0.40;
+            let jx_r = r.right() + dsp_gap * 0.40;
+            let is_subrow_start = i == 0 || (dsp_two_rows && i == 3);
+            let is_subrow_end = i == NUM_DSP - 1 || (dsp_two_rows && i == 2);
+
+            if !is_subrow_start {
+                let prev = i - 1;
+                let prev_r = dsp_rects[prev];
+                let prev_u = smoothstep(bypass_t[prev]);
+                let prev_split = prev_u < 0.5 && dsp_lr[prev] != LrMode::Stereo;
+                let cur_split = u < 0.5 && dsp_lr[i] != LrMode::Stereo;
+                let x_start = prev_r.right();
+                let x_end = r.left();
+
+                if (prev_split || cur_split) && wide_lr_tracks {
+                    let yl = cy - 14.0;
+                    let yr = cy + 14.0;
+                    let (l_on, r_on) = match dsp_lr[i] {
+                        LrMode::Split(l, r) => (l, r),
+                        _ => match dsp_lr[prev] {
+                            LrMode::Split(l, r) => (l, r),
+                            _ => (true, true),
+                        },
+                    };
+                    let col_l = if l_on { track_col } else { line_col };
+                    let col_r = if r_on { track_col } else { line_col };
+                    let seg_l = vec![Pos2::new(x_start, yl), Pos2::new(x_end, yl)];
+                    let seg_r = vec![Pos2::new(x_start, yr), Pos2::new(x_end, yr)];
+                    p.line_segment([seg_l[0], seg_l[1]], Stroke::new(2.0_f32, col_l));
+                    p.line_segment([seg_r[0], seg_r[1]], Stroke::new(2.0_f32, col_r));
+                    if l_on {
+                        draw_arrow(&p, Pos2::new(x_end - 1.0, yl), Vec2::new(1.0, 0.0), col_l);
+                        if dots_moving { dot_paths.push(seg_l); }
+                    }
+                    if r_on {
+                        draw_arrow(&p, Pos2::new(x_end - 1.0, yr), Vec2::new(1.0, 0.0), col_r);
+                        if dots_moving { dot_paths.push(seg_r); }
+                    }
+                    let mid_x = (x_start + x_end) * 0.5;
+                    draw_backed_badge(&p, Pos2::new(mid_x, yl - 12.0), "L", dim_col, bg_col);
+                    draw_backed_badge(&p, Pos2::new(mid_x, yr + 12.0), "R", dim_col, bg_col);
+                } else {
+                    let seg = vec![Pos2::new(x_start, cy), Pos2::new(x_end, cy)];
+                    let seg_col = if u > 0.5 { theme::blend(track_col, line_col, 0.5) } else { track_col };
+                    p.line_segment([seg[0], seg[1]], Stroke::new(2.0_f32, seg_col));
+                    if u < 0.5 {
+                        draw_arrow(&p, Pos2::new(x_end - 1.0, cy), Vec2::new(1.0, 0.0), track_col);
+                        if dots_moving {
+                            dot_paths.push(seg);
+                        }
+                    }
+                    if prev_split || cur_split {
+                        let mid_x = (x_start + x_end) * 0.5;
+                        draw_backed_badge(&p, Pos2::new(mid_x, cy - 16.0), "L/R", dim_col, bg_col);
+                    }
+                }
+            }
+
+            if u > 0.01 {
+                let p0_x = if is_subrow_start { r.left() - 9.0 } else { jx_l };
+                let p3_x = if is_subrow_end { r.right() + 9.0 } else { jx_r };
+                let target_y = r.top() - 18.0;
+                let arch_y = cy + (target_y - cy) * u;
+                let arch_pts = build_bypass_arch(p0_x, p3_x, cy, arch_y);
+                let arc_col = theme::blend(line_col, track_col, u);
+                let apex = Pos2::new((p0_x + p3_x) * 0.5 + 3.0, arch_y);
+                bypass_arches.push((arch_pts, Pos2::new(p0_x, cy), Pos2::new(p3_x, cy), apex, arc_col, u));
+            }
+        }
+
+        if dsp_two_rows {
+            let r_end = dsp_rects[2];
+            let r_next = dsp_rects[3];
+            let xr = r_end.right() + 10.0;
+            let xl = r_next.left() - 10.0;
+            let y_mid = r_end.bottom() + subrow_gap * 0.5;
+            let wrap = vec![
+                Pos2::new(r_end.right(), r_end.center().y),
+                Pos2::new(xr, r_end.center().y),
+                Pos2::new(xr, y_mid),
+                Pos2::new(xl, y_mid),
+                Pos2::new(xl, r_next.center().y),
+                Pos2::new(r_next.left(), r_next.center().y),
+            ];
+            p.add(egui::Shape::line(wrap.clone(), Stroke::new(2.0_f32, track_col)));
+            draw_arrow(&p, Pos2::new((xr + xl) * 0.5, y_mid), Vec2::new(-1.0, 0.0), track_col);
+            if dots_moving {
+                dot_paths.push(wrap);
+            }
+        }
+
+        // ROW 3: OUTPUT
+        let y_out_hdr = dsp_box.bottom() + inter_row_h;
+        draw_row_header(&p, Pos2::new(canvas_rect.left(), y_out_hdr), "Output", None, canvas_rect.right());
+        let y_out_top = y_out_hdr + row_lbl_h;
+        let out_gap = 28.0_f32;
+        let out_w = (canvas_rect.width() - out_gap) * 0.5;
+        let r_dac = Rect::from_min_size(Pos2::new(canvas_rect.left(), y_out_top), Vec2::new(out_w, output_h));
+        let r_out = Rect::from_min_size(Pos2::new(r_dac.right() + out_gap, y_out_top), Vec2::new(out_w, output_h));
+
+        {
+            let mid_y = dsp_box.bottom() + inter_row_h * 0.5;
+            let x_from = dsp_rects[5].center().x;
+            let x_to = r_dac.left() + 48.0;
+            let pts = vec![
+                Pos2::new(x_from, dsp_box.bottom()),
+                Pos2::new(x_from, mid_y),
+                Pos2::new(x_to, mid_y),
+                Pos2::new(x_to, r_dac.top()),
+            ];
+            p.add(egui::Shape::line(pts.clone(), Stroke::new(1.5_f32, quiet_conn)));
+            draw_arrow(&p, Pos2::new(x_to, r_dac.top() - 1.0), Vec2::new(0.0, 1.0), quiet_conn);
+            if dots_moving {
+                dot_paths.push(pts);
+            }
+        }
+        {
+            let cy = r_dac.center().y;
+            let seg = vec![Pos2::new(r_dac.right(), cy), Pos2::new(r_out.left(), cy)];
+            p.line_segment([seg[0], seg[1]], Stroke::new(1.6_f32, quiet_conn));
+            draw_arrow(&p, Pos2::new(r_out.left() - 1.0, cy), Vec2::new(1.0, 0.0), quiet_conn);
+            if dots_moving {
+                dot_paths.push(seg);
+            }
+        }
+
+        if dots_moving {
+            draw_dots_on_polylines(&p, &dot_paths, dot_phase, acc_col);
+        }
+
+        let dsp_titles = ["Stereo Width", "Preamp + Bal", "Parametric EQ", "Loudness", "Crossfeed", "Soft Clip"];
+        let dsp_ids = [
+            StationId::Width,
+            StationId::PreampBal,
+            StationId::Peq,
+            StationId::Loudness,
+            StationId::Crossfeed,
+            StationId::SoftClip,
+        ];
+        for i in 0..NUM_DSP {
+            let r = dsp_rects[i];
+            let u = smoothstep(bypass_t[i]);
+            let is_dimmed = u > 0.5;
+            let card_fill = if is_dimmed { bg_col } else { surf_col };
+
+            let sw_rect = Rect::from_min_size(Pos2::new(r.right() - 42.0, r.top() + 7.0), Vec2::new(34.0, 16.0));
+            let mut sw_hovered = false;
+            let mut sw_clicked = false;
+            let has_switch = i != 1;
+
+            let card_resp = ui.interact(r, ui.id().with(("sp_dsp_card", i)), Sense::click());
+            let hovered = card_resp.hovered();
+            let border_col = if hovered {
+                acc_col
+            } else if is_dimmed {
+                line_col
+            } else {
+                theme::blend(line_col, track_col, 0.25)
+            };
+
+            p.rect_filled(r, Rounding::same(3.0), card_fill);
+            p.rect_stroke(r, Rounding::same(3.0), Stroke::new(if hovered { 1.5_f32 } else { 1.0_f32 }, border_col));
+
+            let title_col = if is_dimmed { dim_col } else { theme::text_on_surface() };
+            let val_col = if is_dimmed { dim_col } else { theme::text_on_surface() };
+            let sub_col = if is_dimmed { dim_col } else { theme::dim_on_surface() };
+
+            p.text(Pos2::new(r.left() + 8.0, r.top() + 7.0), Align2::LEFT_TOP, dsp_titles[i], FontId::proportional(13.0), title_col);
+
+            if has_switch {
+                let (is_on, tip, act) = match i {
+                    0 => (app.stereo_width_pct != 100, "Toggle Stereo Width (Off = 100%)", DspAction::ToggleWidth),
+                    2 => (app.peq_enabled, "Shared PEQ On switch (controls Preamp + Bal & PEQ)", DspAction::TogglePeqShared),
+                    3 => (app.loudness_pct > 0, "Toggle ISO 226 Loudness (Off = 0%)", DspAction::ToggleLoudness),
+                    4 => (app.crossfeed > 0, "Toggle Crossfeed (Off = 0)", DspAction::ToggleCrossfeed),
+                    _ => (slot.soft_clip, "Toggle Soft Clip limiter", DspAction::ToggleSoftClip),
+                };
+                let (c, h) = draw_switch(ui, &p, sw_rect, dsp_titles[i], is_on && !is_dsd, is_dsd, tip);
+                sw_clicked = c;
+                sw_hovered = h;
+                if c {
+                    pending_action = Some(act);
+                }
+                if i == 2 {
+                    p.text(
+                        Pos2::new(sw_rect.left() - 6.0, sw_rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        "PEQ On",
+                        FontId::proportional(MIN_FONT),
+                        sub_col,
+                    );
+                }
+            } else {
+                p.text(
+                    Pos2::new(r.right() - 8.0, r.top() + 8.0),
+                    Align2::RIGHT_TOP,
+                    "via PEQ",
+                    FontId::proportional(MIN_FONT),
+                    sub_col,
+                );
+            }
+
+            if hovered && !sw_hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if card_resp.clicked() && !sw_clicked && !sw_hovered {
+                clicked_station = Some(dsp_ids[i]);
+            }
+
+            p.line_segment(
+                [Pos2::new(r.left() + 6.0, r.top() + dsp_header_h), Pos2::new(r.right() - 6.0, r.top() + dsp_header_h)],
+                Stroke::new(1.0_f32, line_col),
+            );
+
+            let vis_rect = Rect::from_min_max(
+                Pos2::new(r.left() + 7.0, r.top() + dsp_header_h + 6.0),
+                Pos2::new(r.right() - 7.0, r.bottom() - dsp_footer_h - 4.0),
+            );
+
+            match i {
+                0 => draw_width_visual(&p, vis_rect, app.stereo_width_pct, is_dimmed),
+                1 => draw_preamp_bal_visual(
+                    &p,
+                    vis_rect,
+                    slot.preamp_db,
+                    hw.as_ref().and_then(|s| s.auto_trim_db),
+                    app.auto_headroom,
+                    slot.balance_db,
+                    is_dimmed,
+                ),
+                2 => draw_peq_visual(&p, vis_rect, &slot.bands, slot.preamp_db, app.peq_enabled, has_lr_peq, is_dimmed),
+                3 => draw_loudness_visual(&p, vis_rect, app.loudness_pct, hw.as_ref().map(|s| s.last_atten), is_dimmed),
+                4 => draw_crossfeed_visual(&p, vis_rect, app.crossfeed, is_dimmed),
+                _ => draw_softclip_visual(&p, vis_rect, slot.soft_clip, is_dimmed),
+            }
+
+            let foot_y = r.bottom() - dsp_footer_h + 2.0;
+            let (big_val, sub_line) = match i {
+                0 => {
+                    let big = format!("{}%", app.stereo_width_pct);
+                    let sub = if is_dsd {
+                        "DSD direct"
+                    } else if app.stereo_width_pct == 0 {
+                        "Mono (M/S)"
+                    } else if app.stereo_width_pct == 100 {
+                        "Off (1:1 stereo)"
+                    } else {
+                        "M/S spread"
+                    }
+                    .to_string();
+                    (big, sub)
+                }
+                1 => {
+                    let big = format!("{:+.1} dB", slot.preamp_db);
+                    let bal_s = if slot.balance_db <= -29.5 {
+                        "Bal L only".to_string()
+                    } else if slot.balance_db >= 29.5 {
+                        "Bal R only".to_string()
+                    } else if slot.balance_db.abs() >= 0.05 {
+                        format!("Bal {:+.1} dB", slot.balance_db)
+                    } else if app.auto_headroom {
+                        match hw.as_ref().and_then(|s| s.auto_trim_db) {
+                            Some(t) => format!("Auto-HR {t:+.1} dB"),
+                            None => "Auto-HR: unknown".to_string(),
+                        }
+                    } else {
+                        "Bal center".to_string()
+                    };
+                    (big, bal_s)
+                }
+                2 => {
+                    let big = format!("{active_bands}/{vis} bands");
+                    let sub = if has_lr_peq {
+                        format!("L:{l_bands} R:{r_bands} | {}", truncate_ascii(&slot.name, 14))
+                    } else {
+                        truncate_ascii(&slot.name, 20)
+                    };
+                    (big, sub)
+                }
+                3 => {
+                    let big = format!("{}%", app.loudness_pct);
+                    let sub = if is_dsd {
+                        "DSD direct".to_string()
+                    } else if app.loudness_pct == 0 {
+                        "Off".to_string()
+                    } else if hw.as_ref().map(|s| s.last_atten == 0).unwrap_or(false) {
+                        "0 dB at max vol".to_string()
+                    } else if hw.is_none() {
+                        "Atten: unknown".to_string()
+                    } else {
+                        "ISO 226 shelves".to_string()
+                    };
+                    (big, sub)
+                }
+                4 => {
+                    let big = XF_LABELS[(app.crossfeed as usize).min(3)].to_string();
+                    let sub = if is_dsd { "DSD direct" } else if app.crossfeed > 0 { "700 Hz L/R" } else { "Bypassed" }.to_string();
+                    (big, sub)
+                }
+                _ => {
+                    let big = if is_dsd || mode == PathMode::DspBypass {
+                        "Bypass".to_string()
+                    } else if !dsp_bypassed[5] {
+                        "On".to_string()
+                    } else {
+                        "Off".to_string()
+                    };
+                    let sub = if slot.soft_clip { "Knee -0.45 dBFS" } else { "Hard clamp 0 dB" }.to_string();
+                    (big, sub)
+                }
+            };
+
+            p.text(Pos2::new(r.left() + 8.0, foot_y), Align2::LEFT_TOP, big_val, FontId::proportional(18.0), val_col);
+            p.text(Pos2::new(r.left() + 8.0, foot_y + 24.0), Align2::LEFT_TOP, sub_line, FontId::proportional(MIN_FONT), sub_col);
+
+            if !sw_hovered {
+                card_resp.on_hover_text(format!("Open {} detail editor", dsp_titles[i]));
+            }
+        }
+
+        let mut arch_dot_paths: Vec<Vec<Pos2>> = Vec::new();
+        for (arch_pts, p0, p3, apex, arc_col, u) in bypass_arches {
+            p.add(egui::Shape::line(arch_pts.clone(), Stroke::new(2.0_f32, arc_col)));
+            if u > 0.35 {
+                draw_arrow(&p, apex, Vec2::new(1.0, 0.0), arc_col);
+            }
+            p.circle_filled(p0, 3.0, arc_col);
+            p.circle_filled(p3, 3.0, arc_col);
+            if u > 0.5 && dots_moving {
+                arch_dot_paths.push(arch_pts);
+            }
+        }
+        if dots_moving && !arch_dot_paths.is_empty() {
+            draw_dots_on_polylines(&p, &arch_dot_paths, dot_phase, acc_col);
+        }
+
+        // Output row cards
+        {
+            let resp = ui.interact(r_dac, ui.id().with("sp_dac"), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                clicked_station = Some(StationId::Dac);
+            }
+            p.rect_filled(r_dac, Rounding::same(2.0), surf_col);
+            p.rect_stroke(r_dac, Rounding::same(2.0), Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { acc_col } else { line_col }));
+            let filt_name = DAC_FILTERS[(app.dac_filter as usize).min(6)];
+            let filt_line = if app.rate_profile_en {
+                format!("Filter: {filt_name} (Auto)")
+            } else {
+                format!("Filter: {filt_name}")
+            };
+            let atten_str = match &hw {
+                Some(st) if st.last_atten == 0xFF => "Atten: -INF (Mute)".to_string(),
+                Some(st) => format!("Atten: -{:.1} dB", st.last_atten as f32 * 0.5),
+                None => "Atten: unknown".to_string(),
+            };
+            let chip_str = match &hw {
+                Some(st) => format!("DPLL {} | Chip 0x{:02X} | THD C2 {} C3 {}", app.dpll_bw, st.dac_chip_id, app.thd_c2, app.thd_c3),
+                None => format!("DPLL {} | Chip: unknown | THD C2 {} C3 {}", app.dpll_bw, app.thd_c2, app.thd_c3),
+            };
+            p.text(Pos2::new(r_dac.left() + 10.0, r_dac.top() + 8.0), Align2::LEFT_TOP, "ES9038Q2M DAC", FontId::proportional(13.0), theme::text_on_surface());
+            p.text(Pos2::new(r_dac.left() + 10.0, r_dac.top() + 28.0), Align2::LEFT_TOP, filt_line, FontId::proportional(MIN_FONT), theme::text_on_surface());
+            p.text(Pos2::new(r_dac.left() + 10.0, r_dac.top() + 48.0), Align2::LEFT_TOP, chip_str, FontId::proportional(MIN_FONT), theme::dim_on_surface());
+            p.text(Pos2::new(r_dac.right() - 10.0, r_dac.top() + 28.0), Align2::RIGHT_TOP, atten_str, FontId::proportional(MIN_FONT), theme::text_on_surface());
+            resp.on_hover_text("Open ES9038Q2M DAC editor");
+        }
+        {
+            let resp = ui.interact(r_out, ui.id().with("sp_out"), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                clicked_station = Some(StationId::Output);
+            }
+            p.rect_filled(r_out, Rounding::same(2.0), surf_col);
+            p.rect_stroke(r_out, Rounding::same(2.0), Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { acc_col } else { line_col }));
+            let muted = ep.as_ref().map(|e| e.muted).unwrap_or(false)
+                || hw.as_ref().map(|s| s.last_atten == 0xFF).unwrap_or(false);
+            let vol_mode_lbl = if app.vol_mode == 1 { "Independent HW" } else { "Synced OS Volume" };
+            let vol_str = if muted {
+                "Muted".to_string()
+            } else if let Some(ref ep) = ep {
+                format!("{vol_mode_lbl} ({:.0}%)", ep.volume_pct.round())
+            } else {
+                format!("{vol_mode_lbl} (vol: unknown)")
+            };
+            p.text(Pos2::new(r_out.left() + 10.0, r_out.top() + 8.0), Align2::LEFT_TOP, "Output", FontId::proportional(13.0), theme::text_on_surface());
+            p.text(Pos2::new(r_out.left() + 10.0, r_out.top() + 28.0), Align2::LEFT_TOP, format!("3.5mm SE | {vol_str}"), FontId::proportional(MIN_FONT), theme::text_on_surface());
+            p.text(Pos2::new(r_out.left() + 10.0, r_out.top() + 48.0), Align2::LEFT_TOP, "Load: unknown", FontId::proportional(MIN_FONT), theme::dim_on_surface());
+            resp.on_hover_text("Inspect Output summary (read-only)");
+        }
+    }
+
+    // Apply switch & confirmation actions (reusing existing HID commands & Protect Slots)
+    if let Some(action) = pending_action {
+        match action {
+            DspAction::ToggleWidth => {
+                if app.stereo_width_pct != 100 {
+                    app.signal_path_state.last_width_pct = Some(app.stereo_width_pct);
+                    app.stereo_width_pct = 100;
+                    app.hid.set_ext_dsp(app.stereo_width_pct, app.loudness_pct, app.rate_profile_en, app.prof_filter, app.prof_dpll);
+                    app.flash_dirty = true;
+                } else if let Some(prev) = app.signal_path_state.last_width_pct.filter(|&v| v != 100) {
+                    app.stereo_width_pct = prev;
+                    app.hid.set_ext_dsp(app.stereo_width_pct, app.loudness_pct, app.rate_profile_en, app.prof_filter, app.prof_dpll);
+                    app.flash_dirty = true;
+                } else {
+                    app.signal_path_state.selected_station = Some(StationId::Width);
+                }
+            }
+            DspAction::TogglePeqShared => {
+                if !app.peq_enabled {
+                    app.peq_enabled = true;
+                    app.confirm_level_jump = None;
+                    let s = &app.slots[app.active_slot];
+                    app.hid.set_preamp_dsp(s.preamp_db, true, s.balance_db, s.soft_clip, app.auto_headroom, app.crossfeed);
+                    app.flash_dirty = true;
+                } else {
+                    let trim = hw.as_ref().and_then(|s| s.auto_trim_db);
+                    if let Some(reason) = peq_off_confirm_reason(slot.preamp_db, app.auto_headroom, trim) {
+                        app.confirm_level_jump = Some(LevelJumpConfirm::PeqOff { reason });
+                    } else {
+                        app.peq_enabled = false;
+                        app.confirm_level_jump = None;
+                        let s = &app.slots[app.active_slot];
+                        app.hid.set_preamp_dsp(s.preamp_db, false, s.balance_db, s.soft_clip, app.auto_headroom, app.crossfeed);
+                        app.flash_dirty = true;
+                    }
+                }
+            }
+            DspAction::ToggleLoudness => {
+                if app.loudness_pct > 0 {
+                    app.signal_path_state.last_loudness_pct = Some(app.loudness_pct);
+                    app.loudness_pct = 0;
+                    app.hid.set_ext_dsp(app.stereo_width_pct, app.loudness_pct, app.rate_profile_en, app.prof_filter, app.prof_dpll);
+                    app.flash_dirty = true;
+                } else if let Some(prev) = app.signal_path_state.last_loudness_pct.filter(|&v| v > 0) {
+                    app.loudness_pct = prev;
+                    app.hid.set_ext_dsp(app.stereo_width_pct, app.loudness_pct, app.rate_profile_en, app.prof_filter, app.prof_dpll);
+                    app.flash_dirty = true;
+                } else {
+                    app.signal_path_state.selected_station = Some(StationId::Loudness);
+                }
+            }
+            DspAction::ToggleCrossfeed => {
+                if app.crossfeed > 0 {
+                    app.signal_path_state.last_crossfeed = Some(app.crossfeed);
+                    app.crossfeed = 0;
+                    let s = &app.slots[app.active_slot];
+                    app.hid.set_preamp_dsp(s.preamp_db, app.peq_enabled, s.balance_db, s.soft_clip, app.auto_headroom, app.crossfeed);
+                    app.flash_dirty = true;
+                } else if let Some(prev) = app.signal_path_state.last_crossfeed.filter(|&v| v > 0) {
+                    app.crossfeed = prev;
+                    let s = &app.slots[app.active_slot];
+                    app.hid.set_preamp_dsp(s.preamp_db, app.peq_enabled, s.balance_db, s.soft_clip, app.auto_headroom, app.crossfeed);
+                    app.flash_dirty = true;
+                } else {
+                    app.signal_path_state.selected_station = Some(StationId::Crossfeed);
+                }
+            }
+            DspAction::ToggleSoftClip => {
+                app.ensure_editable_slot();
+                let s = &mut app.slots[app.active_slot];
+                s.soft_clip = !s.soft_clip;
+                let (pre, bal, sc) = (s.preamp_db, s.balance_db, s.soft_clip);
+                app.hid.set_preamp_dsp(pre, app.peq_enabled, bal, sc, app.auto_headroom, app.crossfeed);
+                app.flash_dirty = true;
+            }
+        }
+    }
+
+    if close_editor {
+        app.signal_path_state.selected_station = None;
+    } else if let Some(st) = clicked_station {
+        toggle_selection(&mut app.signal_path_state.selected_station, st);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::signal_path_visuals::soft_limit_transfer;
+
+    #[test]
+    fn soft_limit_transfer_matches_knee_and_asymptote() {
+        assert!((soft_limit_transfer(0.5) - 0.5).abs() < 1e-6);
+        assert!((soft_limit_transfer(0.95) - 0.95).abs() < 1e-6);
+        assert!(soft_limit_transfer(1.4) > 0.95 && soft_limit_transfer(1.4) < 1.0);
+        assert!(soft_limit_transfer(-1.4) < -0.95 && soft_limit_transfer(-1.4) > -1.0);
+    }
+
+    #[test]
+    fn dsd_bypasses_all_dsp_stages() {
+        let (mode, byp, lr) = evaluate_dsp_flags(true, true, -3.0, 4.0, true, true, 2, 140, 50, 5, true);
+        assert_eq!(mode, PathMode::DsdDirect);
+        assert_eq!(byp, [true; 6]);
+        assert_eq!(lr, [LrMode::Stereo; 6]);
+    }
+
+    #[test]
+    fn full_bypass_reports_dsp_bypass_and_bypasses_all_stages() {
+        let (mode, byp, _) = evaluate_dsp_flags(false, false, -3.0, 2.0, true, true, 0, 100, 0, 4, true);
+        assert_eq!(mode, PathMode::DspBypass);
+        assert_eq!(byp, [true; 6]);
+    }
+
+    #[test]
+    fn lr_splits_only_where_firmware_splits_or_mixes() {
+        let (mode, byp, lr) = evaluate_dsp_flags(false, true, -2.0, 0.0, false, true, 1, 130, 40, 3, false);
+        assert_eq!(mode, PathMode::DspActive);
+        assert_eq!(byp, [false; 6]);
+        assert_eq!(
+            lr,
+            [LrMode::Mix, LrMode::Stereo, LrMode::Stereo, LrMode::Stereo, LrMode::Mix, LrMode::Stereo]
+        );
+
+        let (_, _, lr2) = evaluate_dsp_flags(false, true, 0.0, -30.0, false, true, 0, 100, 0, 2, true);
+        assert_eq!(lr2[1], LrMode::Split(true, false));
+        assert_eq!(lr2[2], LrMode::Split(true, true));
+    }
+
+    #[test]
+    fn soft_clip_follows_firmware_peq_or_loudness_gate() {
+        let (_, byp, _) = evaluate_dsp_flags(false, false, 0.0, 0.0, false, true, 1, 100, 0, 0, false);
+        assert!(byp[5]);
+        let (_, byp2, _) = evaluate_dsp_flags(false, false, 0.0, 0.0, false, true, 0, 100, 25, 0, false);
+        assert!(!byp2[5]);
+    }
+}

@@ -2,8 +2,8 @@ use crate::audio_win::{list_render_endpoints, set_endpoint_volume, AudioEndpoint
 use crate::flasher::FlashProgress;
 use crate::hid::{DeviceStatus, Ks01HidClient};
 use crate::media_win;
-use crate::peq::{default_slots, flat_bands, min_bands_for_slot, parse_equalizer_apo, PresetSlot, NUM_BANDS, NUM_SLOTS};
-use crate::theme::{ACCENT, ACCENT_FILL, BG_BLACK, HAIRLINE, OK_GREEN, SURFACE, TEXT_DIM, TEXT_PRIMARY};
+use crate::peq::{default_slots, flat_bands, min_bands_for_slot, parse_equalizer_apo, PeqBand, PresetSlot, NUM_BANDS, NUM_SLOTS};
+use crate::theme::ok_col;
 use crate::ui;
 use crate::updater::{self, AppPrefs, ReleaseInfo, APP_VERSION};
 use eframe::egui;
@@ -19,7 +19,7 @@ pub struct UpdateWorkerState {
     pub should_exit: bool,
     pub manual_check: bool,
 }
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,9 +27,10 @@ use std::time::{Duration, Instant};
 pub const PRESETS_DIR: &str = "presets";
 pub const DEFAULT_EKF_PATH: &str = "open_ks01.ekf";
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Eq,
+    SignalPath,
     Hardware,
     ButtonsAndOled,
     UsbAndFirmware,
@@ -57,6 +58,7 @@ pub struct OpenKs01App {
     pub update_state: Arc<Mutex<UpdateWorkerState>>,
     pub update_banner_msg: String,
     pub visible_bands: usize,
+    pub selected_eq_band: usize,
     pub dragging_band: Option<usize>,
     pub last_drag_send: Instant,
     pub preset_name_input: String,
@@ -67,6 +69,8 @@ pub struct OpenKs01App {
     pub show_all_audio_devices: bool,
     pub show_all_usb_devices: bool,
     pub confirm_bootloader: bool,
+    pub confirm_flatten: bool,
+    pub confirm_level_jump: Option<ui::controls::LevelJumpConfirm>,
     pub hw_status: Option<DeviceStatus>,
     pub last_reconnect_try: Instant,
 
@@ -92,6 +96,7 @@ pub struct OpenKs01App {
 
     // Audio monitor & AVSG
     pub endpoints: Vec<AudioEndpointInfo>,
+    pub endpoints_shared: Arc<Mutex<Vec<AudioEndpointInfo>>>,
     pub known_ks01_ids: HashSet<String>,
     pub safety_guard_active: bool,
     pub last_poll: Instant,
@@ -104,12 +109,42 @@ pub struct OpenKs01App {
     pub now_playing_shared: Arc<Mutex<String>>,
     pub last_sent_now_playing: String,
     pub oled_now_playing_en: bool,
+    pub did_auto_size: bool,
+    pub prev_rx_frames: Option<u32>,
+    pub usb_streaming: bool,
+    pub last_ext_poll: Instant,
+    pub dsp_load_avg_pct: Option<f32>,
+    pub dsp_load_peak_pct: Option<f32>,
+    pub dsp_load_peak_hold_pct: Option<f32>,
+    pub dsp_load_peak_hold_frames: Option<u16>,
+    pub dsp_load_peak_hold_at: Option<Instant>,
+    pub timing_max_us: Option<[u16; 4]>,
+    pub thermal_flags: u8,
+    pub show_diagnostics: bool,
+    pub pending_hid_bands: VecDeque<(usize, PeqBand)>,
+    pub last_paced_send: Instant,
+    pub pending_drag_band: Option<(usize, PeqBand)>,
+    pub last_sent_band: Option<(usize, PeqBand)>,
+    pub rta_enabled: bool,
+    pub rta_show_predicted: bool,
+    pub rta: crate::rta::RtaEngine,
+    pub eq_graph_cache: ui::eq_graph::EqGraphCache,
+    pub signal_path_state: ui::signal_path_tab::SignalPathState,
 }
 
 impl OpenKs01App {
     pub fn new() -> Self {
         let slots = default_slots();
         let endpoints = list_render_endpoints();
+        let endpoints_shared = Arc::new(Mutex::new(endpoints.clone()));
+        let bg_ep = Arc::clone(&endpoints_shared);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let fresh = list_render_endpoints();
+            if let Ok(mut guard) = bg_ep.lock() {
+                *guard = fresh;
+            }
+        });
         let known_ks01_ids = endpoints
             .iter()
             .filter(|e| e.is_ks01)
@@ -153,6 +188,7 @@ impl OpenKs01App {
             update_state: Arc::new(Mutex::new(UpdateWorkerState::default())),
             update_banner_msg: String::new(),
             visible_bands,
+            selected_eq_band: 0,
             dragging_band: None,
             last_drag_send: Instant::now(),
             preset_name_input: "My_Preset".to_string(),
@@ -163,6 +199,8 @@ impl OpenKs01App {
             show_all_audio_devices: false,
             show_all_usb_devices: false,
             confirm_bootloader: false,
+            confirm_flatten: false,
+            confirm_level_jump: None,
             hw_status: None,
             last_reconnect_try: Instant::now(),
             dac_filter: 1,
@@ -182,6 +220,7 @@ impl OpenKs01App {
             oled_marquee_speed: 2,
             btn_map: [1, 4, 6, 2, 5, 3, 9, 10],
             endpoints,
+            endpoints_shared,
             known_ks01_ids,
             safety_guard_active: false,
             last_poll: Instant::now(),
@@ -192,6 +231,27 @@ impl OpenKs01App {
             now_playing_shared,
             last_sent_now_playing: String::from("\x01"),
             oled_now_playing_en: true,
+            did_auto_size: false,
+            prev_rx_frames: None,
+            usb_streaming: false,
+            last_ext_poll: Instant::now() - Duration::from_secs(1),
+            dsp_load_avg_pct: None,
+            dsp_load_peak_pct: None,
+            dsp_load_peak_hold_pct: None,
+            dsp_load_peak_hold_frames: None,
+            dsp_load_peak_hold_at: None,
+            timing_max_us: None,
+            thermal_flags: 0,
+            show_diagnostics: false,
+            pending_hid_bands: VecDeque::new(),
+            last_paced_send: Instant::now(),
+            pending_drag_band: None,
+            last_sent_band: None,
+            rta_enabled: false,
+            rta_show_predicted: false,
+            rta: crate::rta::RtaEngine::new(),
+            eq_graph_cache: ui::eq_graph::EqGraphCache::default(),
+            signal_path_state: ui::signal_path_tab::SignalPathState::new(),
         };
         app.refresh_saved_presets();
         app.sync_from_device();
@@ -301,6 +361,8 @@ impl OpenKs01App {
             self.btn_map = st.btn_map;
             self.auto_headroom = st.auto_headroom;
             self.crossfeed = st.crossfeed;
+            self.prev_rx_frames = Some(st.usb_rx_frames);
+            self.usb_streaming = false;
             self.hw_status = Some(st);
             if let Some(ext) = self.hid.get_ext_status() {
                 self.fw_version = ext.fw_version;
@@ -309,6 +371,18 @@ impl OpenKs01App {
                 self.rate_profile_en = ext.rate_profile_en;
                 self.prof_filter = ext.prof_filter;
                 self.prof_dpll = ext.prof_dpll;
+                self.dsp_load_avg_pct = ext.dsp_load_avg_pct;
+                self.dsp_load_peak_pct = ext.dsp_load_peak_pct;
+                update_dsp_load_peak_hold(
+                    &mut self.dsp_load_peak_hold_pct,
+                    &mut self.dsp_load_peak_hold_frames,
+                    &mut self.dsp_load_peak_hold_at,
+                    ext.dsp_load_peak_pct,
+                    ext.dsp_load_peak_frames,
+                    Instant::now(),
+                );
+                update_timing_max_us(&mut self.timing_max_us, ext.timing_us);
+                self.thermal_flags = ext.thermal_flags;
                 if !ext.active_slot_name.is_empty() && self.active_slot < NUM_SLOTS {
                     self.slots[self.active_slot].name = ext.active_slot_name.clone();
                     self.slot_rename_buf = ext.active_slot_name;
@@ -419,10 +493,68 @@ impl OpenKs01App {
             self.auto_headroom,
             self.crossfeed,
         );
+        self.pending_hid_bands.clear();
         for (i, &b) in s.bands.iter().enumerate() {
-            self.hid.set_peq_band(i, b);
+            self.pending_hid_bands.push_back((i, b));
+        }
+        self.last_paced_send = Instant::now();
+        self.flash_dirty = true;
+    }
+
+    pub fn pump_paced_hid(&mut self, ctx: &egui::Context) {
+        if self.pending_hid_bands.is_empty() {
+            return;
+        }
+        if !self.hid.is_connected() {
+            self.pending_hid_bands.clear();
+            return;
+        }
+        if self.last_paced_send.elapsed() >= Duration::from_millis(20) {
+            if let Some((idx, band)) = self.pending_hid_bands.pop_front() {
+                self.hid.set_peq_band(idx, band);
+                self.last_sent_band = Some((idx, band));
+                self.last_paced_send = Instant::now();
+            }
+        }
+        if !self.pending_hid_bands.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(20));
+        }
+    }
+
+    pub fn send_peq_band_throttled(&mut self, idx: usize, band: PeqBand, immediate: bool) {
+        self.pending_hid_bands.retain(|&(i, _)| i != idx);
+        let unchanged = self
+            .last_sent_band
+            .map(|(li, lb)| li == idx && bands_eq_wire(lb, band))
+            .unwrap_or(false);
+        if immediate {
+            self.pending_drag_band = None;
+            if !unchanged {
+                self.hid.set_peq_band(idx, band);
+                self.last_sent_band = Some((idx, band));
+                self.last_drag_send = Instant::now();
+            }
+            self.flash_dirty = true;
+            return;
+        }
+        if unchanged {
+            return;
+        }
+        if self.last_drag_send.elapsed() >= Duration::from_millis(50) {
+            self.hid.set_peq_band(idx, band);
+            self.last_sent_band = Some((idx, band));
+            self.last_drag_send = Instant::now();
+            self.pending_drag_band = None;
+        } else {
+            self.pending_drag_band = Some((idx, band));
         }
         self.flash_dirty = true;
+    }
+
+    pub fn flush_pending_drag_band(&mut self) {
+        if let Some((idx, band)) = self.pending_drag_band.take() {
+            self.send_peq_band_throttled(idx, band, true);
+        }
     }
 
     pub fn enforce_volume_guard(&mut self, check_new_plug: bool) {
@@ -450,12 +582,14 @@ impl OpenKs01App {
         }
     }
 
-    fn poll_audio_and_guard(&mut self) {
+    fn poll_audio_and_guard(&mut self, ctx: &egui::Context) {
         if self.last_poll.elapsed() < Duration::from_millis(250) {
             return;
         }
         self.last_poll = Instant::now();
-        self.endpoints = list_render_endpoints();
+        if let Ok(guard) = self.endpoints_shared.try_lock() {
+            self.endpoints = guard.clone();
+        }
 
         let current_ks01: HashSet<String> = self
             .endpoints
@@ -469,6 +603,15 @@ impl OpenKs01App {
         let is_flashing = self.flash_state.lock().map(|s| s.running).unwrap_or(false);
         if !self.hid.is_connected() {
             self.last_sent_now_playing = String::from("\x01");
+            self.prev_rx_frames = None;
+            self.usb_streaming = false;
+            self.dsp_load_avg_pct = None;
+            self.dsp_load_peak_pct = None;
+            self.dsp_load_peak_hold_pct = None;
+            self.dsp_load_peak_hold_frames = None;
+            self.dsp_load_peak_hold_at = None;
+            self.timing_max_us = None;
+            self.pending_hid_bands.clear();
             if !is_flashing && self.last_reconnect_try.elapsed() >= Duration::from_secs(1) {
                 self.last_reconnect_try = Instant::now();
                 if self.hid.try_auto_reconnect() {
@@ -479,7 +622,41 @@ impl OpenKs01App {
             if self.last_reconnect_try.elapsed() >= Duration::from_secs(2) {
                 self.last_reconnect_try = Instant::now();
                 if let Some(st) = self.hid.get_status() {
+                    self.usb_streaming = self
+                        .prev_rx_frames
+                        .map(|prev| st.usb_rx_frames != prev)
+                        .unwrap_or(false);
+                    self.prev_rx_frames = Some(st.usb_rx_frames);
                     self.hw_status = Some(st);
+                    ctx.request_repaint();
+                }
+            }
+            if self.tab == Tab::SignalPath && self.last_ext_poll.elapsed() >= Duration::from_millis(500) {
+                self.last_ext_poll = Instant::now();
+                if let Some(ext) = self.hid.get_ext_status() {
+                    let prev_avg = self.dsp_load_avg_pct;
+                    let prev_hold = self.dsp_load_peak_hold_pct;
+                    let prev_tm = self.timing_max_us;
+                    let prev_tf = self.thermal_flags;
+                    self.dsp_load_avg_pct = ext.dsp_load_avg_pct;
+                    self.dsp_load_peak_pct = ext.dsp_load_peak_pct;
+                    self.thermal_flags = ext.thermal_flags;
+                    update_dsp_load_peak_hold(
+                        &mut self.dsp_load_peak_hold_pct,
+                        &mut self.dsp_load_peak_hold_frames,
+                        &mut self.dsp_load_peak_hold_at,
+                        ext.dsp_load_peak_pct,
+                        ext.dsp_load_peak_frames,
+                        Instant::now(),
+                    );
+                    update_timing_max_us(&mut self.timing_max_us, ext.timing_us);
+                    if self.dsp_load_avg_pct != prev_avg
+                        || self.dsp_load_peak_hold_pct != prev_hold
+                        || self.timing_max_us != prev_tm
+                        || self.thermal_flags != prev_tf
+                    {
+                        ctx.request_repaint();
+                    }
                 }
             }
             if let Ok(cur) = self.now_playing_shared.lock() {
@@ -497,7 +674,49 @@ impl OpenKs01App {
 
 impl eframe::App for OpenKs01App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_audio_and_guard();
+        if !self.did_auto_size {
+            if let Some(mon) = ctx.input(|i| i.viewport().monitor_size) {
+                self.did_auto_size = true;
+                let max_w = (mon.x - 40.0).max(960.0);
+                let max_h = (mon.y - 84.0).max(540.0);
+                let target_w = (mon.x * 0.80).clamp(1240.0, 1760.0).min(max_w);
+                let target_h = (mon.y * 0.82).clamp(660.0, 960.0).min(max_h);
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::Vec2::new(target_w, target_h)));
+                let pos = egui::Pos2::new(
+                    ((mon.x - target_w) * 0.5).max(8.0),
+                    ((mon.y - target_h - 40.0) * 0.5).max(8.0),
+                );
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                crate::theme::sync_native_titlebar(
+                    crate::theme::bg(),
+                    crate::theme::text(),
+                    crate::theme::hairline(),
+                    !crate::theme::is_light_color(crate::theme::bg()),
+                );
+            }
+        }
+
+        self.poll_audio_and_guard(ctx);
+        self.pump_paced_hid(ctx);
+
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let eq_graph_visible = !minimized
+            && (self.tab == Tab::Eq
+                || (self.tab == Tab::SignalPath
+                    && self.signal_path_state.selected_station
+                        == Some(ui::signal_path_tab::StationId::Peq)));
+        let ks01_ep_id = self
+            .endpoints
+            .iter()
+            .find(|e| e.is_ks01)
+            .map(|e| e.id.clone());
+        self.rta
+            .sync_lifecycle(self.rta_enabled && eq_graph_visible, ks01_ep_id.as_deref());
+        if self.rta_enabled && eq_graph_visible && self.rta.is_running() {
+            let focused = ctx.input(|i| i.focused);
+            let interval_ms = if focused { 33 } else { 66 };
+            ctx.request_repaint_after(Duration::from_millis(interval_ms));
+        }
 
         // Poll background GitHub release check + self-update exit signal
         let mut exit_now = false;
@@ -533,28 +752,29 @@ impl eframe::App for OpenKs01App {
         ctx.request_repaint_after(Duration::from_millis(500));
 
         let top_frame = egui::Frame::none()
-            .fill(BG_BLACK)
-            .stroke(egui::Stroke::new(1.0_f32, HAIRLINE))
+            .fill(crate::theme::bg())
+            .stroke(egui::Stroke::new(1.0_f32, crate::theme::hairline()))
             .inner_margin(egui::Margin::symmetric(12.0, 6.0));
         egui::TopBottomPanel::top("top_bar").frame(top_frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("OpenKS01").strong().color(TEXT_PRIMARY));
+                ui.label(egui::RichText::new("OpenKS01").strong().color(crate::theme::text()));
                 ui.add_space(4.0);
                 ui.separator();
                 ui.add_space(4.0);
 
                 for (t, label) in [
                     (Tab::Eq, "Parametric EQ"),
+                    (Tab::SignalPath, "Signal Path"),
                     (Tab::Hardware, "DAC & Safety"),
                     (Tab::ButtonsAndOled, "OLED & Buttons"),
                     (Tab::UsbAndFirmware, "Firmware & USB"),
                 ] {
                     let active = self.tab == t;
                     let text = egui::RichText::new(label)
-                        .color(if active { ACCENT } else { TEXT_DIM });
+                        .color(if active { crate::theme::accent_on_surface() } else { crate::theme::dim() });
                     let btn = egui::Button::new(text)
-                        .fill(if active { SURFACE } else { BG_BLACK })
-                        .stroke(egui::Stroke::new(1.0_f32, if active { ACCENT } else { egui::Color32::TRANSPARENT }))
+                        .fill(if active { crate::theme::surface() } else { crate::theme::bg() })
+                        .stroke(egui::Stroke::new(1.0_f32, if active { crate::theme::accent() } else { egui::Color32::TRANSPARENT }))
                         .rounding(egui::Rounding::same(2.0));
                     if ui.add(btn).clicked() {
                         self.tab = t;
@@ -563,7 +783,7 @@ impl eframe::App for OpenKs01App {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .button(egui::RichText::new("Guide").color(TEXT_DIM))
+                        .button(egui::RichText::new("Guide").color(crate::theme::dim_on_surface()))
                         .on_hover_text("Open Quick Guide (README)")
                         .clicked()
                     {
@@ -571,10 +791,10 @@ impl eframe::App for OpenKs01App {
                     }
                     if let Some(rel) = self.available_release.clone() {
                         let upd_btn = egui::Button::new(
-                            egui::RichText::new(format!("Update {}", rel.tag)).strong().color(ACCENT),
+                            egui::RichText::new(format!("Update {}", rel.tag)).strong().color(crate::theme::accent_on_fill()),
                         )
-                        .fill(ACCENT_FILL)
-                        .stroke(egui::Stroke::new(1.0_f32, ACCENT))
+                        .fill(crate::theme::accent_fill())
+                        .stroke(egui::Stroke::new(1.0_f32, crate::theme::accent()))
                         .rounding(egui::Rounding::same(2.0));
                         if ui.add(upd_btn).clicked() {
                             self.show_update_modal = true;
@@ -582,50 +802,59 @@ impl eframe::App for OpenKs01App {
                     }
                     if self.flash_dirty {
                         let save_btn = egui::Button::new(
-                            egui::RichText::new("Save Flash").strong().color(ACCENT),
+                            egui::RichText::new("Save Flash").strong().color(crate::theme::accent_on_fill()),
                         )
-                        .fill(ACCENT_FILL)
-                        .stroke(egui::Stroke::new(1.0_f32, ACCENT))
+                        .fill(crate::theme::accent_fill())
+                        .stroke(egui::Stroke::new(1.0_f32, crate::theme::accent()))
                         .rounding(egui::Rounding::same(2.0));
                         if ui.add(save_btn).clicked() {
                             self.hid.save_to_flash();
                             self.flash_dirty = false;
                         }
                     } else {
-                        ui.label(egui::RichText::new("Saved").color(TEXT_DIM));
+                        ui.label(egui::RichText::new("Saved").color(crate::theme::dim()));
                     }
                     ui.separator();
                     if let Some(lbl) = &self.hid.connected_label {
-                        ui.colored_label(OK_GREEN, format!("HID: {lbl}"));
+                        ui.colored_label(ok_col(), format!("HID: {lbl}"));
                     } else {
-                        ui.colored_label(TEXT_DIM, "Demo Mode");
+                        ui.colored_label(crate::theme::dim(), "Demo Mode");
                     }
                 });
             });
         });
 
         let bot_frame = egui::Frame::none()
-            .fill(BG_BLACK)
-            .stroke(egui::Stroke::new(1.0_f32, HAIRLINE))
+            .fill(crate::theme::bg())
+            .stroke(egui::Stroke::new(1.0_f32, crate::theme::hairline()))
             .inner_margin(egui::Margin::symmetric(12.0, 4.0));
         egui::TopBottomPanel::bottom("status_bar").frame(bot_frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&self.hid.last_status).small().color(TEXT_DIM));
+                ui.label(egui::RichText::new(&self.hid.last_status).small().color(crate::theme::dim()));
                 if let Ok(np) = self.now_playing_shared.lock() {
                     if !np.is_empty() {
                         ui.separator();
-                        ui.label(egui::RichText::new(format!("Now Playing: {np}")).small().color(TEXT_PRIMARY));
+                        ui.label(egui::RichText::new(format!("Now Playing: {np}")).small().color(crate::theme::text()));
                     }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("OpenKS01 v{APP_VERSION} - Timothy Kenneth (tkpch04)"))
+                            .small()
+                            .color(crate::theme::dim()),
+                    )
+                    .on_hover_text("https://github.com/tkpch04/open-ks01");
+                });
             });
         });
 
         let center_frame = egui::Frame::none()
-            .fill(BG_BLACK)
-            .inner_margin(egui::Margin::symmetric(12.0, 12.0));
+            .fill(crate::theme::bg())
+            .inner_margin(egui::Margin::symmetric(12.0, 8.0));
         egui::CentralPanel::default().frame(center_frame).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
                 Tab::Eq => ui::eq_tab::show(self, ui),
+                Tab::SignalPath => ui::signal_path_tab::show(self, ui),
                 Tab::Hardware => ui::hardware_tab::show(self, ui),
                 Tab::ButtonsAndOled => ui::oled_tab::show(self, ui),
                 Tab::UsbAndFirmware => ui::firmware_tab::show(self, ui),
@@ -633,5 +862,96 @@ impl eframe::App for OpenKs01App {
         });
 
         ui::modals::show(self, ctx);
+    }
+}
+
+pub fn bands_eq_wire(a: PeqBand, b: PeqBand) -> bool {
+    a.kind == b.kind
+        && a.ch == b.ch
+        && (a.freq_hz.round() as u16) == (b.freq_hz.round() as u16)
+        && ((a.gain_db * 10.0).round() as i16) == ((b.gain_db * 10.0).round() as i16)
+        && ((a.q * 100.0).round() as u16) == ((b.q * 100.0).round() as u16)
+}
+
+pub fn update_dsp_load_peak_hold(
+    hold: &mut Option<f32>,
+    hold_frames: &mut Option<u16>,
+    hold_at: &mut Option<Instant>,
+    sample: Option<f32>,
+    sample_frames: Option<u16>,
+    now: Instant,
+) {
+    let Some(pk) = sample else {
+        *hold = None;
+        *hold_frames = None;
+        *hold_at = None;
+        return;
+    };
+    let expired = hold_at
+        .map(|t| now.saturating_duration_since(t) >= Duration::from_secs(3))
+        .unwrap_or(true);
+    if expired || hold.map(|h| pk >= h).unwrap_or(true) {
+        *hold = Some(pk);
+        *hold_frames = sample_frames;
+        *hold_at = Some(now);
+    }
+}
+
+pub fn update_timing_max_us(latched: &mut Option<[u16; 4]>, sample: Option<[u16; 4]>) {
+    let Some(s) = sample else {
+        *latched = None;
+        return;
+    };
+    *latched = Some(match *latched {
+        Some(prev) => [
+            prev[0].max(s[0]),
+            prev[1].max(s[1]),
+            prev[2].max(s[2]),
+            prev[3].max(s[3]),
+        ],
+        None => s,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_max_latches_and_clears_on_older_fw() {
+        let mut latched = None;
+        update_timing_max_us(&mut latched, Some([400, 120, 45, 200]));
+        assert_eq!(latched, Some([400, 120, 45, 200]));
+        update_timing_max_us(&mut latched, Some([250, 300, 10, 150]));
+        assert_eq!(latched, Some([400, 300, 45, 200]));
+        update_timing_max_us(&mut latched, None);
+        assert_eq!(latched, None);
+    }
+
+    #[test]
+    fn peak_hold_keeps_spike_for_3s_then_drops() {
+        let t0 = Instant::now();
+        let mut hold = None;
+        let mut hold_fr = None;
+        let mut hold_at = None;
+        update_dsp_load_peak_hold(&mut hold, &mut hold_fr, &mut hold_at, Some(42.5), Some(48), t0);
+        assert_eq!(hold, Some(42.5));
+        assert_eq!(hold_fr, Some(48));
+
+        update_dsp_load_peak_hold(&mut hold, &mut hold_fr, &mut hold_at, Some(20.0), Some(48), t0 + Duration::from_secs(2));
+        assert_eq!(hold, Some(42.5));
+        assert_eq!(hold_fr, Some(48));
+
+        update_dsp_load_peak_hold(&mut hold, &mut hold_fr, &mut hold_at, Some(55.0), Some(2), t0 + Duration::from_millis(2500));
+        assert_eq!(hold, Some(55.0));
+        assert_eq!(hold_fr, Some(2));
+
+        update_dsp_load_peak_hold(&mut hold, &mut hold_fr, &mut hold_at, Some(18.0), Some(48), t0 + Duration::from_millis(5600));
+        assert_eq!(hold, Some(18.0));
+        assert_eq!(hold_fr, Some(48));
+
+        update_dsp_load_peak_hold(&mut hold, &mut hold_fr, &mut hold_at, None, None, t0 + Duration::from_secs(6));
+        assert_eq!(hold, None);
+        assert_eq!(hold_fr, None);
     }
 }

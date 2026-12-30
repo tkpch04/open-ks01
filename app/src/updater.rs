@@ -25,6 +25,10 @@ pub struct AppPrefs {
     pub theme_mode: u8,
     pub theme_accent: u8,
     pub high_contrast: bool,
+    pub custom_bg: Option<[u8; 3]>,
+    pub custom_surface: Option<[u8; 3]>,
+    pub custom_text: Option<[u8; 3]>,
+    pub custom_accent: Option<[u8; 3]>,
 }
 
 impl Default for AppPrefs {
@@ -35,8 +39,26 @@ impl Default for AppPrefs {
             theme_mode: 0,
             theme_accent: 0,
             high_contrast: false,
+            custom_bg: None,
+            custom_surface: None,
+            custom_text: None,
+            custom_accent: None,
         }
     }
+}
+
+fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 { return None; }
+    Some([
+        u8::from_str_radix(&h[0..2], 16).ok()?,
+        u8::from_str_radix(&h[2..4], 16).ok()?,
+        u8::from_str_radix(&h[4..6], 16).ok()?,
+    ])
+}
+
+fn fmt_hex_rgb(c: [u8; 3]) -> String {
+    format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
 impl AppPrefs {
@@ -76,6 +98,10 @@ impl AppPrefs {
                     }
                 }
                 "high_contrast" => p.high_contrast = v.trim() == "1" || v.trim() == "true",
+                "custom_bg" => p.custom_bg = parse_hex_rgb(v),
+                "custom_surface" => p.custom_surface = parse_hex_rgb(v),
+                "custom_text" => p.custom_text = parse_hex_rgb(v),
+                "custom_accent" => p.custom_accent = parse_hex_rgb(v),
                 _ => {}
             }
         }
@@ -83,7 +109,7 @@ impl AppPrefs {
     }
 
     pub fn save(&self) {
-        let content = format!(
+        let mut content = format!(
             "hide_welcome={}\nvisible_bands={}\ntheme_mode={}\ntheme_accent={}\nhigh_contrast={}\n",
             if self.hide_welcome { 1 } else { 0 },
             self.visible_bands,
@@ -91,6 +117,10 @@ impl AppPrefs {
             self.theme_accent,
             if self.high_contrast { 1 } else { 0 }
         );
+        if let Some(c) = self.custom_bg { content.push_str(&format!("custom_bg={}\n", fmt_hex_rgb(c))); }
+        if let Some(c) = self.custom_surface { content.push_str(&format!("custom_surface={}\n", fmt_hex_rgb(c))); }
+        if let Some(c) = self.custom_text { content.push_str(&format!("custom_text={}\n", fmt_hex_rgb(c))); }
+        if let Some(c) = self.custom_accent { content.push_str(&format!("custom_accent={}\n", fmt_hex_rgb(c))); }
         let _ = std::fs::write(Self::path(), content);
     }
 }
@@ -124,6 +154,26 @@ pub fn parse_asset_from_expanded_html(html: &str, repo: &str, filename: &str) ->
         }
     }
     None
+}
+
+pub fn parse_ekf_asset_from_expanded_html(html: &str, repo: &str) -> Option<String> {
+    let needle = format!("/{repo}/releases/download/");
+    let mut fallback: Option<String> = None;
+    for part in html.split(&needle).skip(1) {
+        let Some(path) = part.split(['"', '\'', '<', '>', ' ']).next() else { continue };
+        let fname = path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+        if !fname.ends_with(".ekf") || fname.contains("fault_test") {
+            continue;
+        }
+        let url = format!("https://github.com{needle}{path}");
+        if fname.starts_with("open_ks01_v") {
+            return Some(url);
+        }
+        if fname == "open_ks01.ekf" && fallback.is_none() {
+            fallback = Some(url);
+        }
+    }
+    fallback
 }
 
 // Uses github.com redirect + expanded_assets HTML instead of api.github.com
@@ -170,7 +220,7 @@ pub fn check_latest_release() -> Result<ReleaseInfo, String> {
         .unwrap_or_default();
 
     let exe_url = parse_asset_from_expanded_html(&assets_html, GITHUB_REPO, "open-ks01-app.exe");
-    let ekf_url = parse_asset_from_expanded_html(&assets_html, GITHUB_REPO, "open_ks01.ekf");
+    let ekf_url = parse_ekf_asset_from_expanded_html(&assets_html, GITHUB_REPO);
 
     Ok(ReleaseInfo {
         tag,
@@ -309,8 +359,14 @@ mod tests {
             Some("https://github.com/tkpch04/open-ks01/releases/download/v1.1.0/open-ks01-app.exe".to_string())
         );
         assert_eq!(
-            parse_asset_from_expanded_html(html, GITHUB_REPO, "open_ks01.ekf"),
+            parse_ekf_asset_from_expanded_html(html, GITHUB_REPO),
             Some("https://github.com/tkpch04/open-ks01/releases/download/v1.1.0/open_ks01.ekf".to_string())
+        );
+        let html_v49 = r#"<a href="/tkpch04/open-ks01/releases/download/v2.1.0/open_ks01_v49.ekf">ekf</a>
+                          <a href="/tkpch04/open-ks01/releases/download/v2.1.0/open_ks01_v49_fault_test.ekf">test</a>"#;
+        assert_eq!(
+            parse_ekf_asset_from_expanded_html(html_v49, GITHUB_REPO),
+            Some("https://github.com/tkpch04/open-ks01/releases/download/v2.1.0/open_ks01_v49.ekf".to_string())
         );
     }
 }

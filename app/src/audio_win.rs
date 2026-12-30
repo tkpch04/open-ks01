@@ -16,8 +16,10 @@ mod imp {
     use windows::{
         Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Win32::Media::Audio::{
-            eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator,
-            PKEY_AudioEngine_DeviceFormat, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+            eRender,
+            Endpoints::{IAudioEndpointVolume, IAudioMeterInformation},
+            IMMDeviceEnumerator, MMDeviceEnumerator, PKEY_AudioEngine_DeviceFormat,
+            DEVICE_STATE_ACTIVE, WAVEFORMATEX,
         },
         Win32::System::Com::{
             CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED, STGM_READ,
@@ -125,6 +127,28 @@ mod imp {
         }
     }
 
+    pub fn get_endpoint_peak_lr(device_id: &str) -> Option<(f32, f32)> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let wide: Vec<u16> = device_id.encode_utf16().chain(std::iter::once(0)).collect();
+            let dev = enumerator
+                .GetDevice(windows::core::PCWSTR(wide.as_ptr()))
+                .ok()?;
+            let meter: IAudioMeterInformation = dev.Activate(CLSCTX_ALL, None).ok()?;
+            let ch_count = meter.GetMeteringChannelCount().unwrap_or(0) as usize;
+            if ch_count >= 2 {
+                let mut peaks = vec![0.0_f32; ch_count];
+                if meter.GetChannelsPeakValues(&mut peaks).is_ok() {
+                    return Some((peaks[0].clamp(0.0, 1.0), peaks[1].clamp(0.0, 1.0)));
+                }
+            }
+            let pk = meter.GetPeakValue().ok()?.clamp(0.0, 1.0);
+            Some((pk, pk))
+        }
+    }
+
     pub fn set_endpoint_mute(device_id: &str, muted: bool) -> Result<(), String> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -150,7 +174,8 @@ mod imp {
     use super::AudioEndpointInfo;
     pub fn list_render_endpoints() -> Vec<AudioEndpointInfo> { Vec::new() }
     pub fn set_endpoint_volume(_id: &str, _pct: f32) -> Result<(), String> { Ok(()) }
+    pub fn get_endpoint_peak_lr(_device_id: &str) -> Option<(f32, f32)> { None }
     pub fn set_endpoint_mute(_id: &str, _muted: bool) -> Result<(), String> { Ok(()) }
 }
 
-pub use imp::{list_render_endpoints, set_endpoint_mute, set_endpoint_volume};
+pub use imp::{get_endpoint_peak_lr, list_render_endpoints, set_endpoint_mute, set_endpoint_volume};

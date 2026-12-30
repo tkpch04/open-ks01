@@ -75,8 +75,9 @@ textarea{width:100%;min-height:80px;font-family:ui-monospace,Consolas,monospace;
         <label><input id="softClip" type="checkbox" checked> Soft-Clip</label>
         <label><input id="autoHr" type="checkbox"> Auto-HR</label>
         <label>XFeed <select id="xfeed"><option value="0">Off</option><option value="1">Low 25%</option><option value="2">Med 40%</option><option value="3">High 55%</option></select></label>
-        <label>Width <input id="widthPct" type="number" step="5" min="0" max="200" value="100" style="width:64px">%</label>
-        <label>Loudness <input id="loudPct" type="number" step="5" min="0" max="100" value="0" style="width:64px">%</label>
+        <label title="0%=Mono, 100%=Normal, 200%=Wide">Width <input id="widthPct" type="range" min="0" max="200" step="1" value="100" list="wDetent" style="width:96px;vertical-align:middle"><datalist id="wDetent"><option value="100"></option></datalist> <span id="widthVal" class="mono">100%</span></label>
+        <label title="0%=Off, boosts bass/treble at low volume">Loudness <input id="loudPct" type="number" step="5" min="0" max="100" value="0" style="width:64px">%</label>
+        <button id="btnResetDsp">Reset DSP</button>
         <label>Bands <select id="bandCount"><option>3</option><option>5</option><option>7</option><option>10</option><option selected>16</option></select></label>
         <button id="btnFlat">Flatten</button>
       </div>
@@ -87,7 +88,7 @@ textarea{width:100%;min-height:80px;font-family:ui-monospace,Consolas,monospace;
       <h2>Bands (Independent Both / L / R)</h2>
       <div style="overflow-x:auto">
         <table>
-          <thead><tr><th>#</th><th>Channel</th><th>Type</th><th>Freq (Hz)</th><th>Gain (dB)</th><th>Q</th></tr></thead>
+          <thead><tr><th>#</th><th>Channel</th><th>Type</th><th>Freq (Hz)</th><th>Gain (dB)</th><th>Q</th><th>Reset</th></tr></thead>
           <tbody id="bandRows"></tbody>
         </table>
       </div>
@@ -196,7 +197,15 @@ function renderBands() {
       <td><input data-i="${i}" data-k="freq" type="number" min="20" max="20000" step="1" value="${b.freq}"></td>
       <td><input data-i="${i}" data-k="gain" type="number" min="-15" max="15" step="0.1" value="${b.gain.toFixed(1)}"></td>
       <td><input data-i="${i}" data-k="q" type="number" min="0.2" max="12" step="0.05" value="${b.q.toFixed(2)}"></td>
+      <td><button data-def="${i}" title="Reset B${i+1} to ${DEF_FREQS[i]} Hz / 0 dB / Q 1.41">Def</button></td>
     </tr>`).join("");
+  $("bandRows").querySelectorAll("button[data-def]").forEach(btn=>{
+    btn.onclick = () => {
+      const i = +btn.dataset.def;
+      bands[i] = { type:1, ch:0, freq:DEF_FREQS[i], gain:0, q:1.41 };
+      renderBands(); drawCurve(); sendBand(i);
+    };
+  });
   $("bandRows").querySelectorAll("input,select").forEach(el=>{
     el.onchange = () => {
       const i = +el.dataset.i, k = el.dataset.k;
@@ -312,7 +321,7 @@ async function pullAll() {
   const ext = await xfer(makePkt(0x0E));
   if (ext && ext[1] === 0) {
     fwVer = ext[2]; slotCount = ext[3] || 8; bandCount = ext[4] || 16;
-    $("widthPct").value = ext[6]; $("loudPct").value = ext[7]; $("profEn").checked = ext[8] !== 0;
+    $("widthPct").value = ext[6]; $("widthVal").textContent = ext[6] + "%"; $("loudPct").value = ext[7]; $("profEn").checked = ext[8] !== 0;
     for (let t=0;t<3;t++){ $("pf"+t).value = ext[9+t]; $("pd"+t).value = ext[12+t]; }
     const name = new TextDecoder().decode(ext.slice(16,32)).replace(/\0.*$/,"");
     $("slotName").value = name;
@@ -388,10 +397,22 @@ $("btnRename").onclick = async () => {
   await send(p); log("Slot renamed.");
 };
 $("btnFlat").onclick = async () => {
+  if (!confirm("Flatten all bands and preamp to 0.0 dB? Unsaved changes will be lost.")) return;
   bands = DEF_FREQS.map(f=>({type:1,ch:0,freq:f,gain:0,q:1.41}));
   $("preamp").value = "0.0"; renderBands(); drawCurve();
   for (let i=0;i<bandCount;i++) await sendBand(i);
   await sendPreampDsp();
+};
+$("widthPct").oninput = () => {
+  let v = +$("widthPct").value;
+  if (Math.abs(v - 100) <= 6) { v = 100; $("widthPct").value = 100; }
+  $("widthVal").textContent = v + "%";
+};
+$("btnResetDsp").onclick = async () => {
+  $("widthPct").value = 100; $("widthVal").textContent = "100%"; $("loudPct").value = 0; $("xfeed").value = 0; $("balance").value = "0.0";
+  await sendPreampDsp();
+  await sendExtDsp();
+  log("DSP reset to defaults (Width 100%, Loudness 0%, Crossfeed Off, Bal 0 dB).");
 };
 $("bandCount").onchange = renderBands;
 ["peqEn","preamp","balance","softClip","autoHr","xfeed"].forEach(id=>$(id).onchange=sendPreampDsp);

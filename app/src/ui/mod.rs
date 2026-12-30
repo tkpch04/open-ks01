@@ -1,3 +1,4 @@
+pub mod controls;
 pub mod eq_graph;
 pub mod eq_tab;
 pub mod firmware_tab;
@@ -5,3 +6,6 @@ pub mod hardware_tab;
 pub mod knobs;
 pub mod modals;
 pub mod oled_tab;
+pub mod signal_path_editor;
+pub mod signal_path_tab;
+pub mod signal_path_visuals;

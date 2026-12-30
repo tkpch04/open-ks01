@@ -496,12 +496,12 @@ fn run_flash_flow(
                 push_log(state, "Found stock KS01 (20B1:0008) - switching to bootloader...");
                 wait_dur = Duration::from_secs(8);
                 open_sdp_device(wait_dur).map_err(|_| {
-                    "Timed out waiting for KS01 Bootloader (1FC9:0130). Connect KS01 or hold Vol- while plugging in USB-C.".to_string()
+                    "Timed out waiting for KS01 Bootloader (1FC9:0130). Connect KS01 or hold the button near the USB-C port while plugging in USB-C.".to_string()
                 })?
             }
             Err(_) => {
                 return Err(
-                    "Timed out waiting for KS01 Bootloader (1FC9:0130). Connect KS01 (stock or OpenKS01) or hold Vol- while plugging in USB-C.".to_string()
+                    "Timed out waiting for KS01 Bootloader (1FC9:0130). Connect KS01 (stock or OpenKS01) or hold the button near the USB-C port while plugging in USB-C.".to_string()
                 );
             }
         }

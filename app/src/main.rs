@@ -7,12 +7,16 @@ mod flasher;
 mod hid;
 mod media_win;
 mod peq;
+mod rta;
 mod theme;
 mod ui;
 mod updater;
 
 use app::OpenKs01App;
 use eframe::egui;
+
+#[used]
+static DEV_FOOTPRINT: &str = "OpenKS01 - Created by Timothy Kenneth (tkpch04) | https://github.com/tkpch04/open-ks01";
 
 fn load_window_icon() -> egui::IconData {
     egui::IconData {
@@ -25,8 +29,8 @@ fn load_window_icon() -> egui::IconData {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1080.0, 720.0])
-            .with_min_inner_size([820.0, 560.0])
+            .with_inner_size([1240.0, 680.0])
+            .with_min_inner_size([960.0, 540.0])
             .with_icon(load_window_icon()),
         ..Default::default()
     };
@@ -40,6 +44,10 @@ fn main() -> eframe::Result<()> {
                 app.prefs.theme_mode,
                 app.prefs.theme_accent,
                 app.prefs.high_contrast,
+                app.prefs.custom_bg,
+                app.prefs.custom_surface,
+                app.prefs.custom_text,
+                app.prefs.custom_accent,
             );
             Ok(Box::new(app))
         }),

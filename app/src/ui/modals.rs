@@ -1,6 +1,6 @@
 use crate::app::{OpenKs01App, Tab};
 use crate::flasher;
-use crate::theme::{ACCENT, ACCENT_FILL, BG_BLACK, DANGER_RED, HAIRLINE, OK_GREEN, SURFACE, TEXT_DIM, TEXT_PRIMARY};
+use crate::theme::{danger_col, ok_col};
 use crate::updater::{self, APP_VERSION};
 use eframe::egui::{self, Rounding, Stroke};
 
@@ -23,8 +23,8 @@ fn show_welcome_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
         .max_width(540.0)
         .frame(
             egui::Frame::none()
-                .fill(SURFACE)
-                .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                .fill(crate::theme::surface())
+                .stroke(Stroke::new(1.0_f32, crate::theme::hairline()))
                 .rounding(Rounding::same(4.0))
                 .inner_margin(egui::Margin::same(16.0)),
         )
@@ -32,7 +32,7 @@ fn show_welcome_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
             ui.label(
                 egui::RichText::new("Hardware DSP, ES9038Q2M DAC & Firmware Control for F.Audio KS01")
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(crate::theme::text_on_surface()),
             );
             ui.add_space(10.0);
 
@@ -45,9 +45,9 @@ fn show_welcome_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
             ];
             for (title, body) in items {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(title).strong().color(ACCENT));
-                    ui.label(egui::RichText::new("-").color(TEXT_DIM));
-                    ui.label(egui::RichText::new(body).color(TEXT_PRIMARY));
+                    ui.label(egui::RichText::new(title).strong().color(crate::theme::accent_on_surface()));
+                    ui.label(egui::RichText::new("-").color(crate::theme::dim_on_surface()));
+                    ui.label(egui::RichText::new(body).color(crate::theme::text_on_surface()));
                 });
                 ui.add_space(6.0);
             }
@@ -59,10 +59,17 @@ fn show_welcome_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
                 if ui.checkbox(&mut app.prefs.hide_welcome, "Don't show again").changed() {
                     app.prefs.save();
                 }
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("By Timothy Kenneth (tkpch04)")
+                        .small()
+                        .color(crate::theme::dim_on_surface()),
+                )
+                .on_hover_text("https://github.com/tkpch04/open-ks01");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close_btn = egui::Button::new(egui::RichText::new("Start").strong().color(ACCENT))
-                        .fill(ACCENT_FILL)
-                        .stroke(Stroke::new(1.0_f32, ACCENT))
+                    let close_btn = egui::Button::new(egui::RichText::new("Start").strong().color(crate::theme::accent_on_fill_surface()))
+                        .fill(crate::theme::accent_fill())
+                        .stroke(Stroke::new(1.0_f32, crate::theme::accent()))
                         .rounding(Rounding::same(2.0));
                     if ui.add(close_btn).clicked() {
                         app.prefs.save();
@@ -122,8 +129,8 @@ fn show_update_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
         .max_width(480.0)
         .frame(
             egui::Frame::none()
-                .fill(SURFACE)
-                .stroke(Stroke::new(1.0_f32, ACCENT))
+                .fill(crate::theme::surface())
+                .stroke(Stroke::new(1.0_f32, crate::theme::accent()))
                 .rounding(Rounding::same(4.0))
                 .inner_margin(egui::Margin::same(16.0)),
         )
@@ -131,28 +138,28 @@ fn show_update_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
             ui.label(
                 egui::RichText::new(format!("Installed: v{APP_VERSION}  >  Latest: {}", rel.tag))
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(crate::theme::text_on_surface()),
             );
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new("Download and install the latest Windows desktop app (auto-restarts) or download and flash the latest KS01 firmware (.ekf).")
-                    .color(TEXT_DIM),
+                    .color(crate::theme::dim_on_surface()),
             );
 
             if !status_msg.is_empty() {
                 ui.add_space(8.0);
                 egui::Frame::none()
-                    .fill(BG_BLACK)
-                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                    .fill(crate::theme::bg())
+                    .stroke(Stroke::new(1.0_f32, crate::theme::hairline()))
                     .rounding(Rounding::same(2.0))
                     .inner_margin(egui::Margin::same(8.0))
                     .show(ui, |ui| {
                         let col = if busy {
-                            ACCENT
+                            crate::theme::accent_text()
                         } else if status_ok {
-                            OK_GREEN
+                            ok_col()
                         } else {
-                            DANGER_RED
+                            danger_col()
                         };
                         ui.colored_label(col, &status_msg);
                     });
@@ -164,10 +171,10 @@ fn show_update_modal(app: &mut OpenKs01App, ctx: &egui::Context) {
                     let btn = egui::Button::new(
                         egui::RichText::new(if busy { "Downloading..." } else { "Update & Relaunch App" })
                             .strong()
-                            .color(ACCENT),
+                            .color(crate::theme::accent_on_fill_surface()),
                     )
-                    .fill(ACCENT_FILL)
-                    .stroke(Stroke::new(1.0_f32, ACCENT))
+                    .fill(crate::theme::accent_fill())
+                    .stroke(Stroke::new(1.0_f32, crate::theme::accent()))
                     .rounding(Rounding::same(2.0));
                     if ui.add_enabled(!busy, btn).clicked() {
                         app.start_app_self_update(rel.tag.clone(), exe_url);
