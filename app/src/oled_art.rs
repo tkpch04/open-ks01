@@ -24,7 +24,7 @@ pub const WIDGET_TYPES: [&str; 14] = [
 pub struct WidgetItem {
     pub wtype: u8,
     pub x: u8,
-    pub page: u8,
+    pub y: u8,     // 0..31 full pixel Y
     pub flags: u8, // bit0: 2x font, bit1: show seconds
 }
 
@@ -42,6 +42,7 @@ pub struct CustomArtState {
     pub invert_import: bool,
     pub widgets: Vec<WidgetItem>,
     pub active_widget: usize,
+    pub widget_snap: u8,
     pub widget_status: String,
 }
 
@@ -60,43 +61,139 @@ impl Default for CustomArtState {
             invert_import: false,
             widgets: widgets_clock_rate(),
             active_widget: 0,
+            widget_snap: 2,
             widget_status: String::new(),
         }
     }
 }
 
+pub fn widget_size_px(wtype: u8, flags: u8) -> (u8, u8) {
+    let big = (flags & 1) != 0;
+    let sec = (flags & 2) != 0;
+    let chars = match wtype {
+        1 => if sec { 8 } else { 5 }, // Clock
+        2 => 6,                       // Rate
+        3 => 3,                       // Bit
+        4 => 4,                       // Vol
+        5 => 3,                       // Temp
+        6 => 8,                       // Preset
+        7 => 4,                       // Filter
+        8 => 3,                       // Curve
+        9 => return (48, 8),          // Mini VU
+        10 => return (60, 8),         // Now Playing
+        11 => 6,                      // PEQ State
+        12 => 3,                      // Mode
+        13 => return (71, 8),         // Signal Path
+        _ => 1,
+    };
+    let cw = if big { 12u8 } else { 6u8 };
+    let ch = if big { 14u8 } else { 7u8 };
+    (((chars as u8).saturating_mul(cw)).min(128), ch)
+}
+
+pub fn glyph_5x7(c: char) -> [u8; 5] {
+    let c = c.to_ascii_uppercase();
+    const DIGITS: [[u8; 5]; 10] = [
+        [0x3E, 0x51, 0x49, 0x45, 0x3E],
+        [0x00, 0x42, 0x7F, 0x40, 0x00],
+        [0x42, 0x61, 0x51, 0x49, 0x46],
+        [0x21, 0x41, 0x45, 0x4B, 0x31],
+        [0x18, 0x14, 0x12, 0x7F, 0x10],
+        [0x27, 0x45, 0x45, 0x45, 0x39],
+        [0x3C, 0x4A, 0x49, 0x49, 0x30],
+        [0x01, 0x71, 0x09, 0x05, 0x03],
+        [0x36, 0x49, 0x49, 0x49, 0x36],
+        [0x06, 0x49, 0x49, 0x29, 0x1E],
+    ];
+    const ALPHA: [[u8; 5]; 26] = [
+        [0x7E, 0x11, 0x11, 0x11, 0x7E],
+        [0x7F, 0x49, 0x49, 0x49, 0x36],
+        [0x3E, 0x41, 0x41, 0x41, 0x22],
+        [0x7F, 0x41, 0x41, 0x22, 0x1C],
+        [0x7F, 0x49, 0x49, 0x49, 0x41],
+        [0x7F, 0x09, 0x09, 0x09, 0x01],
+        [0x3E, 0x41, 0x49, 0x49, 0x7A],
+        [0x7F, 0x08, 0x08, 0x08, 0x7F],
+        [0x00, 0x41, 0x7F, 0x41, 0x00],
+        [0x20, 0x40, 0x41, 0x3F, 0x01],
+        [0x7F, 0x08, 0x14, 0x22, 0x41],
+        [0x7F, 0x40, 0x40, 0x40, 0x40],
+        [0x7F, 0x02, 0x0C, 0x02, 0x7F],
+        [0x7F, 0x04, 0x08, 0x10, 0x7F],
+        [0x3E, 0x41, 0x41, 0x41, 0x3E],
+        [0x7F, 0x09, 0x09, 0x09, 0x06],
+        [0x3E, 0x41, 0x51, 0x21, 0x5E],
+        [0x7F, 0x09, 0x19, 0x29, 0x46],
+        [0x46, 0x49, 0x49, 0x49, 0x31],
+        [0x01, 0x01, 0x7F, 0x01, 0x01],
+        [0x3F, 0x40, 0x40, 0x40, 0x3F],
+        [0x1F, 0x20, 0x40, 0x20, 0x1F],
+        [0x3F, 0x40, 0x38, 0x40, 0x3F],
+        [0x63, 0x14, 0x08, 0x14, 0x63],
+        [0x07, 0x08, 0x70, 0x08, 0x07],
+        [0x61, 0x51, 0x49, 0x45, 0x43],
+    ];
+    match c {
+        '0'..='9' => DIGITS[(c as u8 - b'0') as usize],
+        'A'..='Z' => ALPHA[(c as u8 - b'A') as usize],
+        '.' => [0x00, 0x60, 0x60, 0x00, 0x00],
+        '-' => [0x00, 0x08, 0x08, 0x08, 0x00],
+        '%' => [0x23, 0x13, 0x08, 0x64, 0x62],
+        ':' => [0x00, 0x00, 0x36, 0x00, 0x00],
+        '/' => [0x20, 0x10, 0x08, 0x04, 0x02],
+        '(' => [0x00, 0x1C, 0x22, 0x41, 0x00],
+        ')' => [0x00, 0x41, 0x22, 0x1C, 0x00],
+        '&' => [0x36, 0x49, 0x55, 0x22, 0x50],
+        '\'' => [0x00, 0x00, 0x03, 0x00, 0x00],
+        ',' => [0x00, 0x50, 0x30, 0x00, 0x00],
+        '!' => [0x00, 0x00, 0x5F, 0x00, 0x00],
+        '?' => [0x02, 0x01, 0x51, 0x09, 0x06],
+        '+' => [0x08, 0x08, 0x3E, 0x08, 0x08],
+        '<' => [0x08, 0x14, 0x22, 0x41, 0x00],
+        '>' => [0x00, 0x41, 0x22, 0x14, 0x08],
+        '^' => [0x00, 0x00, 0x02, 0x05, 0x02],
+        _ => [0u8; 5],
+    }
+}
+
+pub fn clamp_widget(wd: &mut WidgetItem) {
+    let (w, h) = widget_size_px(wd.wtype, wd.flags);
+    wd.x = wd.x.min(128u8.saturating_sub(w));
+    wd.y = wd.y.min(32u8.saturating_sub(h));
+}
+
 pub fn widgets_clock_rate() -> Vec<WidgetItem> {
     vec![
-        WidgetItem { wtype: 1, x: 2, page: 0, flags: 1 },   // Clock 2x
-        WidgetItem { wtype: 2, x: 76, page: 0, flags: 0 },  // Rate
-        WidgetItem { wtype: 3, x: 108, page: 0, flags: 0 }, // Bit
-        WidgetItem { wtype: 4, x: 76, page: 1, flags: 0 },  // Vol
-        WidgetItem { wtype: 5, x: 108, page: 1, flags: 0 }, // Temp
-        WidgetItem { wtype: 6, x: 2, page: 3, flags: 0 },   // Preset
+        WidgetItem { wtype: 1, x: 2, y: 2, flags: 1 },    // Clock 2x
+        WidgetItem { wtype: 2, x: 76, y: 0, flags: 0 },   // Rate
+        WidgetItem { wtype: 3, x: 108, y: 0, flags: 0 },  // Bit
+        WidgetItem { wtype: 4, x: 76, y: 10, flags: 0 },  // Vol
+        WidgetItem { wtype: 5, x: 108, y: 10, flags: 0 }, // Temp
+        WidgetItem { wtype: 6, x: 2, y: 24, flags: 0 },   // Preset
     ]
 }
 
 pub fn widgets_mini_studio() -> Vec<WidgetItem> {
     vec![
-        WidgetItem { wtype: 2, x: 2, page: 0, flags: 0 },   // Rate
-        WidgetItem { wtype: 3, x: 34, page: 0, flags: 0 },  // Bit
-        WidgetItem { wtype: 1, x: 96, page: 0, flags: 0 },  // Clock
-        WidgetItem { wtype: 9, x: 2, page: 1, flags: 0 },   // Mini VU
-        WidgetItem { wtype: 4, x: 72, page: 1, flags: 1 },  // Vol 2x
-        WidgetItem { wtype: 10, x: 2, page: 3, flags: 0 },  // Now Playing
+        WidgetItem { wtype: 2, x: 2, y: 0, flags: 0 },    // Rate
+        WidgetItem { wtype: 3, x: 34, y: 0, flags: 0 },   // Bit
+        WidgetItem { wtype: 1, x: 96, y: 0, flags: 0 },   // Clock
+        WidgetItem { wtype: 9, x: 2, y: 10, flags: 0 },   // Mini VU
+        WidgetItem { wtype: 4, x: 72, y: 10, flags: 1 },  // Vol 2x
+        WidgetItem { wtype: 13, x: 2, y: 23, flags: 0 },  // Signal Path
     ]
 }
 
 pub fn widgets_full_telemetry() -> Vec<WidgetItem> {
     vec![
-        WidgetItem { wtype: 1, x: 2, page: 0, flags: 2 },   // Clock HH:MM:SS
-        WidgetItem { wtype: 5, x: 104, page: 0, flags: 0 }, // Temp
-        WidgetItem { wtype: 2, x: 2, page: 1, flags: 0 },   // Rate
-        WidgetItem { wtype: 3, x: 36, page: 1, flags: 0 },  // Bit
-        WidgetItem { wtype: 7, x: 64, page: 1, flags: 0 },  // Filter
-        WidgetItem { wtype: 11, x: 2, page: 2, flags: 0 },  // PEQ
-        WidgetItem { wtype: 8, x: 52, page: 2, flags: 0 },  // Curve
-        WidgetItem { wtype: 4, x: 96, page: 2, flags: 0 },  // Vol
+        WidgetItem { wtype: 1, x: 2, y: 0, flags: 2 },    // Clock HH:MM:SS
+        WidgetItem { wtype: 5, x: 104, y: 0, flags: 0 },  // Temp
+        WidgetItem { wtype: 2, x: 2, y: 9, flags: 0 },    // Rate
+        WidgetItem { wtype: 3, x: 36, y: 9, flags: 0 },   // Bit
+        WidgetItem { wtype: 7, x: 64, y: 9, flags: 0 },   // Filter
+        WidgetItem { wtype: 11, x: 2, y: 18, flags: 0 },  // PEQ
+        WidgetItem { wtype: 8, x: 52, y: 18, flags: 0 },  // Curve
+        WidgetItem { wtype: 4, x: 96, y: 18, flags: 0 },  // Vol
     ]
 }
 

@@ -348,6 +348,29 @@ void oled_render_status(
     oled_render_mode(st, OLED_MODE_DASHBOARD, sample_rate_hz, is_dsd, vol_pct, preset_name, filter_idx, NULL);
 }
 
+static void oled_draw_text_xy(oled_state_t *st, int x, int y, const char *text) {
+    if (!st || !text) return;
+    int cx = x;
+    while (*text && cx < (int)OLED_WIDTH) {
+        uint8_t g[5];
+        get_glyph_5x7(*text++, g);
+        for (int col = 0; col < 5; ++col) {
+            uint8_t bits = g[col];
+            int px = cx + col;
+            if (px < 0 || px >= (int)OLED_WIDTH) continue;
+            for (int row = 0; row < 7; ++row) {
+                if (bits & (1u << row)) {
+                    int py = y + row;
+                    if (py >= 0 && py < (int)OLED_HEIGHT) {
+                        oled_px(st, px, py, true);
+                    }
+                }
+            }
+        }
+        cx += 6;
+    }
+}
+
 __attribute__((optimize("Os")))
 void oled_render_mode(
     oled_state_t *st,
@@ -507,8 +530,9 @@ void oled_render_mode(
         uint8_t spf = vis->sp_flags;
         for (uint8_t i = 0u; i < vis->widget_count && i < OLED_MAX_WIDGETS; ++i) {
             const oled_widget_t *wd = &vis->widgets[i];
-            if (wd->type == 0u || wd->page >= OLED_PAGES) continue;
+            if (wd->type == 0u || wd->y >= OLED_HEIGHT) continue;
             uint8_t wx = (wd->x < OLED_WIDTH) ? wd->x : 0u;
+            int wy = (int)wd->y;
             bool big = (wd->flags & 0x01u) != 0u;
             char txt[24];
             txt[0] = '\0';
@@ -535,14 +559,14 @@ void oled_render_mode(
             case 9: { /* Mini stereo VU bar (48px wide) */
                 int wl = ((int)vis->vu_l * 46) / 100;
                 int wr = ((int)vis->vu_r * 46) / 100;
-                int py = (int)wd->page * 8;
-                oled_fill_rect(st, (int)wx, py + 1, wl, 2, true);
-                oled_fill_rect(st, (int)wx, py + 5, wr, 2, true);
+                oled_fill_rect(st, (int)wx, wy + 1, wl, 2, true);
+                oled_fill_rect(st, (int)wx, wy + 5, wr, 2, true);
                 continue;
             }
             case 10: /* Now Playing marquee */
                 if (vis->now_playing && vis->now_playing[0] != '\0') {
-                    oled_draw_marquee_page(st, wd->page, wx, (int)(OLED_WIDTH - wx), vis->now_playing, vis->marquee_px);
+                    uint8_t pg = (uint8_t)((wy / 8) < (int)OLED_PAGES ? (wy / 8) : ((int)OLED_PAGES - 1));
+                    oled_draw_marquee_page(st, pg, wx, (int)(OLED_WIDTH - wx), vis->now_playing, vis->marquee_px);
                 }
                 continue;
             case 11: snprintf(txt, sizeof(txt), "EQ:%s", (spf & 0x01u) ? "ON" : "OFF"); break;
@@ -557,14 +581,13 @@ void oled_render_mode(
                     true
                 };
                 const char *short_l[6] = { "I", "E", "W", "C", "S", "D" };
-                int py = (int)wd->page * 8;
                 for (int k = 0; k < 6; ++k) {
                     int bx = (int)wx + k * 12;
                     if (bx + 10 > (int)OLED_WIDTH) break;
                     if (on6[k]) {
-                        oled_fill_rect(st, bx, py, 9, 8, true);
+                        oled_fill_rect(st, bx, wy, 9, 8, true);
                     } else {
-                        oled_draw_rect(st, bx, py, 9, 8);
+                        oled_draw_rect(st, bx, wy, 9, 8);
                     }
                     uint8_t g[5];
                     get_glyph_5x7(short_l[k][0], g);
@@ -572,12 +595,12 @@ void oled_render_mode(
                         uint8_t bits = g[col];
                         for (int row = 0; row < 7; ++row) {
                             if (bits & (1u << row)) {
-                                oled_px(st, bx + 2 + col, py + (row > 6 ? 6 : row), !on6[k]);
+                                oled_px(st, bx + 2 + col, wy + row, !on6[k]);
                             }
                         }
                     }
                     if (k < 5 && bx + 11 < (int)OLED_WIDTH) {
-                        oled_px(st, bx + 10, py + 3, true);
+                        oled_px(st, bx + 10, wy + 3, true);
                     }
                 }
                 continue;
@@ -585,10 +608,12 @@ void oled_render_mode(
             default: continue;
             }
             if (txt[0] != '\0') {
-                if (big && wd->page <= 2u) {
-                    oled_draw_text_2x(st, (int)wx, (int)wd->page * 8, txt);
+                if (big) {
+                    int by = (wy > (int)(OLED_HEIGHT - 14u)) ? (int)(OLED_HEIGHT - 14u) : wy;
+                    oled_draw_text_2x(st, (int)wx, by, txt);
                 } else {
-                    oled_draw_text(st, wd->page, wx, txt);
+                    int sy = (wy > (int)(OLED_HEIGHT - 7u)) ? (int)(OLED_HEIGHT - 7u) : wy;
+                    oled_draw_text_xy(st, (int)wx, sy, txt);
                 }
             }
         }

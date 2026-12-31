@@ -40,6 +40,184 @@ const BTN_PRESETS: [(&str, [u8; 8]); 4] = [
     ("DSP Control", [1, 6, 10, 2, 11, 9, 7, 14]),
 ];
 
+fn draw_oled_bitmap_text(
+    p: &egui::Painter,
+    screen: Rect,
+    ox: f32,
+    oy: f32,
+    text: &str,
+    big: bool,
+    col: Color32,
+) {
+    let sx = screen.width() / 128.0;
+    let sy = screen.height() / 32.0;
+    let mult = if big { 2.0 } else { 1.0 };
+    let step = if big { 12.0 } else { 6.0 };
+    let mut cur = ox;
+    for ch in text.chars() {
+        if cur + (5.0 * mult) > 128.0 {
+            break;
+        }
+        let glyph = crate::oled_art::glyph_5x7(ch);
+        for (gc, &bits) in glyph.iter().enumerate() {
+            for gr in 0..7u8 {
+                if (bits & (1u8 << gr)) != 0 {
+                    let px = cur + gc as f32 * mult;
+                    let py = oy + gr as f32 * mult;
+                    p.rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(screen.left() + px * sx, screen.top() + py * sy),
+                            Vec2::new((mult * sx).max(1.0), (mult * sy).max(1.0)),
+                        ),
+                        0.0,
+                        col,
+                    );
+                }
+            }
+        }
+        cur += step;
+    }
+}
+
+fn draw_oled_widget_item(
+    p: &egui::Painter,
+    screen: Rect,
+    wd: &crate::oled_art::WidgetItem,
+    app: &OpenKs01App,
+    clock_hm: &str,
+    clock_hms: &str,
+    col: Color32,
+) -> (f32, f32, f32, f32) {
+    let sx = screen.width() / 128.0;
+    let sy = screen.height() / 32.0;
+    let wx = wd.x.min(127) as f32;
+    let big = (wd.flags & 1) != 0;
+    let raw_y = wd.y.min(31) as f32;
+    let wy = match wd.wtype {
+        9 | 10 | 13 => raw_y,
+        _ => {
+            if big { raw_y.min(18.0) } else { raw_y.min(25.0) }
+        }
+    };
+    let slot_name = &app.slots[app.active_slot].name;
+    let preset_up: String = slot_name.chars().take(10).collect::<String>().to_uppercase();
+    let vol_pct = app
+        .endpoints
+        .iter()
+        .find(|e| e.is_ks01)
+        .map(|e| e.volume_pct.round() as u32)
+        .unwrap_or(app.startup_vol_pct as u32);
+    let is_dsd = app.hw_status.as_ref().map(|s| s.is_dsd).unwrap_or(false);
+    let mode_tag = if is_dsd { "DSD" } else { "PCM" };
+    let bit_tag = if is_dsd { "1B" } else { "32B" };
+    let rate_str = app
+        .endpoints
+        .iter()
+        .find(|e| e.is_ks01)
+        .map(|e| format!("{}K", e.sample_rate_hz / 1000))
+        .unwrap_or_else(|| "48K".to_string());
+    let temp_s = app
+        .hw_status
+        .as_ref()
+        .and_then(|s| s.temp_c)
+        .map(|t| format!("{t}C"))
+        .unwrap_or_else(|| "--C".into());
+    const FILT: [&str; 7] = ["APOD", "FLIN", "SLIN", "FMIN", "SMIN", "HYBR", "BRIK"];
+    let flt_s = FILT[(app.dac_filter as usize).min(6)];
+    let curve_s = if (app.vol_mode & 0x80) != 0 { "LOG" } else { "STD" };
+
+    match wd.wtype {
+        9 => {
+            for dy in [1.0_f32, 5.0] {
+                let wpx = if dy < 3.0 { 36.0 } else { 28.0 };
+                p.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(screen.left() + wx * sx, screen.top() + (wy + dy) * sy),
+                        Vec2::new(wpx * sx, 2.0 * sy),
+                    ),
+                    0.0,
+                    col,
+                );
+            }
+            (wx, wy, 46.0, 8.0)
+        }
+        10 => {
+            let pg_y = ((wy as u8 / 8).min(3) * 8) as f32;
+            draw_oled_bitmap_text(p, screen, wx, pg_y, "NOW PLAYING", false, col);
+            (wx, pg_y, (128.0 - wx).min(66.0), 7.0)
+        }
+        13 => {
+            let on6 = [
+                app.usb_streaming,
+                !is_dsd && app.peq_enabled,
+                !is_dsd && app.stereo_width_pct != 100,
+                !is_dsd && app.crossfeed > 0,
+                !is_dsd && app.slots[app.active_slot].soft_clip,
+                true,
+            ];
+            let labels = ['I', 'E', 'W', 'C', 'S', 'D'];
+            let bg = Color32::from_rgb(0x05, 0x05, 0x05);
+            for k in 0..6 {
+                let bx = wx + k as f32 * 12.0;
+                if bx + 10.0 > 128.0 {
+                    break;
+                }
+                let br = Rect::from_min_size(
+                    Pos2::new(screen.left() + bx * sx, screen.top() + wy * sy),
+                    Vec2::new(9.0 * sx, 8.0 * sy),
+                );
+                if on6[k] {
+                    p.rect_filled(br, 0.0, col);
+                } else {
+                    p.rect_stroke(br, 0.0, Stroke::new(1.0_f32, col));
+                }
+                let mut tmp = [0u8; 4];
+                let s = labels[k].encode_utf8(&mut tmp);
+                draw_oled_bitmap_text(p, screen, bx + 2.0, wy, s, false, if on6[k] { bg } else { col });
+                if k < 5 && bx + 11.0 < 128.0 {
+                    p.rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(screen.left() + (bx + 10.0) * sx, screen.top() + (wy + 3.0) * sy),
+                            Vec2::new(sx.max(1.0), sy.max(1.0)),
+                        ),
+                        0.0,
+                        col,
+                    );
+                }
+            }
+            (wx, wy, 70.0, 8.0)
+        }
+        _ => {
+            let txt: String = match wd.wtype {
+                1 => {
+                    if (wd.flags & 2) != 0 {
+                        clock_hms.to_string()
+                    } else {
+                        clock_hm.to_string()
+                    }
+                }
+                2 => rate_str,
+                3 => bit_tag.to_string(),
+                4 => format!("{vol_pct}%"),
+                5 => temp_s,
+                6 => if preset_up.is_empty() { "FLAT".to_string() } else { preset_up },
+                7 => flt_s.to_string(),
+                8 => curve_s.to_string(),
+                11 => if app.peq_enabled { "EQ:ON".to_string() } else { "EQ:OFF".to_string() },
+                12 => mode_tag.to_string(),
+                _ => "NONE".to_string(),
+            };
+            draw_oled_bitmap_text(p, screen, wx, wy, &txt, big, col);
+            let n = txt.chars().count() as f32;
+            let cw = if big { 12.0 } else { 6.0 };
+            let gap = if big { 2.0 } else { 1.0 };
+            let w = (n * cw - gap).max(cw - gap).min(128.0 - wx);
+            let h = if big { 14.0 } else { 7.0 };
+            (wx, wy, w, h)
+        }
+    }
+}
+
 fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
     ui.vertical(|ui| {
         let desired = Vec2::new(280.0, 74.0);
@@ -201,32 +379,14 @@ fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
                     p.text(Pos2::new(screen.left() + 6.0, screen.bottom() - 4.0), egui::Align2::LEFT_BOTTOM, format!("{:.6} F{} {}", slot_name.to_uppercase(), app.dac_filter, curve), egui::FontId::proportional(9.5), dim);
                 }
                 8 => {
-                    let temp_s = app.hw_status.as_ref().and_then(|s| s.temp_c).map(|t| format!("{t}C")).unwrap_or_else(|| "--C".into());
-                    let curve_s = if (app.vol_mode & 0x80) != 0 { "LOG" } else { "STD" };
-                    let flt_s = format!("F{}", app.dac_filter);
+                    let (ch, cm, cs) = crate::hid::local_hms();
+                    let clock_hm = format!("{ch:02}:{cm:02}");
+                    let clock_hms = format!("{ch:02}:{cm:02}:{cs:02}");
                     for wd in &app.custom_art.widgets {
                         if wd.wtype == 0 { continue; }
-                        let wx = screen.left() + (wd.x as f32 / 128.0) * screen.width();
-                        let wy = screen.top() + (wd.page as f32 / 4.0) * screen.height();
-                        let big = (wd.flags & 1) != 0;
-                        let lbl = match wd.wtype {
-                            1 => if (wd.flags & 2) != 0 { "12:34:56".to_string() } else { "12:34".to_string() },
-                            2 => rate_str.clone(),
-                            3 => bit_tag.to_string(),
-                            4 => format!("{vol_pct}%"),
-                            5 => temp_s.clone(),
-                            6 => slot_name.to_uppercase(),
-                            7 => flt_s.clone(),
-                            8 => curve_s.to_string(),
-                            9 => "[====  ]".to_string(),
-                            10 => "Now Playing...".to_string(),
-                            11 => if app.peq_enabled { "EQ:ON".to_string() } else { "EQ:OFF".to_string() },
-                            12 => mode_tag.to_string(),
-                            13 => "[I>E>W>C>S>D]".to_string(),
-                            _ => continue,
-                        };
-                        p.text(Pos2::new(wx, wy), egui::Align2::LEFT_TOP, lbl, egui::FontId::proportional(if big { 14.0 } else { 9.5 }), ink);
+                        draw_oled_widget_item(&p, screen, wd, app, &clock_hm, &clock_hms, ink);
                     }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
                 }
                 _ => {
                     p.text(Pos2::new(screen.left() + 6.0, screen.top() + 6.0), egui::Align2::LEFT_TOP, &rate_str, egui::FontId::proportional(18.0), ink);
@@ -609,7 +769,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(8.0);
-    section_heading(ui, "Customizable Widgets & Clock Sync (FW v58+)");
+    section_heading(ui, "Customizable Widgets & Clock Sync (FW v59+)");
     ui.horizontal_wrapped(|ui| {
         if ui.small_button("Preset: Clock + Rate").clicked() {
             app.custom_art.widgets = crate::oled_art::widgets_clock_rate();
@@ -624,7 +784,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             app.custom_art.active_widget = 0;
         }
         if ui.small_button("+ Widget").clicked() && app.custom_art.widgets.len() < 8 {
-            app.custom_art.widgets.push(crate::oled_art::WidgetItem { wtype: 1, x: 4, page: 0, flags: 0 });
+            app.custom_art.widgets.push(crate::oled_art::WidgetItem { wtype: 1, x: 4, y: 0, flags: 0 });
             app.custom_art.active_widget = app.custom_art.widgets.len() - 1;
         }
         if ui.small_button("Delete").clicked() && !app.custom_art.widgets.is_empty() {
@@ -637,27 +797,49 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             app.custom_art.widget_status = "Synced PC local time to DAC".to_string();
         }
         if ui.button("Upload Widgets to DAC").clicked() {
-            let packed: Vec<(u8, u8, u8, u8)> = app.custom_art.widgets.iter().map(|w| (w.wtype, w.x, w.page, w.flags)).collect();
+            let packed: Vec<(u8, u8, u8, u8)> = app.custom_art.widgets.iter().map(|w| (w.wtype, w.x, w.y, w.flags)).collect();
             app.hid.set_widgets(&packed);
             app.hid.set_time_now();
+            std::thread::sleep(std::time::Duration::from_millis(20));
             app.oled_mode = 8;
             app.hid.set_oled_cfg(app.oled_enabled, app.oled_timeout_sec, app.oled_brightness, app.oled_flip_180, 8, app.oled_marquee_speed);
             app.flash_dirty = true;
-            app.custom_art.widget_status = format!("Uploaded {} widget(s) + synced time (FW v58+)", packed.len());
+            app.custom_art.widget_status = format!("Uploaded {} widget(s) + synced time (FW v59+)", packed.len());
         }
     });
     if !app.custom_art.widget_status.is_empty() {
         ui.label(egui::RichText::new(&app.custom_art.widget_status).color(crate::theme::dim()));
     }
     ui.add_space(4.0);
-    // Drag-and-drop 128x32 widget layout canvas
+    // Fine grid snap selector
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Snap").color(crate::theme::dim()));
+        for (s, lbl) in [(1u8, "Free (1px)"), (2, "2px"), (4, "4px"), (8, "8px")] {
+            if ui.selectable_label(app.custom_art.widget_snap == s, lbl).clicked() {
+                app.custom_art.widget_snap = s;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    // Drag-and-drop full-pixel 128x32 widget layout canvas
     let wc = Vec2::new(512.0, 128.0);
     let (wrect, wresp) = ui.allocate_exact_size(wc, Sense::click_and_drag());
     let wp = ui.painter_at(wrect);
     wp.rect_filled(wrect, Rounding::same(2.0), Color32::from_rgb(0x05, 0x05, 0x05));
-    for r in 1..4 {
-        let yy = wrect.top() + r as f32 * (wc.y / 4.0);
-        wp.line_segment([Pos2::new(wrect.left(), yy), Pos2::new(wrect.right(), yy)], Stroke::new(1.0_f32, Color32::from_rgb(0x1C, 0x1F, 0x26)));
+    let snap = app.custom_art.widget_snap.max(1) as f32;
+    let gstep = if snap >= 4.0 { snap } else { 8.0 };
+    let grid_c = Color32::from_rgb(0x16, 0x19, 0x20);
+    let mut gx = gstep;
+    while gx < 128.0 {
+        let xx = wrect.left() + (gx / 128.0) * wc.x;
+        wp.line_segment([Pos2::new(xx, wrect.top()), Pos2::new(xx, wrect.bottom())], Stroke::new(1.0_f32, grid_c));
+        gx += gstep;
+    }
+    let mut gy = gstep;
+    while gy < 32.0 {
+        let yy = wrect.top() + (gy / 32.0) * wc.y;
+        wp.line_segment([Pos2::new(wrect.left(), yy), Pos2::new(wrect.right(), yy)], Stroke::new(1.0_f32, grid_c));
+        gy += gstep;
     }
     let act_idx = app.custom_art.active_widget.min(app.custom_art.widgets.len().saturating_sub(1));
     app.custom_art.active_widget = act_idx;
@@ -668,7 +850,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 let mut best_d = f32::MAX;
                 for (i, wd) in app.custom_art.widgets.iter().enumerate() {
                     let wx = wrect.left() + (wd.x as f32 / 128.0) * wc.x;
-                    let wy = wrect.top() + ((wd.page as f32 + 0.5) / 4.0) * wc.y;
+                    let wy = wrect.top() + (wd.y as f32 / 32.0) * wc.y + 8.0;
                     let d = (pos.x - wx).abs() + (pos.y - wy).abs() * 1.4;
                     if d < best_d {
                         best_d = d;
@@ -680,30 +862,59 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             if wresp.dragged() {
                 let sel = app.custom_art.active_widget;
                 if let Some(wd) = app.custom_art.widgets.get_mut(sel) {
-                    let nx = (((pos.x - wrect.left()) / wc.x) * 128.0).round().clamp(0.0, 120.0) as u8;
-                    let np = (((pos.y - wrect.top()) / wc.y) * 4.0).floor().clamp(0.0, 3.0) as u8;
-                    wd.x = nx;
-                    wd.page = np;
+                    let raw_x = ((pos.x - wrect.left()) / wc.x) * 128.0;
+                    let raw_y = ((pos.y - wrect.top()) / wc.y) * 32.0;
+                    let (ww, wh) = crate::oled_art::widget_size_px(wd.wtype, wd.flags);
+                    let max_x = (128u8.saturating_sub(ww)) as f32;
+                    let max_y = (32u8.saturating_sub(wh)) as f32;
+                    wd.x = ((raw_x / snap).round() * snap).clamp(0.0, max_x) as u8;
+                    wd.y = ((raw_y / snap).round() * snap).clamp(0.0, max_y) as u8;
                 }
             }
         }
     }
+    let (ch, cm, cs) = crate::hid::local_hms();
+    let clock_hm = format!("{ch:02}:{cm:02}");
+    let clock_hms = format!("{ch:02}:{cm:02}:{cs:02}");
+    let mut boxes: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(app.custom_art.widgets.len());
     for (i, wd) in app.custom_art.widgets.iter().enumerate() {
         let is_sel = i == app.custom_art.active_widget;
-        let wx = wrect.left() + (wd.x as f32 / 128.0) * wc.x;
-        let wy = wrect.top() + (wd.page as f32 / 4.0) * wc.y;
-        let big = (wd.flags & 1) != 0;
-        let txt = match wd.wtype {
-            1 => if (wd.flags & 2) != 0 { "12:34:56" } else { "12:34" },
-            2 => "48K", 3 => "32B", 4 => "85%", 5 => "52C", 6 => "FLAT",
-            7 => "FLIN", 8 => "LOG", 9 => "[==== ]", 10 => "Track...",
-            11 => "EQ:ON", 12 => "PCM", 13 => "[I>E>W>C>S>D]", _ => "NONE",
-        };
         let col = if is_sel { crate::theme::accent() } else { Color32::from_rgb(0xED, 0xED, 0xED) };
-        let g = wp.text(Pos2::new(wx + 2.0, wy + 2.0), egui::Align2::LEFT_TOP, txt, egui::FontId::proportional(if big { 24.0 } else { 15.0 }), col);
-        wp.rect_stroke(g.expand(2.0), Rounding::same(2.0), Stroke::new(if is_sel { 1.5_f32 } else { 0.8_f32 }, if is_sel { crate::theme::accent() } else { Color32::from_rgb(0x38, 0x3D, 0x48) }));
+        boxes.push(draw_oled_widget_item(&wp, wrect, wd, app, &clock_hm, &clock_hms, col));
+    }
+    let sx = wrect.width() / 128.0;
+    let sy = wrect.height() / 32.0;
+    let mut any_overlap = false;
+    for (i, &(x, y, w, h)) in boxes.iter().enumerate() {
+        let overlap = boxes.iter().enumerate().any(|(j, &(ox, oy, ow, oh))| {
+            i != j
+                && app.custom_art.widgets[i].wtype != 0
+                && app.custom_art.widgets[j].wtype != 0
+                && x < ox + ow
+                && x + w > ox
+                && y < oy + oh
+                && y + h > oy
+        });
+        any_overlap |= overlap;
+        let is_sel = i == app.custom_art.active_widget;
+        let br = Rect::from_min_size(
+            Pos2::new(wrect.left() + x * sx, wrect.top() + y * sy),
+            Vec2::new(w * sx, h * sy),
+        );
+        let stroke_col = if overlap {
+            Color32::from_rgb(0xFF, 0x55, 0x55)
+        } else if is_sel {
+            crate::theme::accent()
+        } else {
+            Color32::from_rgb(0x38, 0x3D, 0x48)
+        };
+        wp.rect_stroke(br, Rounding::same(1.0), Stroke::new(if is_sel || overlap { 1.5_f32 } else { 0.8_f32 }, stroke_col));
     }
     wp.rect_stroke(wrect, Rounding::same(2.0), Stroke::new(1.0_f32, crate::theme::hairline()));
+    if any_overlap {
+        ui.label(egui::RichText::new("Warning: widgets overlap on the 128x32 OLED (red outline)").small().color(Color32::from_rgb(0xFF, 0x6B, 0x6B)));
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     if let Some(wd) = app.custom_art.widgets.get_mut(app.custom_art.active_widget) {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -713,20 +924,23 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 for (i, nm) in crate::oled_art::WIDGET_TYPES.iter().enumerate() {
                     if ui.selectable_value(&mut wt, i, *nm).changed() {
                         wd.wtype = wt as u8;
+                        crate::oled_art::clamp_widget(wd);
                     }
                 }
             });
             let mut big = (wd.flags & 1) != 0;
             if ui.checkbox(&mut big, "2x Size").changed() {
                 wd.flags = if big { wd.flags | 1 } else { wd.flags & !1 };
+                crate::oled_art::clamp_widget(wd);
             }
             if wd.wtype == 1 {
                 let mut sec = (wd.flags & 2) != 0;
                 if ui.checkbox(&mut sec, "Seconds").changed() {
                     wd.flags = if sec { wd.flags | 2 } else { wd.flags & !2 };
+                    crate::oled_art::clamp_widget(wd);
                 }
             }
-            ui.label(egui::RichText::new(format!("X:{}  Row:{}  (Drag on canvas)", wd.x, wd.page + 1)).color(crate::theme::dim()));
+            ui.label(egui::RichText::new(format!("X:{} px  Y:{} px  (Drag on canvas)", wd.x, wd.y)).color(crate::theme::dim()));
         });
     }
 

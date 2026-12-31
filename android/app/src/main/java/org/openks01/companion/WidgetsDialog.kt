@@ -15,7 +15,7 @@ import android.widget.Toast
 internal data class WidgetSlot(
     var type: Int,
     var x: Int,
-    var page: Int,
+    var y: Int,
     var flags: Int
 )
 
@@ -29,32 +29,32 @@ internal object WidgetsData {
     var activeIdx: Int = 0
 
     fun presetClockRate(): List<WidgetSlot> = listOf(
-        WidgetSlot(1, 2, 0, 1),
+        WidgetSlot(1, 2, 2, 1),
         WidgetSlot(2, 76, 0, 0),
         WidgetSlot(3, 108, 0, 0),
-        WidgetSlot(4, 76, 1, 0),
-        WidgetSlot(5, 108, 1, 0),
-        WidgetSlot(6, 2, 3, 0)
+        WidgetSlot(4, 76, 10, 0),
+        WidgetSlot(5, 108, 10, 0),
+        WidgetSlot(6, 2, 24, 0)
     )
 
     fun presetMiniStudio(): List<WidgetSlot> = listOf(
         WidgetSlot(2, 2, 0, 0),
         WidgetSlot(3, 34, 0, 0),
         WidgetSlot(1, 96, 0, 0),
-        WidgetSlot(9, 2, 1, 0),
-        WidgetSlot(4, 72, 1, 1),
-        WidgetSlot(10, 2, 3, 0)
+        WidgetSlot(9, 2, 10, 0),
+        WidgetSlot(4, 72, 10, 1),
+        WidgetSlot(13, 2, 23, 0)
     )
 
     fun presetFullTelemetry(): List<WidgetSlot> = listOf(
         WidgetSlot(1, 2, 0, 2),
         WidgetSlot(5, 104, 0, 0),
-        WidgetSlot(2, 2, 1, 0),
-        WidgetSlot(3, 36, 1, 0),
-        WidgetSlot(7, 64, 1, 0),
-        WidgetSlot(11, 2, 2, 0),
-        WidgetSlot(8, 52, 2, 0),
-        WidgetSlot(4, 96, 2, 0)
+        WidgetSlot(2, 2, 9, 0),
+        WidgetSlot(3, 36, 9, 0),
+        WidgetSlot(7, 64, 9, 0),
+        WidgetSlot(11, 2, 18, 0),
+        WidgetSlot(8, 52, 18, 0),
+        WidgetSlot(4, 96, 18, 0)
     )
 }
 
@@ -124,12 +124,12 @@ internal fun MainActivity.showWidgetsDialog() {
         editorBox.addView(xTv)
         editorBox.addView(xSb, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
 
-        val pTv = TextView(d).apply { text = "Row (Page): ${w.page + 1}"; setTextColor(Palette.TEXT); textSize = 12.5f }
+        val pTv = TextView(d).apply { text = "Y Position: ${w.y} px"; setTextColor(Palette.TEXT); textSize = 12.5f }
         val pSb = SeekBar(d).apply {
-            max = 3
-            progress = w.page.coerceIn(0, 3)
+            max = 31
+            progress = w.y.coerceIn(0, 31)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { w.page = p; pTv.text = "Row (Page): ${p + 1}" }
+                override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { w.y = p; pTv.text = "Y Position: $p px" }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
@@ -207,8 +207,10 @@ internal fun MainActivity.showWidgetsDialog() {
         .setPositiveButton("Upload to DAC") { _, _ ->
             val snap = WidgetsData.items.map { it.copy() }
             Ks01Service.usbExec.execute {
-                val ok = hid.setWidgets(snap) && hid.setTimeNow()
-                if (ok) {
+                val ok = hid.setWidgets(snap)
+                Thread.sleep(25)
+                val tok = ok && hid.setTimeNow()
+                if (tok) {
                     runOnUiThread {
                         oledMode = 8
                         oledEnabled = true
@@ -217,7 +219,7 @@ internal fun MainActivity.showWidgetsDialog() {
                     }
                 }
                 runOnUiThread {
-                    Toast.makeText(d, if (ok) "Uploaded ${snap.size} widgets + synced clock" else "Upload failed", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(d, if (tok) "Uploaded ${snap.size} widgets + synced clock" else "Upload failed", Toast.LENGTH_SHORT).show()
                 }
             }
         }

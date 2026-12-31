@@ -29,8 +29,8 @@ typedef enum {
 
 typedef struct {
     uint8_t type;   /* 0=None,1=Clock,2=Rate,3=Bit,4=Vol,5=Temp,6=Preset,7=Filter,8=Curve,9=VU,10=NowPlay,11=PEQ,12=Mode,13=SigPath */
-    uint8_t x;      /* 0..127 */
-    uint8_t page;   /* 0..3 */
+    uint8_t x;      /* 0..127 pixel X */
+    uint8_t y;      /* 0..31 pixel Y */
     uint8_t flags;  /* bit0: 2x font, bit1: show seconds on clock */
 } oled_widget_t;
 

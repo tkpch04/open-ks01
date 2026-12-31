@@ -102,6 +102,8 @@ pub struct OpenKs01App {
     pub safety_guard_active: bool,
     pub last_poll: Instant,
     pub vol_hold_until: Option<Instant>,
+    pub auto_save_flash: bool,
+    pub dirty_since: Option<Instant>,
 
     // Firmware flasher & status
     pub ekf_path: String,
@@ -244,6 +246,8 @@ impl OpenKs01App {
             safety_guard_active: false,
             last_poll: Instant::now(),
             vol_hold_until: None,
+            auto_save_flash: false,
+            dirty_since: None,
             ekf_path: DEFAULT_EKF_PATH.to_string(),
             ekf_check_output: String::new(),
             flash_state: Arc::new(Mutex::new(FlashProgress::default())),
@@ -962,6 +966,20 @@ impl eframe::App for OpenKs01App {
                             self.show_update_modal = true;
                         }
                     }
+                    if self.auto_save_flash && self.flash_dirty && self.hid.connected_label.is_some() {
+                        let now = Instant::now();
+                        match self.dirty_since {
+                            None => self.dirty_since = Some(now),
+                            Some(t) if now.duration_since(t) >= Duration::from_secs(3) => {
+                                self.hid.save_to_flash();
+                                self.flash_dirty = false;
+                                self.dirty_since = None;
+                            }
+                            _ => {}
+                        }
+                    } else if !self.flash_dirty {
+                        self.dirty_since = None;
+                    }
                     if self.flash_dirty {
                         let save_btn = egui::Button::new(
                             egui::RichText::new("Save Flash").strong().color(crate::theme::accent_on_fill()),
@@ -972,10 +990,13 @@ impl eframe::App for OpenKs01App {
                         if ui.add(save_btn).clicked() {
                             self.hid.save_to_flash();
                             self.flash_dirty = false;
+                            self.dirty_since = None;
                         }
                     } else {
                         ui.label(egui::RichText::new("Saved").color(crate::theme::dim()));
                     }
+                    ui.checkbox(&mut self.auto_save_flash, "Auto 3s")
+                        .on_hover_text("Optional: automatically save to NOR Flash 3 seconds after last change (default OFF for flash longevity)");
                     ui.separator();
                     let (status_txt, status_col) = if let Some(lbl) = &self.hid.connected_label {
                         (format!("HID: {lbl}"), ok_col())

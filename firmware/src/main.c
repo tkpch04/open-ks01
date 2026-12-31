@@ -20,7 +20,7 @@
 #define KS01_CFG_FLASH_ADDR  (KS01_NOR_TOTAL_SIZE - KS01_NOR_SECTOR_SIZE)
 #define KS01_ART_FLASH_ADDR  (KS01_NOR_TOTAL_SIZE - (3u * KS01_NOR_SECTOR_SIZE))
 #define KS01_WIDGET_FLASH_ADDR (KS01_NOR_TOTAL_SIZE - (4u * KS01_NOR_SECTOR_SIZE))
-#define KS01_WIDGET_MAGIC    0x57534B4Fu /* "OKSW" */
+#define KS01_WIDGET_MAGIC    0x32534B4Fu /* "OKS2" pixel-Y format */
 
 typedef struct {
     uint32_t      magic;
@@ -466,12 +466,12 @@ __attribute__((optimize("Os")))
 static void load_widgets_from_nor(ks01_device_state_t *dev) {
     /* Default clean layout: Clock 2x + Rate + Vol + Temp + Preset + Mini VU */
     dev->widget_count = 6u;
-    dev->widgets[0] = (oled_widget_t){ 1u, 2u,  0u, 1u }; /* Clock HH:MM 2x */
-    dev->widgets[1] = (oled_widget_t){ 2u, 76u, 0u, 0u }; /* Rate */
-    dev->widgets[2] = (oled_widget_t){ 3u, 108u,0u, 0u }; /* Bit depth */
-    dev->widgets[3] = (oled_widget_t){ 4u, 76u, 1u, 0u }; /* Vol */
-    dev->widgets[4] = (oled_widget_t){ 5u, 108u,1u, 0u }; /* Temp */
-    dev->widgets[5] = (oled_widget_t){ 6u, 2u,  3u, 0u }; /* Preset */
+    dev->widgets[0] = (oled_widget_t){ 1u, 2u,   2u, 1u }; /* Clock HH:MM 2x */
+    dev->widgets[1] = (oled_widget_t){ 2u, 76u,  0u, 0u }; /* Rate */
+    dev->widgets[2] = (oled_widget_t){ 3u, 108u, 0u, 0u }; /* Bit depth */
+    dev->widgets[3] = (oled_widget_t){ 4u, 76u,  10u, 0u }; /* Vol */
+    dev->widgets[4] = (oled_widget_t){ 5u, 108u, 10u, 0u }; /* Temp */
+    dev->widgets[5] = (oled_widget_t){ 6u, 2u,   24u, 0u }; /* Preset */
     if (flexspi_nor_init() != 0) return;
     if (flexspi_nor_read(KS01_WIDGET_FLASH_ADDR, g_nor_sector_buf, KS01_NOR_SECTOR_SIZE) != 0) return;
     ks01_widget_blob_t blob;

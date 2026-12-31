@@ -580,7 +580,7 @@ class Ks01UsbHid(private val context: Context) {
             val off = 2 + i * 4
             p[off] = w.type.coerceIn(0, 13).toByte()
             p[off + 1] = w.x.coerceIn(0, 127).toByte()
-            p[off + 2] = w.page.coerceIn(0, 3).toByte()
+            p[off + 2] = w.y.coerceIn(0, 31).toByte()
             p[off + 3] = w.flags.toByte()
         }
         return sendAndAck(p)

@@ -29,6 +29,34 @@ pub const CMD_SET_TIME: u8 = 0x14;
 pub const CMD_SET_WIDGETS: u8 = 0x15;
 pub const CMD_REBOOT_BOOTLOADER: u8 = 0x7F;
 
+pub fn local_hms() -> (u8, u8, u8) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            dow: u16,
+            day: u16,
+            hour: u16,
+            min: u16,
+            sec: u16,
+            ms: u16,
+        }
+        extern "system" {
+            fn GetLocalTime(lp: *mut SystemTime);
+        }
+        let mut st = SystemTime::default();
+        unsafe { GetLocalTime(&mut st) };
+        (st.hour as u8, st.min as u8, st.sec as u8)
+    }
+    #[cfg(not(windows))]
+    {
+        (12, 0, 0)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LiveMeters {
     pub level_valid: bool,
@@ -629,27 +657,8 @@ impl Ks01HidClient {
     }
 
     pub fn set_time_now(&mut self) {
-        #[cfg(windows)]
-        {
-            #[repr(C)]
-            #[derive(Default)]
-            struct SystemTime {
-                year: u16,
-                month: u16,
-                dow: u16,
-                day: u16,
-                hour: u16,
-                min: u16,
-                sec: u16,
-                ms: u16,
-            }
-            extern "system" {
-                fn GetLocalTime(lp: *mut SystemTime);
-            }
-            let mut st = SystemTime::default();
-            unsafe { GetLocalTime(&mut st) };
-            self.set_time(st.hour as u8, st.min as u8, st.sec as u8);
-        }
+        let (h, m, s) = local_hms();
+        self.set_time(h, m, s);
     }
 
     pub fn set_widgets(&mut self, widgets: &[(u8, u8, u8, u8)]) {
@@ -657,14 +666,15 @@ impl Ks01HidClient {
         p[0] = CMD_SET_WIDGETS;
         let cnt = widgets.len().min(8);
         p[1] = cnt as u8;
-        for (i, &(t, x, pg, fl)) in widgets.iter().take(8).enumerate() {
+        for (i, &(t, x, y, fl)) in widgets.iter().take(8).enumerate() {
             let off = 2 + i * 4;
             p[off] = t.min(13);
             p[off + 1] = x.min(127);
-            p[off + 2] = pg.min(3);
+            p[off + 2] = y.min(31);
             p[off + 3] = fl;
         }
         self.send_packet(&p);
+        thread::sleep(Duration::from_millis(25));
     }
 
     pub fn switch_preset_slot(&mut self, slot: usize) {

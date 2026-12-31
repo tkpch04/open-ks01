@@ -56,6 +56,14 @@ class MainActivity : AppCompatActivity() {
     internal val profDpll = intArrayOf(5, 4, 3)
     internal var fwVersion = 0
     private var flashDirty = false
+    internal var autoSaveFlash = false
+    private val autoSaveRunnable = Runnable {
+        if (autoSaveFlash && flashDirty && hid.isConnected) {
+            Ks01Service.usbExec.execute { hid.saveToFlash() }
+            flashDirty = false
+            updateSaveStatus()
+        }
+    }
 
     internal var liveSampleRateHz = 48000L
     internal var liveIsDsd = false
@@ -191,6 +199,8 @@ class MainActivity : AppCompatActivity() {
         visibleBands = getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE)
             .getInt("visible_bands", 10)
             .let { if (it in PeqDefaults.bandCountChoices) it else 10 }
+        autoSaveFlash = getSharedPreferences("openks01_prefs", Context.MODE_PRIVATE)
+            .getBoolean("auto_save_flash", false)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -582,6 +592,10 @@ class MainActivity : AppCompatActivity() {
         if (!flashDirty) {
             flashDirty = true
             updateSaveStatus()
+        }
+        if (autoSaveFlash) {
+            uiHandler.removeCallbacks(autoSaveRunnable)
+            uiHandler.postDelayed(autoSaveRunnable, 3000L)
         }
     }
 

@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 #define KS01_HID_PAYLOAD_LEN 63u
-#define KS01_FW_VERSION      58u
+#define KS01_FW_VERSION      59u
 #define KS01_VOL_CURVE_LOG   0x80u
 #define KS01_LEVEL_VALID     0x01u
 #define KS01_LEVEL_DSD       0x02u

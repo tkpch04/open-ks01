@@ -556,11 +556,11 @@ int ks01_hid_handle_packet(
             size_t off = 2u + (size_t)i * 4u;
             uint8_t t = req[off];
             uint8_t x = req[off + 1u];
-            uint8_t pg = req[off + 2u];
+            uint8_t y = req[off + 2u];
             uint8_t fl = req[off + 3u];
             dev->widgets[i].type = (t <= 13u) ? t : 0u;
             dev->widgets[i].x = (x < OLED_WIDTH) ? x : (OLED_WIDTH - 1u);
-            dev->widgets[i].page = (pg < OLED_PAGES) ? pg : (OLED_PAGES - 1u);
+            dev->widgets[i].y = (y < OLED_HEIGHT) ? y : (OLED_HEIGHT - 1u);
             dev->widgets[i].flags = fl;
         }
         dev->save_widgets_requested = true;

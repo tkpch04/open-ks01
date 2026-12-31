@@ -196,6 +196,13 @@ internal fun MainActivity.renderButtonsTab() {
     })
     tabContent.addView(makeHairline())
 
+    tabContent.addView(makeSwitchRow("Auto-Save to Flash (3s)", autoSaveFlash) { c ->
+        autoSaveFlash = c
+        getSharedPreferences("openks01_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean("auto_save_flash", c).apply()
+    })
+    tabContent.addView(makeHairline())
+
     tabContent.addView(makeValueRow("Check for Updates", "v${Updater.currentVersion(this)}", accentValue = true) {
         Updater.checkInBackground(this, manual = true)
     })
