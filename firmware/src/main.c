@@ -1181,11 +1181,22 @@ int main(void) {
                         g_dev.marquee_px = (uint16_t)(g_dev.marquee_px + 2u);
                     }
                     g_dev.vis.marquee_px = g_dev.marquee_px;
+                    static uint32_t s_oled_rate_hz = 48000u;
+                    static uint32_t s_oled_last_rx = 0u;
+                    static uint32_t s_oled_stream_ms = 0u;
+                    if (g_dev.usb_rx_frames != s_oled_last_rx) {
+                        s_oled_last_rx = g_dev.usb_rx_frames;
+                        s_oled_stream_ms = now;
+                    }
+                    bool oled_streaming = (s_oled_last_rx != 0u) && ((now - s_oled_stream_ms) < 800u);
+                    if (oled_streaming || g_dev.is_dsd || g_dev.sample_rate_hz < 705600u) {
+                        s_oled_rate_hz = g_dev.sample_rate_hz;
+                    }
                     usb_ks01_task();
                     oled_render_mode(
                         &g_dev.oled,
                         (oled_display_mode_t)g_dev.cfg.oled_mode,
-                        g_dev.sample_rate_hz,
+                        s_oled_rate_hz,
                         g_dev.is_dsd,
                         g_dev.current_vol_pct,
                         g_dev.cfg.slots[g_dev.cfg.active_slot].name,

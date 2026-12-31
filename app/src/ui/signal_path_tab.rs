@@ -824,7 +824,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         }
 
         if let Some(st) = &hw {
-            if !st.is_dsd && st.sample_rate_hz >= 705_600 && app.peq_enabled {
+            if app.usb_streaming && !st.is_dsd && st.sample_rate_hz >= 705_600 && app.peq_enabled {
                 ui.separator();
                 ui.colored_label(theme::warn_col(), "Warning: 768 kHz with many bands may crackle");
             }

@@ -211,8 +211,8 @@ internal fun MainActivity.renderEqTab() {
     topStrip.addView(slotScroll, LinearLayout.LayoutParams(0, dp(48), 1f))
     tabContent.addView(topStrip, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { bottomMargin = dp(10) })
 
-    // 768 kHz warning pill
-    if (!liveIsDsd && liveSampleRateHz >= 705600L && peqEnabled) {
+    // 768 kHz warning pill (only when audio is actively streaming)
+    if (liveStreaming == true && !liveIsDsd && liveSampleRateHz >= 705600L && peqEnabled) {
         val warnCol = Color.parseColor("#E05263")
         tabContent.addView(TextView(this).apply {
             text = "Warning: 768 kHz with many bands may crackle"
