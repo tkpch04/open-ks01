@@ -145,6 +145,8 @@ class Ks01Service : Service() {
                     if (!wasConnected) {
                         wasConnected = true
                         MediaBridgeService.resyncNow(applicationContext, force = true)
+                    } else {
+                        MediaBridgeService.resyncNow(applicationContext, force = false)
                     }
                     val st = hid.getStatus()
                     if (st != null) {

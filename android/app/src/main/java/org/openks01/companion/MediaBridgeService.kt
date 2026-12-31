@@ -178,15 +178,15 @@ class MediaBridgeService : NotificationListenerService() {
     }
 
     private var sessionManager: MediaSessionManager? = null
-    private var attachedController: MediaController? = null
+    private val attachedControllers = mutableMapOf<String, MediaController>()
 
     private val controllerCb = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) { publish() }
-        override fun onPlaybackStateChanged(state: PlaybackState?) { publish() }
+        override fun onMetadataChanged(metadata: MediaMetadata?) { refreshFromSessions() }
+        override fun onPlaybackStateChanged(state: PlaybackState?) { refreshFromSessions() }
     }
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
-        pickController(controllers ?: emptyList())
+        syncControllers(controllers ?: emptyList())
     }
 
     override fun onListenerConnected() {
@@ -197,7 +197,7 @@ class MediaBridgeService : NotificationListenerService() {
         val cn = ComponentName(this, MediaBridgeService::class.java)
         try {
             sm.addOnActiveSessionsChangedListener(sessionsListener, cn)
-            pickController(sm.getActiveSessions(cn))
+            syncControllers(sm.getActiveSessions(cn))
         } catch (_: SecurityException) {
         }
     }
@@ -206,30 +206,57 @@ class MediaBridgeService : NotificationListenerService() {
         super.onListenerDisconnected()
         if (connectedInstance === this) connectedInstance = null
         try { sessionManager?.removeOnActiveSessionsChangedListener(sessionsListener) } catch (_: Exception) {}
-        detachController()
+        detachAllControllers()
         current = null
         listener?.invoke(null)
     }
 
-    private fun detachController() {
-        try { attachedController?.unregisterCallback(controllerCb) } catch (_: Exception) {}
-        attachedController = null
+    private fun detachAllControllers() {
+        attachedControllers.values.forEach {
+            try { it.unregisterCallback(controllerCb) } catch (_: Exception) {}
+        }
+        attachedControllers.clear()
         activeController = null
     }
 
-    private fun pickController(list: List<MediaController>) {
-        val chosen = chooseController(list, packageName)
-        if (chosen?.sessionToken != attachedController?.sessionToken) {
-            detachController()
-            attachedController = chosen
-            activeController = chosen
-            chosen?.registerCallback(controllerCb)
+    private fun refreshFromSessions() {
+        val sm = sessionManager
+        if (sm != null) {
+            try {
+                syncControllers(sm.getActiveSessions(ComponentName(this, MediaBridgeService::class.java)))
+                return
+            } catch (_: SecurityException) {
+            }
         }
-        publish()
+        publish(activeController)
     }
 
-    private fun publish() {
-        val c = attachedController
+    private fun syncControllers(list: List<MediaController>) {
+        val external = list.filter { it.packageName != packageName }
+        val keepTokens = external.map { it.sessionToken.toString() }.toSet()
+        val it = attachedControllers.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (e.key !in keepTokens) {
+                try { e.value.unregisterCallback(controllerCb) } catch (_: Exception) {}
+                it.remove()
+            }
+        }
+        external.forEach { c ->
+            val key = c.sessionToken.toString()
+            if (key !in attachedControllers) {
+                try {
+                    c.registerCallback(controllerCb)
+                    attachedControllers[key] = c
+                } catch (_: Exception) {}
+            }
+        }
+        val chosen = chooseController(list, packageName)
+        activeController = chosen
+        publish(chosen)
+    }
+
+    private fun publish(c: MediaController?) {
         if (c == null) {
             current = null
             listener?.invoke(null)
