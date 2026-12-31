@@ -161,7 +161,35 @@ internal fun MainActivity.renderDacOledTab() {
         }
         previewWrap.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
     }
+    val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    for (c in 0..2) {
+        val idx = 6 + c
+        val tile = OledPreviewTile(this, idx, oledModes[idx]).apply {
+            bind(live, oledMode == idx)
+            setOnClickListener {
+                oledMode = idx
+                oledEnabled = true
+                sendOledAsync()
+                refreshOledPreviewTiles()
+            }
+        }
+        oledTiles[idx] = tile
+        row3.addView(tile, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+            if (c < 2) rightMargin = dp(8)
+        })
+    }
+    previewWrap.addView(row3, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
     tabContent.addView(previewWrap)
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Custom Art Editor & Screensaver", "Open") {
+        showCustomArtDialog()
+    })
+    tabContent.addView(makeHairline())
+
+    tabContent.addView(makeValueRow("Widget Builder & Clock Sync", "Open") {
+        showWidgetsDialog()
+    })
     tabContent.addView(makeHairline())
 
     tabContent.addView(makeSwitchRow("OLED Power", oledEnabled) { c ->

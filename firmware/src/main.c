@@ -18,6 +18,31 @@
 
 /* Last 4 KB sector of P25Q21H (256 KB NOR Flash) reserved for persistent user config */
 #define KS01_CFG_FLASH_ADDR  (KS01_NOR_TOTAL_SIZE - KS01_NOR_SECTOR_SIZE)
+#define KS01_ART_FLASH_ADDR  (KS01_NOR_TOTAL_SIZE - (3u * KS01_NOR_SECTOR_SIZE))
+#define KS01_WIDGET_FLASH_ADDR (KS01_NOR_TOTAL_SIZE - (4u * KS01_NOR_SECTOR_SIZE))
+#define KS01_WIDGET_MAGIC    0x57534B4Fu /* "OKSW" */
+
+typedef struct {
+    uint32_t      magic;
+    uint8_t       count;
+    uint8_t       reserved[3];
+    uint32_t      crc32;
+    oled_widget_t widgets[OLED_MAX_WIDGETS];
+} ks01_widget_blob_t;
+#define KS01_ART_SECTORS     2u
+#define KS01_ART_FLASH_SIZE  (KS01_ART_SECTORS * KS01_NOR_SECTOR_SIZE)
+#define KS01_ART_MAGIC       0x41534B4Fu /* "OKSA" */
+
+typedef struct {
+    uint32_t magic;
+    uint8_t  frame_count;
+    uint8_t  fps;
+    uint16_t reserved;
+    uint32_t crc32;
+} ks01_art_hdr_t;
+
+static uint8_t g_custom_art_buf[OLED_ART_MAX_FRAMES * OLED_ART_FRAME_BYTES];
+static uint8_t g_art_flash_buf[KS01_ART_FLASH_SIZE];
 
 /* Place audio/DSP hot-path buffers in 600 MHz 0-wait-state uncached DTCM (unused in Bootloader Mode) */
 #define DTCM_BSS __attribute__((section(".dtcm_bss"), aligned(32)))
@@ -323,8 +348,10 @@ static void compute_oled_spec_16(ks01_device_state_t *dev) {
 }
 
 static void update_oled_visuals(ks01_device_state_t *dev) {
-    uint8_t target_l = lin_to_vu_pct(dev->live_peak_l);
-    uint8_t target_r = lin_to_vu_pct(dev->live_peak_r);
+    bool out_muted = (dev->target_atten == 0xFFu) || dev->hw_muted || (dev->current_vol_pct == 0u);
+    float vol_scale = out_muted ? 0.0f : ((float)dev->current_vol_pct / 100.0f);
+    uint8_t target_l = lin_to_vu_pct(dev->live_peak_l * vol_scale);
+    uint8_t target_r = lin_to_vu_pct(dev->live_peak_r * vol_scale);
     dev->live_peak_l *= 0.25f;
     dev->live_peak_r *= 0.25f;
 
@@ -358,16 +385,25 @@ static void update_oled_visuals(ks01_device_state_t *dev) {
 
     /* 16-band real-time log-spaced spectrum analyzer (LUT-accelerated 64-pt DFT: ~8 us total!) */
     if (dev->cfg.oled_mode == OLED_MODE_SPECTRUM) {
-        if (dev->spec_ready) {
+        if (dev->spec_ready && !out_muted) {
             compute_oled_spec_16(dev);
+            for (int b = 0; b < (int)OLED_SPEC_BINS; ++b) {
+                uint8_t s = (uint8_t)((float)dev->vis.spec[b] * vol_scale);
+                dev->vis.spec[b] = s;
+                if (dev->vis.spec_peak[b] > s && dev->vis.spec_peak[b] > 0u) {
+                    dev->vis.spec_peak[b]--;
+                }
+            }
         } else {
+            dev->spec_ready = 0u;
             for (int b = 0; b < (int)OLED_SPEC_BINS; ++b) {
                 if (dev->vis.spec[b] > 1u) dev->vis.spec[b]--;
+                else dev->vis.spec[b] = 0u;
                 if (dev->vis.spec_peak[b] > 0u) dev->vis.spec_peak[b]--;
             }
         }
     } else if (dev->cfg.oled_mode == OLED_MODE_SCOPE) {
-        if (dev->spec_ready) {
+        if (dev->spec_ready && !out_muted) {
             /* Zero-crossing rising-edge trigger in first 16 samples so waveform locks cleanly */
             int trig = 0;
             for (int i = 1; i < 16; ++i) {
@@ -378,7 +414,7 @@ static void update_oled_visuals(ks01_device_state_t *dev) {
             }
             for (int i = 0; i < 64; ++i) {
                 int idx = (trig + i) & 63;
-                int py = (int)lrintf(dev->spec_buf[idx] * 26.0f);
+                int py = (int)lrintf(dev->spec_buf[idx] * 26.0f * vol_scale);
                 if (py < -10) py = -10;
                 if (py > 10)  py = 10;
                 dev->vis.scope[i] = (int8_t)py;
@@ -426,6 +462,44 @@ static void recompute_eq_curve_preview(ks01_device_state_t *dev) {
     }
 }
 
+__attribute__((optimize("Os")))
+static void load_widgets_from_nor(ks01_device_state_t *dev) {
+    /* Default clean layout: Clock 2x + Rate + Vol + Temp + Preset + Mini VU */
+    dev->widget_count = 6u;
+    dev->widgets[0] = (oled_widget_t){ 1u, 2u,  0u, 1u }; /* Clock HH:MM 2x */
+    dev->widgets[1] = (oled_widget_t){ 2u, 76u, 0u, 0u }; /* Rate */
+    dev->widgets[2] = (oled_widget_t){ 3u, 108u,0u, 0u }; /* Bit depth */
+    dev->widgets[3] = (oled_widget_t){ 4u, 76u, 1u, 0u }; /* Vol */
+    dev->widgets[4] = (oled_widget_t){ 5u, 108u,1u, 0u }; /* Temp */
+    dev->widgets[5] = (oled_widget_t){ 6u, 2u,  3u, 0u }; /* Preset */
+    if (flexspi_nor_init() != 0) return;
+    if (flexspi_nor_read(KS01_WIDGET_FLASH_ADDR, g_nor_sector_buf, KS01_NOR_SECTOR_SIZE) != 0) return;
+    ks01_widget_blob_t blob;
+    memcpy(&blob, g_nor_sector_buf, sizeof(blob));
+    if (blob.magic != KS01_WIDGET_MAGIC || blob.count > OLED_MAX_WIDGETS) return;
+    if (ks01_cfg_crc32((const uint8_t *)blob.widgets, sizeof(blob.widgets)) != blob.crc32) return;
+    dev->widget_count = blob.count;
+    memcpy(dev->widgets, blob.widgets, sizeof(blob.widgets));
+}
+
+__attribute__((optimize("Os")))
+static void save_widgets_to_nor(const ks01_device_state_t *dev) {
+    if (flexspi_nor_init() != 0) return;
+    ks01_widget_blob_t blob;
+    memset(&blob, 0, sizeof(blob));
+    blob.magic = KS01_WIDGET_MAGIC;
+    blob.count = (dev->widget_count <= OLED_MAX_WIDGETS) ? dev->widget_count : OLED_MAX_WIDGETS;
+    memcpy(blob.widgets, dev->widgets, sizeof(blob.widgets));
+    blob.crc32 = ks01_cfg_crc32((const uint8_t *)blob.widgets, sizeof(blob.widgets));
+    memset(g_nor_sector_buf, 0xFF, sizeof(g_nor_sector_buf));
+    memcpy(g_nor_sector_buf, &blob, sizeof(blob));
+    flexspi_nor_set_yield_cb(usb_ks01_task);
+    if (flexspi_nor_erase_sector_4k(KS01_WIDGET_FLASH_ADDR) == 0) {
+        (void)flexspi_nor_write_4k(KS01_WIDGET_FLASH_ADDR, g_nor_sector_buf, KS01_NOR_SECTOR_SIZE);
+    }
+    flexspi_nor_set_yield_cb(NULL);
+}
+
 static void load_saved_config_from_nor(ks01_device_state_t *dev) {
     if (flexspi_nor_init() != 0) return;
     if (flexspi_nor_read(KS01_CFG_FLASH_ADDR, g_nor_sector_buf, KS01_NOR_SECTOR_SIZE) != 0) return;
@@ -447,9 +521,64 @@ static void save_config_to_nor(const ks01_flash_config_t *cfg) {
     if (flexspi_nor_init() != 0) return;
     memset(g_nor_sector_buf, 0xFF, sizeof(g_nor_sector_buf));
     memcpy(g_nor_sector_buf, cfg, sizeof(*cfg));
+    flexspi_nor_set_yield_cb(usb_ks01_task);
     if (flexspi_nor_erase_sector_4k(KS01_CFG_FLASH_ADDR) == 0) {
         (void)flexspi_nor_write_4k(KS01_CFG_FLASH_ADDR, g_nor_sector_buf, KS01_NOR_SECTOR_SIZE);
     }
+    flexspi_nor_set_yield_cb(NULL);
+}
+
+__attribute__((optimize("Os")))
+static void load_custom_art_from_nor(ks01_device_state_t *dev) {
+    dev->custom_art_buf = g_custom_art_buf;
+    dev->custom_art_count = 0u;
+    dev->custom_art_fps = 6u;
+    dev->custom_art_ss_sec = 0u;
+    if (flexspi_nor_init() != 0) return;
+    if (flexspi_nor_read(KS01_ART_FLASH_ADDR, g_art_flash_buf, KS01_ART_FLASH_SIZE) != 0) return;
+    ks01_art_hdr_t hdr;
+    memcpy(&hdr, g_art_flash_buf, sizeof(hdr));
+    if (hdr.magic != KS01_ART_MAGIC || hdr.frame_count == 0u || hdr.frame_count > OLED_ART_MAX_FRAMES) return;
+    uint32_t data_len = (uint32_t)hdr.frame_count * OLED_ART_FRAME_BYTES;
+    if (sizeof(hdr) + data_len > KS01_ART_FLASH_SIZE) return;
+    if (ks01_cfg_crc32(g_art_flash_buf + sizeof(hdr), data_len) != hdr.crc32) return;
+    memcpy(g_custom_art_buf, g_art_flash_buf + sizeof(hdr), data_len);
+    dev->custom_art_count = hdr.frame_count;
+    dev->custom_art_fps = (hdr.fps >= 1u && hdr.fps <= 15u) ? hdr.fps : 6u;
+    uint8_t ss = (uint8_t)(hdr.reserved & 0xFFu);
+    dev->custom_art_ss_sec = (ss <= 120u) ? ss : 0u;
+}
+
+__attribute__((optimize("Os")))
+static void save_custom_art_to_nor(const ks01_device_state_t *dev) {
+    if (flexspi_nor_init() != 0) return;
+    memset(g_art_flash_buf, 0xFF, sizeof(g_art_flash_buf));
+    uint32_t sectors = 1u;
+    if (dev->custom_art_count > 0u && dev->custom_art_count <= OLED_ART_MAX_FRAMES) {
+        uint32_t data_len = (uint32_t)dev->custom_art_count * OLED_ART_FRAME_BYTES;
+        uint32_t total = (uint32_t)sizeof(ks01_art_hdr_t) + data_len;
+        sectors = (total > KS01_NOR_SECTOR_SIZE) ? KS01_ART_SECTORS : 1u;
+        ks01_art_hdr_t hdr = {
+            .magic = KS01_ART_MAGIC,
+            .frame_count = dev->custom_art_count,
+            .fps = (dev->custom_art_fps >= 1u && dev->custom_art_fps <= 15u) ? dev->custom_art_fps : 6u,
+            .reserved = (uint16_t)(dev->custom_art_ss_sec <= 120u ? dev->custom_art_ss_sec : 0u),
+            .crc32 = ks01_cfg_crc32(g_custom_art_buf, data_len),
+        };
+        memcpy(g_art_flash_buf, &hdr, sizeof(hdr));
+        memcpy(g_art_flash_buf + sizeof(hdr), g_custom_art_buf, data_len);
+    }
+    flexspi_nor_set_yield_cb(usb_ks01_task);
+    for (uint32_t s = 0u; s < sectors; ++s) {
+        uint32_t addr = KS01_ART_FLASH_ADDR + (s * KS01_NOR_SECTOR_SIZE);
+        if (flexspi_nor_erase_sector_4k(addr) == 0) {
+            if (dev->custom_art_count > 0u) {
+                (void)flexspi_nor_write_4k(addr, g_art_flash_buf + (s * KS01_NOR_SECTOR_SIZE), KS01_NOR_SECTOR_SIZE);
+            }
+        }
+        usb_ks01_task();
+    }
+    flexspi_nor_set_yield_cb(NULL);
 }
 
 static void show_toast(ks01_device_state_t *dev, uint32_t now, const char *title, const char *detail) {
@@ -586,7 +715,7 @@ static void execute_btn_action(
 
     case BTN_ACT_CYCLE_OLED_MODE: {
         static const char *const k_modes[OLED_MODE_COUNT] = {
-            "DASHBOARD", "VU METER", "SPECTRUM", "EQ CURVE", "SCOPE", "MINIMAL"
+            "DASHBOARD", "VU METER", "SPECTRUM", "EQ CURVE", "SCOPE", "MINIMAL", "CUSTOM ART", "SIG PATH", "WIDGETS"
         };
         dev->cfg.oled_mode = (uint8_t)((dev->cfg.oled_mode + 1u) % OLED_MODE_COUNT);
         dev->oled_cfg_dirty = true;
@@ -652,7 +781,7 @@ static void execute_btn_action(
 
 static void get_menu_item_text(const ks01_device_state_t *dev, uint8_t idx, const char **label, char val[20]) {
     static const char *const k_filts[7] = { "APODIZE", "FAST LIN", "SLOW LIN", "FAST MIN", "SLOW MIN", "HYBRID", "BRICKWALL" };
-    static const char *const k_modes[OLED_MODE_COUNT] = { "DASHBOARD", "VU METER", "SPECTRUM", "EQ CURVE", "SCOPE", "MINIMAL" };
+    static const char *const k_modes[OLED_MODE_COUNT] = { "DASHBOARD", "VU METER", "SPECTRUM", "EQ CURVE", "SCOPE", "MINIMAL", "CUSTOM ART", "SIG PATH", "WIDGETS" };
     static const char *const k_xf[4] = { "OFF", "LOW 25%", "MED 40%", "HIGH 55%" };
     switch (idx) {
     case 0: *label = "PRESET SLOT"; snprintf(val, 20, "%u: %.12s", (unsigned)(dev->cfg.active_slot + 1u), dev->cfg.slots[dev->cfg.active_slot].name); break;
@@ -824,6 +953,8 @@ int main(void) {
 
     /* Load saved user config from SPI NOR Flash safely after PLL3/USB1 are running */
     load_saved_config_from_nor(&g_dev);
+    load_custom_art_from_nor(&g_dev);
+    load_widgets_from_nor(&g_dev);
     ks01_device_apply_config(&g_dev);
     init_spectrum_luts();
     g_dev.rta_buf = g_rta_cap;
@@ -832,7 +963,7 @@ int main(void) {
 
     /* Show sleek full-pixel boot splash banner AFTER apply_config (respects saved rotate/brightness) */
     if (g_dev.cfg.oled_enabled) {
-        oled_render_splash(&g_dev.oled);
+        oled_render_splash(&g_dev.oled, KS01_FW_VERSION);
         (void)oled_flush_burst(&g_dev.oled, &i2c);
     }
 
@@ -1167,6 +1298,28 @@ int main(void) {
                     update_oled_visuals(&g_dev);
                     g_dev.vis.now_playing = g_dev.now_playing;
                     g_dev.vis.temp_c = g_dev.mcu_temp_c;
+                    {
+                        const ks01_preset_slot_t *sl = &g_dev.cfg.slots[g_dev.cfg.active_slot];
+                        uint8_t spf = 0u;
+                        if (g_dev.cfg.peq_enabled) spf |= 0x01u;
+                        if (g_dev.cfg.stereo_width_pct != 100u) spf |= 0x02u;
+                        if (sl->crossfeed > 0u) spf |= 0x04u;
+                        if (g_dev.cfg.loudness_pct > 0u) spf |= 0x08u;
+                        if (sl->soft_clip) spf |= 0x10u;
+                        if (sl->auto_headroom) spf |= 0x20u;
+                        g_dev.vis.sp_flags = spf;
+                        g_dev.vis.sp_vol_log = ((g_dev.cfg.vol_mode & KS01_VOL_CURVE_LOG) != 0u) ? 1u : 0u;
+                        g_dev.vis.widget_count = g_dev.widget_count;
+                        g_dev.vis.widgets = g_dev.widgets;
+                        g_dev.vis.clock_synced = g_dev.clock_synced ? 1u : 0u;
+                        if (g_dev.clock_synced) {
+                            uint32_t elapsed = (now - g_dev.clock_sync_ms) / 1000u;
+                            uint32_t sec = (g_dev.clock_base_sec + elapsed) % 86400u;
+                            g_dev.vis.clock_h = (uint8_t)(sec / 3600u);
+                            g_dev.vis.clock_m = (uint8_t)((sec % 3600u) / 60u);
+                            g_dev.vis.clock_s = (uint8_t)(sec % 60u);
+                        }
+                    }
                     static uint8_t s_mq_div = 0u;
                     uint8_t mspd = g_dev.cfg.oled_marquee_speed;
                     if (mspd == 0u) {
@@ -1189,13 +1342,33 @@ int main(void) {
                         s_oled_stream_ms = now;
                     }
                     bool oled_streaming = (s_oled_last_rx != 0u) && ((now - s_oled_stream_ms) < 800u);
+                    if (oled_streaming) g_dev.vis.sp_flags |= 0x80u;
                     if (oled_streaming || g_dev.is_dsd || g_dev.sample_rate_hz < 705600u) {
                         s_oled_rate_hz = g_dev.sample_rate_hz;
+                    }
+                    bool ss_active = (g_dev.custom_art_count > 0u) &&
+                                     (g_dev.custom_art_ss_sec > 0u) &&
+                                     ((now - g_dev.last_ui_activity_ms) >= (uint32_t)g_dev.custom_art_ss_sec * 1000u);
+                    oled_display_mode_t eff_mode = ss_active
+                        ? OLED_MODE_CUSTOM_ART
+                        : (oled_display_mode_t)g_dev.cfg.oled_mode;
+                    if (eff_mode == OLED_MODE_CUSTOM_ART && g_dev.custom_art_count > 0u) {
+                        static uint8_t s_art_idx = 0u;
+                        static uint32_t s_art_ms = 0u;
+                        uint32_t period = 1000u / (uint32_t)(g_dev.custom_art_fps ? g_dev.custom_art_fps : 6u);
+                        if ((now - s_art_ms) >= period) {
+                            s_art_ms = now;
+                            s_art_idx = (uint8_t)((s_art_idx + 1u) % g_dev.custom_art_count);
+                        }
+                        if (s_art_idx >= g_dev.custom_art_count) s_art_idx = 0u;
+                        g_dev.vis.custom_art_frame = &g_custom_art_buf[(uint32_t)s_art_idx * OLED_ART_FRAME_BYTES];
+                    } else {
+                        g_dev.vis.custom_art_frame = NULL;
                     }
                     usb_ks01_task();
                     oled_render_mode(
                         &g_dev.oled,
-                        (oled_display_mode_t)g_dev.cfg.oled_mode,
+                        eff_mode,
                         s_oled_rate_hz,
                         g_dev.is_dsd,
                         g_dev.current_vol_pct,
@@ -1371,6 +1544,22 @@ int main(void) {
             g_dev.save_flash_requested = false;
             ks01_bsp_wdog_kick();
             save_config_to_nor(&g_dev.cfg);
+            ks01_bsp_wdog_kick();
+            g_dev.oled_dirty = true;
+        }
+
+        if (g_dev.save_art_requested) {
+            g_dev.save_art_requested = false;
+            ks01_bsp_wdog_kick();
+            save_custom_art_to_nor(&g_dev);
+            ks01_bsp_wdog_kick();
+            g_dev.oled_dirty = true;
+        }
+
+        if (g_dev.save_widgets_requested) {
+            g_dev.save_widgets_requested = false;
+            ks01_bsp_wdog_kick();
+            save_widgets_to_nor(&g_dev);
             ks01_bsp_wdog_kick();
             g_dev.oled_dirty = true;
         }

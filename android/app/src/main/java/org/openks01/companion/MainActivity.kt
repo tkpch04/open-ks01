@@ -119,7 +119,7 @@ class MainActivity : AppCompatActivity() {
     internal var balanceCell: ScrubValueCell? = null
     internal var slotTabViews: Array<TextView?> = arrayOfNulls(PeqDefaults.NUM_SLOTS)
     internal var bandCellViews: Array<View?> = arrayOfNulls(PeqDefaults.NUM_BANDS)
-    internal var oledTiles: Array<OledPreviewTile?> = arrayOfNulls(6)
+    internal var oledTiles: Array<OledPreviewTile?> = arrayOfNulls(9)
 
     internal var currentTab = 0
 
@@ -133,7 +133,7 @@ class MainActivity : AppCompatActivity() {
         "Brick Wall"
     )
     private val filterShorts = arrayOf("APOD", "FLIN", "SLIN", "FMIN", "SMIN", "HYBR", "BRIK")
-    internal val oledModes = arrayOf("Dashboard", "Stereo VU", "16-Band", "PEQ Curve", "Scope", "Minimal")
+    internal val oledModes = arrayOf("Dashboard", "Stereo VU", "16-Band", "PEQ Curve", "Scope", "Minimal", "Custom Art", "Signal Path", "Widgets")
     internal val marqueeSpeeds = arrayOf("Static", "Very Slow", "Slow (Smooth)", "Normal", "Fast")
     internal val xfeedLabels = arrayOf("Off", "Low", "Med", "High")
     internal val volModeNames = arrayOf("Synced OS Volume", "Independent HW")
@@ -437,6 +437,7 @@ class MainActivity : AppCompatActivity() {
     private fun onConnectedSync() {
         Ks01Service.start(applicationContext)
         MediaBridgeService.resyncNow(applicationContext, force = true)
+        hid.setTimeNow()
         pullFullStateFromDongle()
     }
 
@@ -574,7 +575,7 @@ class MainActivity : AppCompatActivity() {
     internal fun refreshOledPreviewTiles() {
         if (currentTab != 2) return
         val live = buildOledLiveState()
-        for (i in 0..5) oledTiles[i]?.bind(live, i == oledMode)
+        for (i in 0..8) oledTiles[i]?.bind(live, i == oledMode)
     }
 
     internal fun markDirty() {
@@ -952,7 +953,7 @@ class MainActivity : AppCompatActivity() {
         preampCell = null; balanceCell = null
         slotTabViews = arrayOfNulls(PeqDefaults.NUM_SLOTS)
         bandCellViews = arrayOfNulls(PeqDefaults.NUM_BANDS)
-        oledTiles = arrayOfNulls(6)
+        oledTiles = arrayOfNulls(9)
         tabContent.removeAllViews()
         tabContent.setPadding(0, 0, 0, 0)
         when (currentTab) {

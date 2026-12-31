@@ -243,12 +243,14 @@ static void format_fmt_full(char *out, size_t cap, uint32_t fs, bool is_dsd, uin
     }
 }
 
-void oled_render_splash(oled_state_t *st) {
+void oled_render_splash(oled_state_t *st, uint8_t fw_ver) {
     if (!st) return;
     oled_clear(st);
     oled_draw_rect(st, 0, 0, 128, 32);
     oled_draw_text_2x(st, 16, 4, "OPENKS01");
-    oled_draw_text(st, 3u, 7u, "V52  ES9038Q2M  DSD");
+    char sub[28];
+    snprintf(sub, sizeof(sub), "V%u  ES9038Q2M  DSD", (unsigned)fw_ver);
+    oled_draw_text(st, 3u, 7u, sub);
 }
 
 void oled_render_vol_overlay(oled_state_t *st, uint8_t vol_pct, bool muted) {
@@ -346,6 +348,7 @@ void oled_render_status(
     oled_render_mode(st, OLED_MODE_DASHBOARD, sample_rate_hz, is_dsd, vol_pct, preset_name, filter_idx, NULL);
 }
 
+__attribute__((optimize("Os")))
 void oled_render_mode(
     oled_state_t *st,
     oled_display_mode_t mode,
@@ -491,6 +494,176 @@ void oled_render_mode(
             char sub[32];
             snprintf(sub, sizeof(sub), "%-14.14s %s", fmt_full, fname);
             oled_draw_text(st, 3u, 2u, sub);
+        }
+        return;
+    }
+
+    if (mode == OLED_MODE_WIDGETS) {
+        if (!vis || vis->widget_count == 0u || !vis->widgets) {
+            oled_draw_text(st, 1u, 32u, "WIDGET MODE");
+            oled_draw_text(st, 2u, 19u, "SETUP IN APP");
+            return;
+        }
+        uint8_t spf = vis->sp_flags;
+        for (uint8_t i = 0u; i < vis->widget_count && i < OLED_MAX_WIDGETS; ++i) {
+            const oled_widget_t *wd = &vis->widgets[i];
+            if (wd->type == 0u || wd->page >= OLED_PAGES) continue;
+            uint8_t wx = (wd->x < OLED_WIDTH) ? wd->x : 0u;
+            bool big = (wd->flags & 0x01u) != 0u;
+            char txt[24];
+            txt[0] = '\0';
+            switch (wd->type) {
+            case 1: /* Clock */
+                if (!vis->clock_synced) {
+                    snprintf(txt, sizeof(txt), (wd->flags & 0x02u) ? "--:--:--" : "--:--");
+                } else if (wd->flags & 0x02u) {
+                    snprintf(txt, sizeof(txt), "%02u:%02u:%02u", (unsigned)vis->clock_h, (unsigned)vis->clock_m, (unsigned)vis->clock_s);
+                } else {
+                    snprintf(txt, sizeof(txt), "%02u:%02u", (unsigned)vis->clock_h, (unsigned)vis->clock_m);
+                }
+                break;
+            case 2: snprintf(txt, sizeof(txt), "%s", rate); break;
+            case 3: snprintf(txt, sizeof(txt), "%s", bit_tag); break;
+            case 4: snprintf(txt, sizeof(txt), "%u%%", (unsigned)vol_pct); break;
+            case 5:
+                if (vis->temp_c > 0) snprintf(txt, sizeof(txt), "%dC", (int)vis->temp_c);
+                else snprintf(txt, sizeof(txt), "--C");
+                break;
+            case 6: snprintf(txt, sizeof(txt), "%.10s", (preset_name && preset_name[0]) ? preset_name : "FLAT"); break;
+            case 7: snprintf(txt, sizeof(txt), "%s", fname); break;
+            case 8: snprintf(txt, sizeof(txt), "%s", vis->sp_vol_log ? "LOG" : "STD"); break;
+            case 9: { /* Mini stereo VU bar (48px wide) */
+                int wl = ((int)vis->vu_l * 46) / 100;
+                int wr = ((int)vis->vu_r * 46) / 100;
+                int py = (int)wd->page * 8;
+                oled_fill_rect(st, (int)wx, py + 1, wl, 2, true);
+                oled_fill_rect(st, (int)wx, py + 5, wr, 2, true);
+                continue;
+            }
+            case 10: /* Now Playing marquee */
+                if (vis->now_playing && vis->now_playing[0] != '\0') {
+                    oled_draw_marquee_page(st, wd->page, wx, (int)(OLED_WIDTH - wx), vis->now_playing, vis->marquee_px);
+                }
+                continue;
+            case 11: snprintf(txt, sizeof(txt), "EQ:%s", (spf & 0x01u) ? "ON" : "OFF"); break;
+            case 12: snprintf(txt, sizeof(txt), "%s", mode_tag); break;
+            case 13: { /* Compact Signal Path pedal chain */
+                bool on6[6] = {
+                    (spf & 0x80u) != 0u,
+                    !is_dsd && ((spf & 0x01u) != 0u),
+                    !is_dsd && ((spf & 0x02u) != 0u),
+                    !is_dsd && ((spf & 0x04u) != 0u),
+                    !is_dsd && ((spf & 0x10u) != 0u),
+                    true
+                };
+                const char *short_l[6] = { "I", "E", "W", "C", "S", "D" };
+                int py = (int)wd->page * 8;
+                for (int k = 0; k < 6; ++k) {
+                    int bx = (int)wx + k * 12;
+                    if (bx + 10 > (int)OLED_WIDTH) break;
+                    if (on6[k]) {
+                        oled_fill_rect(st, bx, py, 9, 8, true);
+                    } else {
+                        oled_draw_rect(st, bx, py, 9, 8);
+                    }
+                    uint8_t g[5];
+                    get_glyph_5x7(short_l[k][0], g);
+                    for (int col = 0; col < 5; ++col) {
+                        uint8_t bits = g[col];
+                        for (int row = 0; row < 7; ++row) {
+                            if (bits & (1u << row)) {
+                                oled_px(st, bx + 2 + col, py + (row > 6 ? 6 : row), !on6[k]);
+                            }
+                        }
+                    }
+                    if (k < 5 && bx + 11 < (int)OLED_WIDTH) {
+                        oled_px(st, bx + 10, py + 3, true);
+                    }
+                }
+                continue;
+            }
+            default: continue;
+            }
+            if (txt[0] != '\0') {
+                if (big && wd->page <= 2u) {
+                    oled_draw_text_2x(st, (int)wx, (int)wd->page * 8, txt);
+                } else {
+                    oled_draw_text(st, wd->page, wx, txt);
+                }
+            }
+        }
+        return;
+    }
+
+    if (mode == OLED_MODE_SIGNAL_PATH) {
+        char hdr[40];
+        snprintf(hdr, sizeof(hdr), "%-14.14s %4u%%", fmt_full, (unsigned)vol_pct);
+        oled_draw_text(st, 0u, 2u, hdr);
+
+        /* Guitar-pedal mini chain: 6 blocks (18x12) + 5 arrows across 128 px exact */
+        uint8_t fl = vis ? vis->sp_flags : 0u;
+        bool is_on[6] = {
+            (fl & 0x80u) != 0u,                     /* IN streaming */
+            !is_dsd && ((fl & 0x01u) != 0u),        /* EQ */
+            !is_dsd && ((fl & 0x02u) != 0u),        /* WD width */
+            !is_dsd && ((fl & 0x04u) != 0u),        /* CF crossfeed */
+            !is_dsd && ((fl & 0x10u) != 0u),        /* SC soft clip */
+            true                                    /* DA DAC out */
+        };
+        static const char *const labels[6] = { "IN", "EQ", "WD", "CF", "SC", "DA" };
+        for (int i = 0; i < 6; ++i) {
+            int bx = i * 22;
+            if (is_on[i]) {
+                oled_fill_rect(st, bx, 10, 18, 12, true);
+            } else {
+                oled_draw_rect(st, bx, 10, 18, 12);
+            }
+            for (int c = 0; c < 2; ++c) {
+                uint8_t g[5];
+                get_glyph_5x7(labels[i][c], g);
+                for (int col = 0; col < 5; ++col) {
+                    uint8_t bits = g[col];
+                    for (int row = 0; row < 7; ++row) {
+                        if (bits & (1u << row)) {
+                            oled_px(st, bx + 3 + c * 6 + col, 12 + row, !is_on[i]);
+                        }
+                    }
+                }
+            }
+            if (i < 5) {
+                int ax = bx + 19;
+                oled_px(st, ax, 15, true);
+                oled_px(st, ax + 1, 16, true);
+                oled_px(st, ax, 17, true);
+            }
+        }
+
+        char sub[128];
+        const char *curve = (vis && vis->sp_vol_log) ? "LOG" : "STD";
+        const char *pn = (preset_name && preset_name[0]) ? preset_name : "FLAT";
+        const char *eq_s = (fl & 0x01u) ? "ON" : "OFF";
+        const char *wd_s = (fl & 0x02u) ? "ON" : "OFF";
+        const char *cf_s = (fl & 0x04u) ? "ON" : "OFF";
+        const char *ld_s = (fl & 0x08u) ? "ON" : "OFF";
+        const char *sc_s = (fl & 0x10u) ? "ON" : "OFF";
+        const char *ah_s = (fl & 0x20u) ? "ON" : "OFF";
+        if (vis && vis->temp_c > 0) {
+            snprintf(sub, sizeof(sub), "%s | %s | EQ:%s WD:%s CF:%s LD:%s SC:%s AH:%s | %s | %dC",
+                pn, fname, eq_s, wd_s, cf_s, ld_s, sc_s, ah_s, curve, (int)vis->temp_c);
+        } else {
+            snprintf(sub, sizeof(sub), "%s | %s | EQ:%s WD:%s CF:%s LD:%s SC:%s AH:%s | %s",
+                pn, fname, eq_s, wd_s, cf_s, ld_s, sc_s, ah_s, curve);
+        }
+        oled_draw_marquee_page(st, 3u, 0u, 128, sub, vis ? vis->marquee_px : 0u);
+        return;
+    }
+
+    if (mode == OLED_MODE_CUSTOM_ART) {
+        if (vis && vis->custom_art_frame) {
+            memcpy(st->fb, vis->custom_art_frame, OLED_ART_FRAME_BYTES);
+        } else {
+            oled_draw_text(st, 1u, 34u, "CUSTOM ART");
+            oled_draw_text(st, 2u, 25u, "UPLOAD IN APP");
         }
         return;
     }

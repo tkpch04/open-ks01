@@ -23,6 +23,10 @@ pub const CMD_GET_EXT_STATUS: u8 = 0x0E;
 pub const CMD_SET_EXT_DSP: u8 = 0x0F;
 pub const CMD_SET_SLOT_NAME: u8 = 0x10;
 pub const CMD_GET_LIVE_METERS: u8 = 0x11;
+pub const CMD_SET_CUSTOM_ART_CHUNK: u8 = 0x12;
+pub const CMD_COMMIT_CUSTOM_ART: u8 = 0x13;
+pub const CMD_SET_TIME: u8 = 0x14;
+pub const CMD_SET_WIDGETS: u8 = 0x15;
 pub const CMD_REBOOT_BOOTLOADER: u8 = 0x7F;
 
 #[derive(Debug, Clone)]
@@ -225,10 +229,11 @@ impl Ks01HidClient {
             let mfg = info.manufacturer_string().unwrap_or("").to_string();
             let prod = info.product_string().unwrap_or("").to_string();
             let hay = format!("{mfg} {prod}").to_ascii_lowercase();
-            let is_nxp_sdp = info.vendor_id() == 0x1FC9
-                && matches!(info.product_id(), 0x0130 | 0x0135);
+            let is_nxp_sdp =
+                info.vendor_id() == 0x1FC9 && matches!(info.product_id(), 0x0130 | 0x0135);
             let is_ks01_vid = info.vendor_id() == 0x20B1 && info.product_id() == 0x0008;
-            let is_openks01 = (is_ks01_vid || (info.vendor_id() == 0x1209 && info.product_id() == 0x4B53))
+            let is_openks01 = (is_ks01_vid
+                || (info.vendor_id() == 0x1209 && info.product_id() == 0x4B53))
                 && info.usage_page() == 0xFF00;
             let is_ks01 = is_nxp_sdp
                 || is_ks01_vid
@@ -250,14 +255,24 @@ impl Ks01HidClient {
                 is_nxp_sdp,
             });
         }
-        self.scanned_devices
-            .sort_by_key(|d| (!(d.is_ks01_candidate && d.usage_page == 0xFF00), !d.is_ks01_candidate, d.vid, d.pid));
+        self.scanned_devices.sort_by_key(|d| {
+            (
+                !(d.is_ks01_candidate && d.usage_page == 0xFF00),
+                !d.is_ks01_candidate,
+                d.vid,
+                d.pid,
+            )
+        });
     }
 
     pub fn connect_entry(&mut self, entry: &HidEntry) {
         self.stop_live_thread();
         let Some(api) = &self.api else { return };
-        let label = if entry.product.is_empty() { "HID" } else { &entry.product };
+        let label = if entry.product.is_empty() {
+            "HID"
+        } else {
+            &entry.product
+        };
         match api.open_path(&entry.path) {
             Ok(dev) => {
                 let dev_arc = Arc::new(Mutex::new(dev));
@@ -296,7 +311,8 @@ impl Ks01HidClient {
                 );
             }
             Err(e) => {
-                self.last_status = format!("Open failed ({:04X}:{:04X}): {e}", entry.vid, entry.pid);
+                self.last_status =
+                    format!("Open failed ({:04X}:{:04X}): {e}", entry.vid, entry.pid);
             }
         }
     }
@@ -352,7 +368,8 @@ impl Ks01HidClient {
                 match dev.write(&pkt) {
                     Ok(_) => self.last_status = format!("TX cmd 0x{:02X} OK", payload[0]),
                     Err(e) => {
-                        self.last_status = format!("Disconnected (TX 0x{:02X} err: {e})", payload[0]);
+                        self.last_status =
+                            format!("Disconnected (TX 0x{:02X} err: {e})", payload[0]);
                         failed = true;
                     }
                 }
@@ -419,7 +436,9 @@ impl Ks01HidClient {
         };
         let r = &resp[off..];
         let name_end = r[16..32].iter().position(|&b| b == 0).unwrap_or(16);
-        let active_slot_name = String::from_utf8_lossy(&r[16..16 + name_end]).trim().to_string();
+        let active_slot_name = String::from_utf8_lossy(&r[16..16 + name_end])
+            .trim()
+            .to_string();
         let has_dsp_load = (r[5] & 0x40) != 0 && n >= off + 36;
         let (dsp_load_avg_pct, dsp_load_peak_pct) = if has_dsp_load {
             let avg_pm = u16::from_le_bytes([r[32], r[33]]);
@@ -444,7 +463,11 @@ impl Ks01HidClient {
         } else {
             None
         };
-        let thermal_flags = if r[2] >= 49 && n >= off + 47 { r[46] } else { 0 };
+        let thermal_flags = if r[2] >= 49 && n >= off + 47 {
+            r[46]
+        } else {
+            0
+        };
         let bit_depth = if r[2] >= 51 && n >= off + 53 {
             match r[52] {
                 1 | 16 | 24 | 32 => r[52],
@@ -505,7 +528,14 @@ impl Ks01HidClient {
         self.send_packet(&p);
     }
 
-    pub fn set_dac_advanced(&mut self, filter_idx: u8, thd_c2: i16, thd_c3: i16, dpll_bw: u8, anti_standby: bool) {
+    pub fn set_dac_advanced(
+        &mut self,
+        filter_idx: u8,
+        thd_c2: i16,
+        thd_c3: i16,
+        dpll_bw: u8,
+        anti_standby: bool,
+    ) {
         let mut p = [0u8; 63];
         p[0] = CMD_SET_DAC_ADVANCED;
         p[1] = filter_idx;
@@ -516,7 +546,13 @@ impl Ks01HidClient {
         self.send_packet(&p);
     }
 
-    pub fn set_volume_cfg(&mut self, vol_mode: u8, max_vol_pct: u8, startup_vol_pct: u8, soft_ramp: bool) {
+    pub fn set_volume_cfg(
+        &mut self,
+        vol_mode: u8,
+        max_vol_pct: u8,
+        startup_vol_pct: u8,
+        soft_ramp: bool,
+    ) {
         let mut p = [0u8; 63];
         p[0] = CMD_SET_VOLUME_CFG;
         p[1] = vol_mode;
@@ -541,8 +577,93 @@ impl Ks01HidClient {
         p[2] = timeout_sec;
         p[3] = brightness;
         p[4] = u8::from(flip_180);
-        p[5] = mode.min(5);
+        p[5] = mode.min(8);
         p[6] = marquee_speed.min(4);
+        self.send_packet(&p);
+    }
+
+    pub fn upload_custom_art(
+        &mut self,
+        frames: &[[u8; 512]],
+        fps: u8,
+        screensaver_sec: u8,
+    ) -> Result<(), String> {
+        if frames.is_empty() || frames.len() > 15 {
+            return Err("Frame count must be 1..15".to_string());
+        }
+        for (fi, frame) in frames.iter().enumerate() {
+            for (ci, chunk) in frame.chunks(58).enumerate() {
+                let mut p = [0u8; 63];
+                p[0] = CMD_SET_CUSTOM_ART_CHUNK;
+                p[1] = fi as u8;
+                p[2] = ci as u8;
+                p[3] = chunk.len() as u8;
+                p[4..4 + chunk.len()].copy_from_slice(chunk);
+                self.send_packet(&p);
+            }
+        }
+        let mut commit = [0u8; 63];
+        commit[0] = CMD_COMMIT_CUSTOM_ART;
+        commit[1] = frames.len() as u8;
+        commit[2] = fps.clamp(1, 15);
+        commit[3] = screensaver_sec.min(120);
+        self.send_packet(&commit);
+        Ok(())
+    }
+
+    pub fn clear_custom_art(&mut self) {
+        let mut commit = [0u8; 63];
+        commit[0] = CMD_COMMIT_CUSTOM_ART;
+        commit[1] = 0;
+        commit[2] = 6;
+        self.send_packet(&commit);
+    }
+
+    pub fn set_time(&mut self, hour: u8, min: u8, sec: u8) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_TIME;
+        p[1] = hour.min(23);
+        p[2] = min.min(59);
+        p[3] = sec.min(59);
+        self.send_packet(&p);
+    }
+
+    pub fn set_time_now(&mut self) {
+        #[cfg(windows)]
+        {
+            #[repr(C)]
+            #[derive(Default)]
+            struct SystemTime {
+                year: u16,
+                month: u16,
+                dow: u16,
+                day: u16,
+                hour: u16,
+                min: u16,
+                sec: u16,
+                ms: u16,
+            }
+            extern "system" {
+                fn GetLocalTime(lp: *mut SystemTime);
+            }
+            let mut st = SystemTime::default();
+            unsafe { GetLocalTime(&mut st) };
+            self.set_time(st.hour as u8, st.min as u8, st.sec as u8);
+        }
+    }
+
+    pub fn set_widgets(&mut self, widgets: &[(u8, u8, u8, u8)]) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_WIDGETS;
+        let cnt = widgets.len().min(8);
+        p[1] = cnt as u8;
+        for (i, &(t, x, pg, fl)) in widgets.iter().take(8).enumerate() {
+            let off = 2 + i * 4;
+            p[off] = t.min(13);
+            p[off + 1] = x.min(127);
+            p[off + 2] = pg.min(3);
+            p[off + 3] = fl;
+        }
         self.send_packet(&p);
     }
 
@@ -613,7 +734,7 @@ impl Ks01HidClient {
             last_atten: r[40],
             overrun_count: u32::from_le_bytes([r[41], r[42], r[43], r[44]]),
             underrun_count: u32::from_le_bytes([r[45], r[46], r[47], r[48]]),
-            oled_mode: (r[51] & 0x0F).min(5),
+            oled_mode: (r[51] & 0x0F).min(8),
             oled_marquee_speed: ((r[51] >> 4) & 0x07).min(4),
             btn_map,
             auto_headroom,
@@ -634,7 +755,8 @@ impl Ks01HidClient {
         p[0] = CMD_SAVE_TO_FLASH;
         self.send_packet(&p);
         if self.device.is_none() {
-            self.last_status = "Saved in Demo Mode (connect OpenKS01 HID to seal & write flash)".to_string();
+            self.last_status =
+                "Saved in Demo Mode (connect OpenKS01 HID to seal & write flash)".to_string();
         }
     }
 

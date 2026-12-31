@@ -10,7 +10,7 @@ Open-source bare-metal firmware, Windows desktop control app, Android companion,
 
 Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/open-ks01/releases):
 
-- `open_ks01_v50.ekf` - Bare-metal firmware (**v50**)
+- `open_ks01_v58.ekf` - Bare-metal firmware (**v58**)
 - `open-ks01-app.exe` - Native Windows desktop control app + `.ekf` firmware flasher (works from stock KS01 and OpenKS01)
 - `open-ks01-companion.apk` - Signed release Android companion (`minSdk 26`, `targetSdk 35`)
 - `ekf-tool.exe` - CLI `.ekf` inspector, unpacker, and packer
@@ -19,9 +19,9 @@ Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/ope
 
 No disassembly and no separate stock updater tool needed:
 
-1. Download `open-ks01-app.exe` and `open_ks01_v50.ekf` from Releases.
+1. Download `open-ks01-app.exe` and `open_ks01_v58.ekf` from Releases.
 2. Plug your F.Audio KS01 into Windows over USB-C and launch `open-ks01-app.exe`.
-3. Open the **Firmware & USB** tab, browse for `open_ks01_v50.ekf`, click **Verify** to confirm the firmware version and CRC, and click **Flash Firmware**.
+3. Open the **Firmware & USB** tab, browse for `open_ks01_v58.ekf`, click **Verify** to confirm the firmware version and CRC, and click **Flash Firmware**.
    `open-ks01-app.exe` automatically switches the KS01 (stock or OpenKS01) into bootloader mode, flashes and verifies every 4 KB sector, and reboots into OpenKS01.
 
 ### Android Install Note (Play Protect)
@@ -34,8 +34,8 @@ adb install -r open-ks01-companion.apk
 
 ## Components
 
-- **`firmware/`** - Bare-metal C11 firmware (**v50**) for MIMXRT1052 + host unit test suite:
-  - Full UAC2 PCM `44.1 kHz - 768 kHz / 32-bit` + DoP DSD64/128/256 with DMA pre-buffer priming.
+- **`firmware/`** - Bare-metal C11 firmware (**v58**) for MIMXRT1052 + host unit test suite:
+  - Full UAC2 PCM `16 / 24 / 32-bit` (`44.1 kHz - 768 kHz`) + DoP DSD64/128/256 + Native DSD (verified up to DSD256 on Android UAPP/HiBy; Tidal Exclusive Mode verified on Windows) with DMA pre-buffer priming and idle `768 kHz` probe OLED hold.
   - 16-band Parametric EQ (Peak, LowShelf, HighShelf, LowPass, HighPass, Bypass; Stereo / L-only / R-only per band) with hybrid `f64` (`<= 600 Hz @ >= 88.2 kHz`) / native Cortex-M7 `f32` fast path, single-band parallel crossfade with update coalescing, 4-cycle C1 soft limiter, Auto-Headroom, L/R Balance, Stereo Width (M/S), ISO 226 Loudness, and Crossfeed.
   - `ES9038Q2M` full control: 7 digital filters, DPLL bandwidth, Sample-Rate Auto-Profile, THD C2/C3 compensation, Anti-Standby, perceptual volume ramp, Synced OS / Independent HW volume modes, and direct `CMD_SET_HW_VOLUME` (`0x0D`).
   - `SSD1306` 128x32 OLED: 6 display modes (`Dashboard`, `Stereo VU`, `16-Band Spectrum`, `PEQ Curve`, `Oscilloscope`, `Minimal`), on-device 2-button menu, Now Playing marquee (`0x0C`), live on-die `MIMXRT1052 TEMPMON` temperature readout, flip 180, brightness, timeout, and boot splash.

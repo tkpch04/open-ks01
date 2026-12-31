@@ -101,6 +101,7 @@ pub struct OpenKs01App {
     pub known_ks01_ids: HashSet<String>,
     pub safety_guard_active: bool,
     pub last_poll: Instant,
+    pub vol_hold_until: Option<Instant>,
 
     // Firmware flasher & status
     pub ekf_path: String,
@@ -146,6 +147,7 @@ pub struct OpenKs01App {
     pub force_quit: bool,
     pub backup_status: String,
     pub backup_ok: bool,
+    pub custom_art: crate::oled_art::CustomArtState,
 }
 
 impl OpenKs01App {
@@ -241,6 +243,7 @@ impl OpenKs01App {
             known_ks01_ids,
             safety_guard_active: false,
             last_poll: Instant::now(),
+            vol_hold_until: None,
             ekf_path: DEFAULT_EKF_PATH.to_string(),
             ekf_check_output: String::new(),
             flash_state: Arc::new(Mutex::new(FlashProgress::default())),
@@ -284,6 +287,7 @@ impl OpenKs01App {
             force_quit: false,
             backup_status: String::new(),
             backup_ok: true,
+            custom_art: crate::oled_art::CustomArtState::default(),
         };
         app.refresh_saved_presets();
         app.sync_from_device();
@@ -375,6 +379,7 @@ impl OpenKs01App {
 
     pub fn sync_from_device(&mut self) {
         if let Some(st) = self.hid.get_status() {
+            self.hid.set_time_now();
             self.peq_enabled = st.peq_enabled;
             self.dac_filter = st.dac_filter;
             self.vol_mode = st.vol_mode;
@@ -626,7 +631,17 @@ impl OpenKs01App {
         }
         self.last_poll = Instant::now();
         if let Ok(guard) = self.endpoints_shared.try_lock() {
-            self.endpoints = guard.clone();
+            let hold = self.vol_hold_until.map(|t| Instant::now() < t).unwrap_or(false);
+            let mut next = guard.clone();
+            if hold {
+                for ep in &mut next {
+                    if let Some(prev) = self.endpoints.iter().find(|p| p.id == ep.id) {
+                        ep.volume_pct = prev.volume_pct;
+                        ep.muted = prev.muted;
+                    }
+                }
+            }
+            self.endpoints = next;
         }
 
         let current_ks01: HashSet<String> = self
@@ -667,6 +682,7 @@ impl OpenKs01App {
             if self.last_reconnect_try.elapsed() >= Duration::from_secs(2) {
                 self.last_reconnect_try = Instant::now();
                 if let Some(st) = self.hid.get_status() {
+            self.hid.set_time_now();
                     self.usb_streaming = self
                         .prev_rx_frames
                         .map(|prev| st.usb_rx_frames != prev)
@@ -961,10 +977,17 @@ impl eframe::App for OpenKs01App {
                         ui.label(egui::RichText::new("Saved").color(crate::theme::dim()));
                     }
                     ui.separator();
-                    if let Some(lbl) = &self.hid.connected_label {
-                        ui.colored_label(ok_col(), format!("HID: {lbl}"));
+                    let (status_txt, status_col) = if let Some(lbl) = &self.hid.connected_label {
+                        (format!("HID: {lbl}"), ok_col())
                     } else {
-                        ui.colored_label(crate::theme::dim(), "Demo Mode");
+                        ("Demo Mode".to_string(), crate::theme::dim())
+                    };
+                    if ui.available_width() > 28.0 {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&status_txt).color(status_col))
+                                .truncate(),
+                        )
+                        .on_hover_text(&status_txt);
                     }
                 });
             });
@@ -980,7 +1003,12 @@ impl eframe::App for OpenKs01App {
                 if let Ok(np) = self.now_playing_shared.lock() {
                     if !np.is_empty() {
                         ui.separator();
-                        ui.label(egui::RichText::new(format!("Now Playing: {np}")).small().color(crate::theme::text()));
+                        let np_txt = format!("Now Playing: {np}");
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&np_txt).small().color(crate::theme::text()))
+                                .truncate(),
+                        )
+                        .on_hover_text(&np_txt);
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

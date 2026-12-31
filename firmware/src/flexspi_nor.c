@@ -138,8 +138,15 @@ static int flexspi_write_enable(void) {
     return flexspi_ip_cmd(0x06u, LUT_SEQ_CMD_ONLY, NULL, NULL, 0u);
 }
 
+static void (*g_nor_yield_cb)(void) = NULL;
+
+void flexspi_nor_set_yield_cb(void (*cb)(void)) {
+    g_nor_yield_cb = cb;
+}
+
 static int flexspi_wait_wip(void) {
     for (uint32_t t = 0; t < 200000u; ++t) {
+        if (g_nor_yield_cb) g_nor_yield_cb();
         uint8_t sr = 0u;
         if (flexspi_nor_read_sr(0u, &sr) != 0) return -1;
         if ((sr & 1u) == 0u) return 0;

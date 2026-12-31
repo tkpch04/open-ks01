@@ -251,7 +251,7 @@ class Ks01UsbHid(private val context: Context) {
         val tempC = r[26].toInt().coerceIn(0, 120)
         val volPct = (r[27].toInt() and 0xFF).coerceIn(0, 100)
         val lastAtten = r[40].toInt() and 0xFF
-        val oledMode = (r[51].toInt() and 0x0F).coerceIn(0, 5)
+        val oledMode = (r[51].toInt() and 0x0F).coerceIn(0, 8)
         val marquee = ((r[51].toInt() ushr 4) and 0x07).coerceIn(0, 4)
 
         val btnMap = intArrayOf(1, 4, 6, 2, 5, 3, 9, 10)
@@ -472,7 +472,7 @@ class Ks01UsbHid(private val context: Context) {
         p[2] = timeoutSec.coerceIn(0, 120).toByte()
         p[3] = brightness.coerceIn(10, 255).toByte()
         p[4] = if (flip180) 1 else 0
-        p[5] = mode.coerceIn(0, 5).toByte()
+        p[5] = mode.coerceIn(0, 8).toByte()
         p[6] = marqueeSpeed.coerceIn(0, 4).toByte()
         return sendAndAck(p)
     }
@@ -517,5 +517,72 @@ class Ks01UsbHid(private val context: Context) {
             p[1 + i] = if (c in 0x20..0x7E) c.toByte() else 0x20.toByte()
         }
         return sendReport(p)
+    }
+
+    @Synchronized
+    fun uploadCustomArt(frames: List<ByteArray>, fps: Int, screensaverSec: Int): Boolean {
+        if (frames.isEmpty() || frames.size > 15) return false
+        for (fi in frames.indices) {
+            val frame = frames[fi]
+            if (frame.size != 512) return false
+            var off = 0
+            var ci = 0
+            while (off < 512) {
+                val len = minOf(58, 512 - off)
+                val p = ByteArray(63)
+                p[0] = 0x12.toByte()
+                p[1] = fi.toByte()
+                p[2] = ci.toByte()
+                p[3] = len.toByte()
+                System.arraycopy(frame, off, p, 4, len)
+                if (!sendAndAck(p)) return false
+                off += len
+                ci++
+            }
+        }
+        val commit = ByteArray(63)
+        commit[0] = 0x13.toByte()
+        commit[1] = frames.size.toByte()
+        commit[2] = fps.coerceIn(1, 15).toByte()
+        commit[3] = screensaverSec.coerceIn(0, 120).toByte()
+        return sendAndAck(commit)
+    }
+
+    @Synchronized
+    fun clearCustomArt(): Boolean {
+        val commit = ByteArray(63)
+        commit[0] = 0x13.toByte()
+        commit[1] = 0
+        commit[2] = 6
+        commit[3] = 0
+        return sendAndAck(commit)
+    }
+
+    @Synchronized
+    fun setTimeNow(): Boolean {
+        val cal = java.util.Calendar.getInstance()
+        val p = ByteArray(63)
+        p[0] = 0x14.toByte()
+        p[1] = cal.get(java.util.Calendar.HOUR_OF_DAY).coerceIn(0, 23).toByte()
+        p[2] = cal.get(java.util.Calendar.MINUTE).coerceIn(0, 59).toByte()
+        p[3] = cal.get(java.util.Calendar.SECOND).coerceIn(0, 59).toByte()
+        return sendAndAck(p)
+    }
+
+    @Synchronized
+    internal fun setWidgets(widgets: List<WidgetSlot>): Boolean {
+        val p = ByteArray(63)
+        p[0] = 0x15.toByte()
+        val cnt = widgets.size.coerceAtMost(8)
+        p[1] = cnt.toByte()
+        for (i in 0 until cnt) {
+            val w = widgets[i]
+            val off = 2 + i * 4
+            p[off] = w.type.coerceIn(0, 13).toByte()
+            p[off + 1] = w.x.coerceIn(0, 127).toByte()
+            p[off + 2] = w.page.coerceIn(0, 3).toByte()
+            p[off + 3] = w.flags.toByte()
+        }
+        return sendAndAck(p)
     }
 }

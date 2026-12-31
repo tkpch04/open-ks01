@@ -220,6 +220,56 @@ class OledPreviewTile(
                     strokePaint.color = Palette.TEXT
                     canvas.drawPath(curvePath, strokePaint)
                 }
+                6 -> {
+                    fgPaint.textSize = h * 0.34f
+                    fgPaint.textAlign = Paint.Align.CENTER
+                    canvas.drawText("CUSTOM ART", w * 0.5f, h * 0.52f, fgPaint)
+                    dimPaint.textSize = h * 0.22f
+                    dimPaint.textAlign = Paint.Align.CENTER
+                    canvas.drawText("128x32  PIXEL ART (FW v57+)", w * 0.5f, h * 0.80f, dimPaint)
+                }
+                7 -> {
+                    fgPaint.textSize = h * 0.22f
+                    fgPaint.textAlign = Paint.Align.LEFT
+                    canvas.drawText("$modeTag $rate $bitTag", w * 0.03f, h * 0.22f, fgPaint)
+                    fgPaint.textAlign = Paint.Align.RIGHT
+                    canvas.drawText(volStr, w * 0.97f, h * 0.22f, fgPaint)
+                    val labels = arrayOf("IN", "EQ", "WD", "CF", "SC", "DA")
+                    val onArr = booleanArrayOf(true, !s.isDsd && s.peqEnabled, !s.isDsd, false, !s.isDsd, true)
+                    val bw = w * 0.135f
+                    val gap = w * 0.025f
+                    val xStart = w * 0.03f
+                    val y0 = h * 0.34f
+                    val y1 = h * 0.68f
+                    val invPaint = Paint(fgPaint).apply { color = Color.parseColor("#050505"); textAlign = Paint.Align.CENTER; textSize = h * 0.20f }
+                    val offPaint = Paint(dimPaint).apply { textAlign = Paint.Align.CENTER; textSize = h * 0.20f }
+                    val boxStroke = Paint(strokePaint).apply { strokeWidth = 1.5f; color = dimPaint.color }
+                    for (i in 0..5) {
+                        val bx = xStart + i * (bw + gap)
+                        if (onArr[i]) {
+                            canvas.drawRect(bx, y0, bx + bw, y1, fgPaint)
+                            canvas.drawText(labels[i], bx + bw / 2f, y0 + (y1 - y0) * 0.72f, invPaint)
+                        } else {
+                            canvas.drawRect(bx, y0, bx + bw, y1, boxStroke)
+                            canvas.drawText(labels[i], bx + bw / 2f, y0 + (y1 - y0) * 0.72f, offPaint)
+                        }
+                    }
+                    dimPaint.textSize = h * 0.19f
+                    dimPaint.textAlign = Paint.Align.LEFT
+                    canvas.drawText("${s.presetName.take(6).uppercase()} ${s.filterShort}", w * 0.03f, h * 0.94f, dimPaint)
+                }
+                8 -> {
+                    fgPaint.textSize = h * 0.42f
+                    fgPaint.textAlign = Paint.Align.LEFT
+                    canvas.drawText("12:34", w * 0.03f, h * 0.44f, fgPaint)
+                    fgPaint.textSize = h * 0.24f
+                    fgPaint.textAlign = Paint.Align.RIGHT
+                    canvas.drawText("$rate $bitTag", w * 0.97f, h * 0.26f, fgPaint)
+                    canvas.drawText("$volStr $tempStr", w * 0.97f, h * 0.54f, fgPaint)
+                    dimPaint.textSize = h * 0.22f
+                    dimPaint.textAlign = Paint.Align.LEFT
+                    canvas.drawText("CUSTOM WIDGETS  (FW v58+)", w * 0.03f, h * 0.92f, dimPaint)
+                }
                 else -> {
                     fgPaint.textSize = h * 0.50f
                     fgPaint.textAlign = Paint.Align.CENTER

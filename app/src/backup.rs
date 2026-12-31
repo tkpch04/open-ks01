@@ -94,7 +94,7 @@ fn serialize_settings(app: &OpenKs01App) -> String {
     s.push_str(&format!("oled_timeout_sec={}\n", app.oled_timeout_sec.min(120)));
     s.push_str(&format!("oled_brightness={}\n", app.oled_brightness.clamp(10, 255)));
     s.push_str(&format!("oled_flip_180={}\n", if app.oled_flip_180 { 1 } else { 0 }));
-    s.push_str(&format!("oled_mode={}\n", app.oled_mode.min(5)));
+    s.push_str(&format!("oled_mode={}\n", app.oled_mode.min(8)));
     s.push_str(&format!("oled_marquee_speed={}\n", app.oled_marquee_speed.min(4)));
     s.push_str(&format!("oled_now_playing_en={}\n", if app.oled_now_playing_en { 1 } else { 0 }));
     for i in 0..8 {
@@ -176,7 +176,7 @@ fn apply_settings_text(app: &mut OpenKs01App, txt: &str) -> Result<usize, String
             "oled_timeout_sec" => if let Ok(n) = v.parse::<u8>() { app.oled_timeout_sec = n.min(120); },
             "oled_brightness" => if let Ok(n) = v.parse::<u8>() { app.oled_brightness = n.clamp(10, 255); },
             "oled_flip_180" => app.oled_flip_180 = as_bool,
-            "oled_mode" => if let Ok(n) = v.parse::<u8>() { app.oled_mode = n.min(5); },
+            "oled_mode" => if let Ok(n) = v.parse::<u8>() { app.oled_mode = n.min(8); },
             "oled_marquee_speed" => if let Ok(n) = v.parse::<u8>() { app.oled_marquee_speed = n.min(4); },
             "oled_now_playing_en" => app.oled_now_playing_en = as_bool,
             "prefs.visible_bands" => if let Ok(n) = v.parse::<usize>() { if matches!(n, 3 | 5 | 7 | 10 | 16) { app.prefs.visible_bands = n; app.visible_bands = n; } },

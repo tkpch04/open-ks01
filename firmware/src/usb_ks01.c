@@ -608,13 +608,19 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
                 int32_t atten = -(int32_t)new_vol / 128;
                 if (atten < 0) atten = 0;
                 if (atten > 100) atten = 100;
+                bool log_curve = (g_dev->cfg.vol_mode & KS01_VOL_CURVE_LOG) != 0u;
                 uint8_t pct = ks01_atten_to_pct((uint8_t)atten);
                 if (pct > g_dev->cfg.max_vol_pct) {
                     pct = g_dev->cfg.max_vol_pct;
-                    atten = (int32_t)ks01_pct_to_atten(pct);
                 }
                 uint8_t new_pct = pct;
-                uint8_t unmuted_att = (atten >= 100) ? 0xFFu : (uint8_t)atten;
+                uint8_t unmuted_att = log_curve
+                                          ? ks01_pct_to_atten_curve(pct, true)
+                                          : ((atten >= 100) ? 0xFFu : (uint8_t)atten);
+                if (!log_curve && pct == g_dev->cfg.max_vol_pct) {
+                    uint8_t max_att = ks01_pct_to_atten(pct);
+                    if (unmuted_att < max_att) unmuted_att = max_att;
+                }
                 g_last_unmuted_atten = unmuted_att;
                 uint8_t new_atten = (g_uac_mute[0] || (g_uac_mute[1] && g_uac_mute[2]))
                                         ? 0xFFu

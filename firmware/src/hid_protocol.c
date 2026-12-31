@@ -500,6 +500,74 @@ int ks01_hid_handle_packet(
         wr_u32(&resp[2], dev->cfg.crc32);
         return 0;
 
+    case HID_CMD_SET_CUSTOM_ART_CHUNK: {
+        uint8_t frame = req[1];
+        uint8_t chunk = req[2];
+        uint8_t len   = req[3];
+        uint32_t off  = (uint32_t)chunk * 58u;
+        if (!dev->custom_art_buf || frame >= OLED_ART_MAX_FRAMES || len == 0u || len > 58u ||
+            (off + (uint32_t)len) > OLED_ART_FRAME_BYTES) {
+            resp[1] = 1u;
+            return -1;
+        }
+        memcpy(&dev->custom_art_buf[(uint32_t)frame * OLED_ART_FRAME_BYTES + off], &req[4], len);
+        return 0;
+    }
+
+    case HID_CMD_COMMIT_CUSTOM_ART: {
+        uint8_t count = req[1];
+        uint8_t fps   = req[2];
+        uint8_t ss    = req[3];
+        if (count > OLED_ART_MAX_FRAMES) {
+            resp[1] = 1u;
+            return -1;
+        }
+        if (fps < 1u) fps = 1u;
+        if (fps > 15u) fps = 15u;
+        if (ss > 120u) ss = 120u;
+        dev->custom_art_count = count;
+        dev->custom_art_fps = fps;
+        dev->custom_art_ss_sec = ss;
+        dev->save_art_requested = true;
+        dev->oled_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_SET_TIME: {
+        uint8_t h = req[1];
+        uint8_t m = req[2];
+        uint8_t s = req[3];
+        if (h >= 24u || m >= 60u || s >= 60u) {
+            resp[1] = 1u;
+            return -1;
+        }
+        dev->clock_synced = true;
+        dev->clock_base_sec = (uint32_t)h * 3600u + (uint32_t)m * 60u + (uint32_t)s;
+        dev->clock_sync_ms = ks01_millis();
+        dev->oled_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_SET_WIDGETS: {
+        uint8_t count = req[1];
+        if (count > OLED_MAX_WIDGETS) count = OLED_MAX_WIDGETS;
+        dev->widget_count = count;
+        for (uint8_t i = 0u; i < OLED_MAX_WIDGETS; ++i) {
+            size_t off = 2u + (size_t)i * 4u;
+            uint8_t t = req[off];
+            uint8_t x = req[off + 1u];
+            uint8_t pg = req[off + 2u];
+            uint8_t fl = req[off + 3u];
+            dev->widgets[i].type = (t <= 13u) ? t : 0u;
+            dev->widgets[i].x = (x < OLED_WIDTH) ? x : (OLED_WIDTH - 1u);
+            dev->widgets[i].page = (pg < OLED_PAGES) ? pg : (OLED_PAGES - 1u);
+            dev->widgets[i].flags = fl;
+        }
+        dev->save_widgets_requested = true;
+        dev->oled_dirty = true;
+        return 0;
+    }
+
     case HID_CMD_SWITCH_PRESET_SLOT: {
         if (req[1] >= KS01_PRESET_SLOTS) {
             resp[1] = 1u;

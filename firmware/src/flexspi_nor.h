@@ -17,6 +17,7 @@ int flexspi_nor_erase_sector_4k(uint32_t addr);
 int flexspi_nor_write_page(uint32_t addr, const uint8_t *data, uint32_t len);
 int flexspi_nor_write_4k(uint32_t addr, const uint8_t *data, uint32_t len);
 int flexspi_nor_read(uint32_t addr, uint8_t *out, uint32_t len);
+void flexspi_nor_set_yield_cb(void (*cb)(void));
 
 #ifdef OPENKS01_HOST_TEST
 void     flexspi_nor_mock_reset(void);

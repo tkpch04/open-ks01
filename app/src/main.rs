@@ -7,6 +7,7 @@ mod ekf;
 mod flasher;
 mod hid;
 mod media_win;
+mod oled_art;
 mod peq;
 mod rta;
 mod theme;

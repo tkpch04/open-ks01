@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 #define KS01_HID_PAYLOAD_LEN 63u
-#define KS01_FW_VERSION      53u
+#define KS01_FW_VERSION      58u
 #define KS01_VOL_CURVE_LOG   0x80u
 #define KS01_LEVEL_VALID     0x01u
 #define KS01_LEVEL_DSD       0x02u
@@ -48,6 +48,10 @@ typedef enum {
     HID_CMD_SET_EXT_DSP        = 0x0F,
     HID_CMD_SET_SLOT_NAME      = 0x10,
     HID_CMD_GET_LIVE_METERS    = 0x11,
+    HID_CMD_SET_CUSTOM_ART_CHUNK = 0x12,
+    HID_CMD_COMMIT_CUSTOM_ART  = 0x13,
+    HID_CMD_SET_TIME           = 0x14,
+    HID_CMD_SET_WIDGETS        = 0x15,
     HID_CMD_REBOOT_BOOTLOADER  = 0x7F
 } ks01_hid_cmd_t;
 
@@ -63,6 +67,17 @@ typedef struct {
     bool                 reboot_requested;
     bool                 flash_dirty;
     bool                 save_flash_requested;
+    bool                 save_art_requested;
+    bool                 save_widgets_requested;
+    bool                 clock_synced;
+    uint32_t             clock_base_sec;
+    uint32_t             clock_sync_ms;
+    oled_widget_t        widgets[OLED_MAX_WIDGETS];
+    uint8_t              widget_count;
+    uint8_t             *custom_art_buf;
+    uint8_t              custom_art_count;
+    uint8_t              custom_art_fps;
+    uint8_t              custom_art_ss_sec;
     bool                 oled_dirty;
     bool                 oled_cfg_dirty;
     bool                 dac_cfg_dirty;
