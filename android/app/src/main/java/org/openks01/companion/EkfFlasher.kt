@@ -215,14 +215,22 @@ internal object EkfFlasher {
 
         fun readReport(expectedId: Int, timeoutMs: Int): ByteArray {
             val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(300)
-            val buf = ByteArray(epIn.maxPacketSize.coerceAtLeast(64))
+            // HID Report ID 4 on NXP SDP is 1 + 64 = 65 bytes (exceeds epIn.maxPacketSize = 64).
+            val buf = ByteArray(maxOf(65, epIn.maxPacketSize))
+            var lastN = -999
+            var lastId = -1
             while (true) {
-                val n = conn.bulkTransfer(epIn, buf, buf.size, 250)
-                if (n > 0 && (buf[0].toInt() and 0xFF) == expectedId) {
-                    return buf.copyOfRange(1, n)
+                val n = conn.bulkTransfer(epIn, buf, buf.size, 350)
+                lastN = n
+                if (n > 0) {
+                    val id = buf[0].toInt() and 0xFF
+                    lastId = id
+                    if (id == expectedId) {
+                        return buf.copyOfRange(1, n)
+                    }
                 }
                 if (System.currentTimeMillis() >= deadline) {
-                    error("Timeout waiting for SDP Report ID $expectedId")
+                    error("Timeout waiting for SDP Report ID $expectedId (lastN=$lastN, lastId=$lastId, maxPkt=${epIn.maxPacketSize})")
                 }
             }
         }

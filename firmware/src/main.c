@@ -1174,17 +1174,20 @@ int main(void) {
         }
         if (!rate_hold && g_dev.last_atten != eff_target && (now - last_vol_ms) >= 6u) {
             last_vol_ms = now;
+            uint8_t next_atten;
             if (eff_target == 0xFFu) {
-                g_dev.last_atten = (g_dev.last_atten < 110u) ? (uint8_t)(g_dev.last_atten + 2u) : 0xFFu;
+                next_atten = (g_dev.last_atten < 110u) ? (uint8_t)(g_dev.last_atten + 2u) : 0xFFu;
             } else if (g_dev.last_atten == 0xFFu) {
-                g_dev.last_atten = (eff_target < 100u) ? 100u : eff_target;
+                next_atten = (eff_target < 100u) ? 100u : eff_target;
             } else if (g_dev.last_atten < eff_target) {
-                g_dev.last_atten++;
+                next_atten = (uint8_t)(g_dev.last_atten + 1u);
             } else {
-                g_dev.last_atten--;
+                next_atten = (uint8_t)(g_dev.last_atten - 1u);
             }
-            (void)es9038_set_volume_attenuation(&i2c, g_dev.last_atten);
-            peq_update_loudness_atten(&g_dev.peq, g_dev.last_atten);
+            if (es9038_set_volume_attenuation(&i2c, next_atten) == 0) {
+                g_dev.last_atten = next_atten;
+                peq_update_loudness_atten(&g_dev.peq, g_dev.last_atten);
+            }
         }
         if (therm_muted && !therm_amp_muted && g_dev.last_atten == 0xFFu) {
             therm_amp_muted = true;

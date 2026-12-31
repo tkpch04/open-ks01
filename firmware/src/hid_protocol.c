@@ -124,12 +124,33 @@ uint8_t ks01_atten_to_pct(uint8_t atten) {
     return (atten <= 100u) ? k_atten_to_win_pct[atten] : 0u;
 }
 
+/* Exact perceptual x^3 curve: dB = 60*log10(pct/100), 0.5 dB steps => atten = round(-120*log10(pct/100)), clamped 0..160 */
+static const uint8_t k_log_x3_atten[101] = {
+    0xFFu, 160u, 160u, 160u, 160u, 156u, 147u, 139u, 132u, 125u, 120u,
+    115u, 110u, 106u, 102u,  99u,  95u,  92u,  89u,  87u,  84u,
+     81u,  79u,  77u,  74u,  72u,  70u,  68u,  66u,  65u,  63u,
+     61u,  59u,  58u,  56u,  55u,  53u,  52u,  50u,  49u,  48u,
+     46u,  45u,  44u,  43u,  42u,  40u,  39u,  38u,  37u,  36u,
+     35u,  34u,  33u,  32u,  31u,  30u,  29u,  28u,  28u,  27u,
+     26u,  25u,  24u,  23u,  22u,  22u,  21u,  20u,  19u,  19u,
+     18u,  17u,  16u,  16u,  15u,  14u,  14u,  13u,  12u,  12u,
+     11u,  10u,  10u,   9u,   8u,   8u,   7u,   7u,   6u,   5u,
+      5u,   4u,   4u,   3u,   3u,   2u,   2u,   1u,   1u,   0u
+};
+
+static uint8_t atten_to_log_x3_pct(uint8_t atten) {
+    if (atten >= 160u) return 1u;
+    for (uint8_t p = 100u; p >= 1u; --p) {
+        if (k_log_x3_atten[p] >= atten) return p;
+    }
+    return 1u;
+}
+
 uint8_t ks01_pct_to_atten_curve(uint8_t pct, bool log_curve) {
     if (pct == 0u) return 0xFFu;
     if (pct >= 100u) return 0u;
     if (log_curve) {
-        /* Perceptual linear-in-dB curve: 1% = -79.5 dB, 50% = -40 dB (matches V25 80/160), 100% = 0 dB */
-        return (uint8_t)(((uint32_t)(100u - pct) * 160u + 50u) / 100u);
+        return k_log_x3_atten[pct];
     }
     for (uint8_t a = 0u; a <= 100u; ++a) {
         if (k_atten_to_win_pct[a] <= pct) return a;
@@ -459,7 +480,7 @@ int ks01_hid_handle_packet(
             /* Keep physical attenuation constant when switching curves to prevent sudden loudness jumps */
             uint8_t cur_att = ks01_pct_to_atten_curve(dev->current_vol_pct, old_log);
             uint8_t new_pct = new_log
-                ? ((cur_att >= 160u) ? 1u : (uint8_t)(100u - ((uint32_t)cur_att * 100u + 80u) / 160u))
+                ? atten_to_log_x3_pct(cur_att)
                 : ks01_atten_to_pct(cur_att);
             if (new_pct < 1u) new_pct = 1u;
             if (new_pct > dev->cfg.max_vol_pct) new_pct = dev->cfg.max_vol_pct;
