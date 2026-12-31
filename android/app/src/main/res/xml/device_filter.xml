@@ -4,4 +4,7 @@
     <usb-device vendor-id="4617" product-id="19283" />
     <!-- Stock KS01 VID/PID (20B1:0008) -->
     <usb-device vendor-id="8369" product-id="8" />
+    <!-- NXP SDP Bootloader (1FC9:0130 / 1FC9:0135) -->
+    <usb-device vendor-id="8137" product-id="304" />
+    <usb-device vendor-id="8137" product-id="309" />
 </resources>

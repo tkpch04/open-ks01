@@ -1074,10 +1074,40 @@ class MainActivity : AppCompatActivity() {
         Ks01Service.usbExec.execute { hid.setPreampDsp(pre, en, bal, sc, ah, xf) }
     }
 
+    private val pendingBands = java.util.concurrent.ConcurrentHashMap<Int, PeqBand>()
+    private val bandDrainScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
     internal fun sendBandAsync(idx: Int, band: PeqBand) {
         markDirty()
-        val snap = band.copy()
-        Ks01Service.usbExec.execute { hid.setPeqBand(idx, snap) }
+        pendingBands[idx] = band.copy()
+        if (bandDrainScheduled.compareAndSet(false, true)) {
+            Ks01Service.usbExec.execute {
+                try {
+                    while (pendingBands.isNotEmpty()) {
+                        val keys = pendingBands.keys.toList()
+                        for (k in keys) {
+                            val b = pendingBands.remove(k) ?: continue
+                            hid.setPeqBand(k, b)
+                        }
+                    }
+                } finally {
+                    bandDrainScheduled.set(false)
+                    if (pendingBands.isNotEmpty() && bandDrainScheduled.compareAndSet(false, true)) {
+                        Ks01Service.usbExec.execute {
+                            try {
+                                val keys = pendingBands.keys.toList()
+                                for (k in keys) {
+                                    val b = pendingBands.remove(k) ?: continue
+                                    hid.setPeqBand(k, b)
+                                }
+                            } finally {
+                                bandDrainScheduled.set(false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     internal fun sendDacAsync() {
@@ -1105,5 +1135,24 @@ class MainActivity : AppCompatActivity() {
         val w = stereoWidthPct; val l = loudnessPct; val pe = rateProfileEn
         val pf = profFilter.copyOf(); val pd = profDpll.copyOf()
         Ks01Service.usbExec.execute { hid.setExtDsp(w, l, pe, pf, pd) }
+    }
+
+    internal fun pickEkfToFlash() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, 4201)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 4201 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            EkfFlasher.startFlashDialog(this, uri)
+        }
     }
 }

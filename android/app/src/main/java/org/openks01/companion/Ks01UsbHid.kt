@@ -168,6 +168,16 @@ class Ks01UsbHid(private val context: Context) {
     }
 
     @Synchronized
+    fun rebootToBootloader(): Boolean {
+        val p = ByteArray(63)
+        p[0] = 0x7F.toByte()
+        p[1] = 0xDE.toByte()
+        p[2] = 0xAD.toByte()
+        p[3] = 0xBE.toByte()
+        p[4] = 0xEF.toByte()
+        return sendReport(p)
+    }
+
     fun disconnect() {
         try {
             hidInterface?.let { connection?.releaseInterface(it) }

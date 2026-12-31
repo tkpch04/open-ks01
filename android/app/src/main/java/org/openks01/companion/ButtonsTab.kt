@@ -203,6 +203,11 @@ internal fun MainActivity.renderButtonsTab() {
     })
     tabContent.addView(makeHairline())
 
+    tabContent.addView(makeValueRow("Flash Firmware (.ekf)", "USB OTG", accentValue = true) {
+        pickEkfToFlash()
+    })
+    tabContent.addView(makeHairline())
+
     tabContent.addView(makeValueRow("Check for Updates", "v${Updater.currentVersion(this)}", accentValue = true) {
         Updater.checkInBackground(this, manual = true)
     })

@@ -73,6 +73,8 @@ class Ks01Service : Service() {
     private lateinit var nm: NotificationManager
     private lateinit var am: AudioManager
     @Volatile private var wasConnected = false
+    @Volatile private var lastNotifKey = ""
+    @Volatile private var lastTempNotifMs = 0L
     @Volatile private var lastOsPct = -1
     @Volatile private var lastOsMuted = false
 
@@ -328,6 +330,9 @@ class Ks01Service : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setSortKey("z_openks01")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(0, "Vol -", actIntent(ACT_VOL_DN, 1))
             .addAction(0, "Vol +", actIntent(ACT_VOL_UP, 2))
             .addAction(0, "Preset", actIntent(ACT_NEXT_SLOT, 3))
@@ -337,6 +342,16 @@ class Ks01Service : Service() {
 
     fun updateNotification() {
         try {
+            val st = latestStatus
+            val ext = MediaBridgeService.current
+            val baseKey = "${st?.isDsd}|${st?.sampleRateHz}|${st?.volPct}|${st?.isMuted}|${st?.activeSlot}|${ext?.isPlaying}|${ext?.oledString()}"
+            val fullKey = "$baseKey|${st?.tempC}"
+            if (fullKey == lastNotifKey) return
+            val now = android.os.SystemClock.elapsedRealtime()
+            val prevBase = lastNotifKey.substringBeforeLast('|')
+            if (baseKey == prevBase && now - lastTempNotifMs < 15_000L) return
+            lastNotifKey = fullKey
+            lastTempNotifMs = now
             nm.notify(NOTIF_ID, buildNotification())
         } catch (_: Exception) {
         }

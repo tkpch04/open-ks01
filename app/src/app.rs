@@ -180,7 +180,7 @@ impl OpenKs01App {
                     *guard = txt;
                 }
             }
-            std::thread::sleep(Duration::from_millis(1200));
+            std::thread::sleep(Duration::from_millis(500));
         });
 
         let prefs = AppPrefs::load();

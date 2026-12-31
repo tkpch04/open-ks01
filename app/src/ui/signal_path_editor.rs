@@ -692,6 +692,7 @@ fn show_os_output_editor(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                     if precision_slider_ex(ui, &mut vol, 0.0..=hi, def_v, 1.0, 240.0, 2.5, false, vol_opts, |v| format!("{v:.0}%")).changed() {
                         ep.volume_pct = vol.clamp(0.0, hi);
                         let _ = set_endpoint_volume(&ep.id, ep.volume_pct);
+                        app.vol_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));
                     }
                     let mute_btn = egui::Button::new(
                         egui::RichText::new(if ep.muted { "Muted" } else { "Mute" })
@@ -701,6 +702,7 @@ fn show_os_output_editor(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                     if ui.add(mute_btn).clicked() {
                         ep.muted = !ep.muted;
                         let _ = set_endpoint_mute(&ep.id, ep.muted);
+                        app.vol_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));
                     }
                 });
                 ui.add_space(6.0);

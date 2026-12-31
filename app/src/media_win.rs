@@ -1,12 +1,28 @@
 #[cfg(windows)]
 pub fn get_now_playing_text() -> Option<String> {
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+    use windows::Media::Control::{
+        GlobalSystemMediaTransportControlsSessionManager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+    };
 
     let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .ok()?
         .get()
         .ok()?;
-    let session = mgr.GetCurrentSession().ok()?;
+    let mut chosen = None;
+    if let Ok(sessions) = mgr.GetSessions() {
+        for s in sessions {
+            if let Ok(pb) = s.GetPlaybackInfo() {
+                if let Ok(st) = pb.PlaybackStatus() {
+                    if st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
+                        chosen = Some(s);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let session = chosen.or_else(|| mgr.GetCurrentSession().ok())?;
     let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
     let title = props.Title().ok()?.to_string();
     let artist = props.Artist().ok().map(|s| s.to_string()).unwrap_or_default();

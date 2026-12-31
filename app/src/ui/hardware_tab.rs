@@ -46,6 +46,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     let show_all = app.show_all_audio_devices;
     let mut shown = 0usize;
 
+    let mut vol_touched = false;
     for ep in &mut app.endpoints {
         if !show_all && !ep.is_ks01 {
             continue;
@@ -72,10 +73,12 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 if precision_slider(ui, &mut vol, 0.0..=hi, def_v, 1.0, sw, 2.5, false, |v| format!("{v:.0}%")).changed() {
                     ep.volume_pct = vol;
                     let _ = set_endpoint_volume(&ep.id, vol);
+                    vol_touched = true;
                 }
                 if ui.button(if ep.muted { "Unmute" } else { "Mute" }).clicked() {
                     ep.muted = !ep.muted;
                     let _ = set_endpoint_mute(&ep.id, ep.muted);
+                    vol_touched = true;
                 }
                 if ep.muted {
                     ui.colored_label(danger_on_surface(), "MUTED");
@@ -83,6 +86,9 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             });
         });
         ui.add_space(4.0);
+    }
+    if vol_touched {
+        app.vol_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));
     }
     if shown == 0 {
         ui.colored_label(
