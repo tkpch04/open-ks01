@@ -157,7 +157,8 @@ internal object EkfFlasher {
             ctx.registerReceiver(rx, filter)
         }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-        val pi = PendingIntent.getBroadcast(ctx, 0, Intent(ACTION_USB_PERM), flags)
+        val permIntent = Intent(ACTION_USB_PERM).setPackage(ctx.packageName)
+        val pi = PendingIntent.getBroadcast(ctx, 0, permIntent, flags)
         mgr.requestPermission(dev, pi)
         latch.await(20, TimeUnit.SECONDS)
         try { ctx.unregisterReceiver(rx) } catch (_: Exception) {}
