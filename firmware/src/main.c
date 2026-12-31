@@ -1207,6 +1207,7 @@ int main(void) {
             g_dev.oled_cfg_dirty = false;
             bool woke = g_dev.oled_sleeping;
             g_dev.oled_sleeping = false;
+            g_dev.last_ui_activity_ms = now;
             if (woke || g_dev.cfg.oled_enabled != s_last_power) {
                 if (oled_set_power(&g_dev.oled, &i2c, g_dev.cfg.oled_enabled != 0u) == 0) {
                     s_last_power = g_dev.cfg.oled_enabled;
@@ -1384,9 +1385,16 @@ int main(void) {
                 oled_flush_idx = 0u;
             }
         } else if (!in_splash && g_dev.oled_dirty && g_dev.cfg.oled_enabled && g_dev.oled_sleeping) {
-            g_dev.oled_sleeping = false;
-            s_prev_valid = false;
-            (void)oled_set_power(&g_dev.oled, &i2c, true);
+            bool timed_out = (g_dev.cfg.oled_timeout_sec > 0u) &&
+                             ((now - g_dev.last_ui_activity_ms) >= (uint32_t)g_dev.cfg.oled_timeout_sec * 1000u);
+            if (timed_out) {
+                /* Ignore background dirty ticks (clock/marquee/art) while idle timeout holds the OLED asleep */
+                g_dev.oled_dirty = false;
+            } else {
+                g_dev.oled_sleeping = false;
+                s_prev_valid = false;
+                (void)oled_set_power(&g_dev.oled, &i2c, true);
+            }
         }
 
         /* Advance 1 micro-slice (~2 us) of dual-band DTCM HID RTA FFT when host polls it */

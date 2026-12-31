@@ -34,8 +34,9 @@ mod imp {
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
         DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
         GetMessageW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
-        SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage, CREATESTRUCTW,
-        GWLP_USERDATA, HICON, HWND_MESSAGE, ICONINFO, IDI_APPLICATION, MF_STRING, MSG, SW_RESTORE,
+        SetForegroundWindow, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, CREATESTRUCTW,
+        GWLP_USERDATA, HICON, HWND_MESSAGE, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDI_APPLICATION, MF_STRING, MSG,
+        SET_WINDOW_POS_FLAGS, SW_RESTORE,
         SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_CLOSE, WM_COMMAND, WM_DESTROY,
         WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_RBUTTONUP, WM_USER, WNDCLASSW,
     };
@@ -98,6 +99,9 @@ mod imp {
                 if !hwnd.0.is_null() {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let flags = SET_WINDOW_POS_FLAGS(0x0001 | 0x0002 | 0x0040); // SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                    let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
                     let _ = SetForegroundWindow(hwnd);
                 }
             }

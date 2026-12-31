@@ -673,12 +673,16 @@ impl OpenKs01App {
                 self.last_reconnect_try = Instant::now();
                 if self.hid.try_auto_reconnect() {
                     self.sync_from_device();
-                    if self.prefs.auto_open_on_connect && self.hidden_to_tray {
-                        self.hidden_to_tray = false;
-                        crate::tray_win::show_main_window();
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    if self.prefs.auto_open_on_connect {
+                        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+                        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+                        if self.hidden_to_tray || minimized || !focused {
+                            self.hidden_to_tray = false;
+                            crate::tray_win::show_main_window();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        }
                     }
                 }
             }
