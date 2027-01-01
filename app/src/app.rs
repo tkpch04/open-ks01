@@ -138,6 +138,9 @@ pub struct OpenKs01App {
     pub flash_state: Arc<Mutex<FlashProgress>>,
     pub export_notice: String,
     pub now_playing_shared: Arc<Mutex<String>>,
+    pub now_playing_ctx: Arc<Mutex<Option<egui::Context>>>,
+    pub now_playing_dev: Arc<Mutex<Option<Arc<Mutex<hidapi::HidDevice>>>>>,
+    pub now_playing_en_flag: Arc<std::sync::atomic::AtomicBool>,
     pub last_sent_now_playing: String,
     pub oled_now_playing_en: bool,
     pub did_auto_size: bool,
@@ -199,15 +202,43 @@ impl OpenKs01App {
             .collect();
 
         let now_playing_shared = Arc::new(Mutex::new(String::new()));
+        let now_playing_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+        let now_playing_dev: Arc<Mutex<Option<Arc<Mutex<hidapi::HidDevice>>>>> = Arc::new(Mutex::new(None));
+        let now_playing_en_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let bg_np = Arc::clone(&now_playing_shared);
-        std::thread::spawn(move || loop {
-            let txt = media_win::get_now_playing_text().unwrap_or_default();
-            if let Ok(mut guard) = bg_np.lock() {
-                if *guard != txt {
-                    *guard = txt;
+        let bg_ctx = Arc::clone(&now_playing_ctx);
+        let bg_dev = Arc::clone(&now_playing_dev);
+        let bg_en = Arc::clone(&now_playing_en_flag);
+        std::thread::spawn(move || {
+            let mut last_pushed = String::from("\x01");
+            loop {
+                let txt = media_win::get_now_playing_text().unwrap_or_default();
+                let mut changed = false;
+                if let Ok(mut guard) = bg_np.lock() {
+                    if *guard != txt {
+                        *guard = txt.clone();
+                        changed = true;
+                    }
                 }
+                let en = bg_en.load(std::sync::atomic::Ordering::Relaxed);
+                let target = if en { txt } else { String::new() };
+                if target != last_pushed {
+                    let dev_opt = bg_dev.lock().ok().and_then(|g| g.clone());
+                    if let Some(ref dev_arc) = dev_opt {
+                        if Ks01HidClient::send_now_playing_raw(dev_arc, &target) {
+                            last_pushed = target;
+                        }
+                    }
+                }
+                if changed {
+                    if let Ok(c) = bg_ctx.lock() {
+                        if let Some(ref ctx) = *c {
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(500));
             }
-            std::thread::sleep(Duration::from_millis(500));
         });
 
         let prefs = AppPrefs::load();
@@ -307,6 +338,9 @@ impl OpenKs01App {
             flash_state: Arc::new(Mutex::new(FlashProgress::default())),
             export_notice: String::new(),
             now_playing_shared,
+            now_playing_ctx,
+            now_playing_dev,
+            now_playing_en_flag,
             last_sent_now_playing: String::from("\x01"),
             oled_now_playing_en: true,
             did_auto_size: false,
@@ -903,6 +937,16 @@ impl OpenKs01App {
 
 impl eframe::App for OpenKs01App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Ok(mut slot) = self.now_playing_ctx.lock() {
+            if slot.is_none() {
+                *slot = Some(ctx.clone());
+            }
+        }
+        self.now_playing_en_flag
+            .store(self.oled_now_playing_en, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut d) = self.now_playing_dev.lock() {
+            *d = self.hid.device_handle();
+        }
         if let Ok(mut slot) = self.tray_action.lock() {
             if let Some(act) = slot.take() {
                 match act {

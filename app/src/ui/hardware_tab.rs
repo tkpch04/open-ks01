@@ -47,6 +47,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     let mut shown = 0usize;
 
     let indep_hw = (app.vol_mode & 0x01) != 0;
+    let hw_snapshot = app.hw_status.as_ref().map(|s| (s.vol_pct, s.is_muted));
     let mut hw_vol_set: Option<(u8, u8)> = None;
     let mut vol_touched = false;
     for ep in &mut app.endpoints {
@@ -67,30 +68,40 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let mut vol = ep.volume_pct.round();
+                let use_hw = indep_hw && ep.is_ks01;
+                let (mut vol, is_muted) = if use_hw {
+                    if let Some((hv, hm)) = hw_snapshot {
+                        (hv as f32, hm)
+                    } else {
+                        (ep.volume_pct.round(), ep.muted)
+                    }
+                } else {
+                    (ep.volume_pct.round(), ep.muted)
+                };
                 let hi = if guard_on && ep.is_ks01 { max_cap } else { 100.0 };
                 let def_v = (app.startup_vol_pct as f32).clamp(0.0, hi);
-                ui.label(egui::RichText::new("Volume").color(crate::theme::dim_on_surface()));
+                ui.label(egui::RichText::new(if use_hw { "HW Volume" } else { "Volume" }).color(crate::theme::dim_on_surface()));
                 let sw = (ui.available_width() - 180.0).clamp(160.0, 520.0);
                 if precision_slider(ui, &mut vol, 0.0..=hi, def_v, 1.0, sw, 2.5, false, |v| format!("{v:.0}%")).changed() {
-                    ep.volume_pct = vol;
-                    if indep_hw && ep.is_ks01 {
+                    if use_hw {
                         hw_vol_set = Some((vol.round().clamp(0.0, 100.0) as u8, 2));
                     } else {
+                        ep.volume_pct = vol;
                         let _ = set_endpoint_volume(&ep.id, vol);
                     }
                     vol_touched = true;
                 }
-                if ui.button(if ep.muted { "Unmute" } else { "Mute" }).clicked() {
-                    ep.muted = !ep.muted;
-                    if indep_hw && ep.is_ks01 {
-                        hw_vol_set = Some((ep.volume_pct.round().clamp(0.0, 100.0) as u8, u8::from(ep.muted)));
+                if ui.button(if is_muted { "Unmute" } else { "Mute" }).clicked() {
+                    let next_muted = !is_muted;
+                    if use_hw {
+                        hw_vol_set = Some((vol.round().clamp(0.0, 100.0) as u8, u8::from(next_muted)));
                     } else {
-                        let _ = set_endpoint_mute(&ep.id, ep.muted);
+                        ep.muted = next_muted;
+                        let _ = set_endpoint_mute(&ep.id, next_muted);
                     }
                     vol_touched = true;
                 }
-                if ep.muted {
+                if is_muted {
                     ui.colored_label(danger_on_surface(), "MUTED");
                 }
             });
@@ -99,6 +110,12 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     }
     if let Some((v, m)) = hw_vol_set {
         app.hid.set_hw_volume(v, m);
+        if let Some(ref mut st) = app.hw_status {
+            st.vol_pct = v;
+            if m <= 1 {
+                st.is_muted = m == 1;
+            }
+        }
     }
     if vol_touched {
         app.vol_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));

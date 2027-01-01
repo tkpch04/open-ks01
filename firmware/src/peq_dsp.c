@@ -1067,6 +1067,33 @@ static void peq_process_core_chunk(peq_engine_t *peq, float *interleaved, size_t
     }
 }
 
+static inline float fast_lin_to_db(float x) {
+    if (x <= 1e-6f) return -120.0f;
+    union { float f; uint32_t u; } v = { x };
+    int32_t exp = (int32_t)((v.u >> 23) & 0xFFu) - 127;
+    v.u = (v.u & 0x007FFFFFu) | 0x3F800000u; /* mantissa in [1, 2) */
+    float m = v.f - 1.0f;
+    /* Degree-3 approx for log2(1 + m) on [0, 1) */
+    float lg2 = m * (1.44269504f + m * (-0.72134752f + m * 0.27865248f));
+    return ((float)exp + lg2) * 6.02059991f;
+}
+
+static inline float fast_db_to_lin(float db) {
+    if (db <= -120.0f) return 0.0f;
+    if (db >= 40.0f) db = 40.0f;
+    float p = db * 0.1660964047f; /* db / (20 * log10(2)) */
+    int32_t i = (int32_t)p;
+    if (p < (float)i) --i;
+    float f = p - (float)i; /* fractional part in [0, 1) */
+    /* Degree-3 approx for 2^f on [0, 1) */
+    float mant = 1.0f + f * (0.69314718f + f * (0.24022651f + f * 0.06662631f));
+    union { uint32_t u; float f; } s;
+    int32_t e = i + 127;
+    if (e <= 0) return 0.0f;
+    s.u = (uint32_t)e << 23;
+    return mant * s.f;
+}
+
 /* Persistent post-FX chain: Mono-Maker -> Polarity -> Micro Delay -> Analog Color -> Dynamic EQ -> Compressor.
  * Runs ONCE on the crossfaded output so PEQ on/off or slot switch NEVER drops, doubles, or comb-filters it. */
 #if defined(__GNUC__) && !defined(__clang__)
@@ -1205,6 +1232,8 @@ static void peq_process_post_fx_chunk(peq_engine_t *peq, float *interleaved, siz
         float env = peq->deess_env_db;
         float gr_pk = peq->deess_gr_peak_db;
         float mix = peq->deess_mix;
+        const float de_atk = smooth_coeff_ms(peq->sample_rate_hz, 1.5f);
+        const float de_rel = smooth_coeff_ms(peq->sample_rate_hz, 22.0f);
         for (size_t n = 0; n < frames; ++n) {
             mix += sc_med * (de_tgt - mix);
             float l = interleaved[n * 2u];
@@ -1218,12 +1247,12 @@ static void peq_process_post_fx_chunk(peq_engine_t *peq, float *interleaved, siz
             float al = (bpl < 0.0f) ? -bpl : bpl;
             float ar = (bpr < 0.0f) ? -bpr : bpr;
             float det = (al > ar) ? al : ar;
-            float in_db = (det > 1e-6f) ? (20.0f * log10f(det)) : -120.0f;
+            float in_db = fast_lin_to_db(det);
             float over = in_db - thresh;
             float tgt = (over > 0.0f) ? ((over < max_cut) ? over : max_cut) : 0.0f;
-            env += (tgt > env ? 0.015f : 0.001f) * (tgt - env);
+            env += (tgt > env ? de_atk : de_rel) * (tgt - env);
             if (de_tgt > 0.0f && env > gr_pk) gr_pk = env;
-            float cut_amt = (1.0f - powf(10.0f, -env * 0.05f)) * mix;
+            float cut_amt = (1.0f - fast_db_to_lin(-env)) * mix;
             interleaved[n * 2u]      = l - bpl * cut_amt;
             interleaved[n * 2u + 1u] = r - bpr * cut_amt;
         }
@@ -1251,6 +1280,7 @@ static void peq_process_post_fx_chunk(peq_engine_t *peq, float *interleaved, siz
         float makeup = peq->comp_makeup_cur;
         float mix = peq->comp_mix;
 
+        const float inv_2knee = (knee > 0.01f) ? (1.0f / (2.0f * knee)) : 0.0f;
         for (size_t n = 0; n < frames; ++n) {
             mix += sc_med * (cmp_tgt - mix);
             makeup += sc_med * (makeup_tgt - makeup);
@@ -1259,19 +1289,19 @@ static void peq_process_post_fx_chunk(peq_engine_t *peq, float *interleaved, siz
             float al = (l < 0.0f) ? -l : l;
             float ar = (r < 0.0f) ? -r : r;
             float det = (al > ar) ? al : ar;
-            float in_db = (det > 1e-6f) ? (20.0f * log10f(det)) : -120.0f;
+            float in_db = fast_lin_to_db(det);
             float over = in_db - thresh;
             float gr_tgt = 0.0f;
-            if (knee > 0.01f && over > -half_knee && over < half_knee) {
+            if (inv_2knee > 0.0f && over > -half_knee && over < half_knee) {
                 float x = over + half_knee;
-                gr_tgt = slope * (x * x) / (2.0f * knee);
+                gr_tgt = slope * (x * x) * inv_2knee;
             } else if (over >= half_knee) {
                 gr_tgt = over * slope;
             }
             if (gr_tgt > env) env += atk * (gr_tgt - env);
             else env += rel * (gr_tgt - env);
             if (cmp_tgt > 0.0f && env > gr_pk) gr_pk = env;
-            float g = powf(10.0f, -env * 0.05f) * makeup;
+            float g = fast_db_to_lin(-env) * makeup;
             float gm = 1.0f + (g - 1.0f) * mix;
             float yl = l * gm;
             float yr = r * gm;

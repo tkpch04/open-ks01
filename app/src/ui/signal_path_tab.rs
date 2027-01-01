@@ -1194,7 +1194,17 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 } else {
                     "Windows format: unknown".to_string()
                 };
-                let v = if ep.muted {
+                let v = if (app.vol_mode & 0x01) != 0 {
+                    if let Some(ref st) = hw {
+                        if st.is_muted {
+                            "Muted".to_string()
+                        } else {
+                            format!("HW {}% | AVSG {}", st.vol_pct, if app.safety_guard_active { "On" } else { "Off" })
+                        }
+                    } else {
+                        "HW vol: unknown".to_string()
+                    }
+                } else if ep.muted {
                     "Muted".to_string()
                 } else {
                     format!("Vol {:.0}% | AVSG {}", ep.volume_pct.round(), if app.safety_guard_active { "On" } else { "Off" })
@@ -1760,11 +1770,22 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             }
             p.rect_filled(r_out, Rounding::same(2.0), surf_col);
             p.rect_stroke(r_out, Rounding::same(2.0), Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { acc_col } else { line_col }));
-            let muted = ep.as_ref().map(|e| e.muted).unwrap_or(false)
-                || hw.as_ref().map(|s| s.last_atten == 0xFF).unwrap_or(false);
-            let vol_mode_lbl = if app.vol_mode == 1 { "Independent HW" } else { "Synced OS Volume" };
+            let indep_hw = (app.vol_mode & 0x01) != 0;
+            let muted = if indep_hw {
+                hw.as_ref().map(|s| s.is_muted || s.last_atten == 0xFF).unwrap_or(false)
+            } else {
+                ep.as_ref().map(|e| e.muted).unwrap_or(false)
+                    || hw.as_ref().map(|s| s.last_atten == 0xFF).unwrap_or(false)
+            };
+            let vol_mode_lbl = if indep_hw { "Independent HW" } else { "Synced OS Volume" };
             let vol_str = if muted {
                 "Muted".to_string()
+            } else if indep_hw {
+                if let Some(ref st) = hw {
+                    format!("{vol_mode_lbl} ({}%)", st.vol_pct)
+                } else {
+                    format!("{vol_mode_lbl} (vol: unknown)")
+                }
             } else if let Some(ref ep) = ep {
                 format!("{vol_mode_lbl} ({:.0}%)", ep.volume_pct.round())
             } else {

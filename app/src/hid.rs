@@ -1001,6 +1001,23 @@ impl Ks01HidClient {
         }
     }
 
+    pub fn device_handle(&self) -> Option<Arc<Mutex<HidDevice>>> {
+        self.device.clone()
+    }
+
+    pub fn send_now_playing_raw(dev_arc: &Arc<Mutex<HidDevice>>, text: &str) -> bool {
+        let mut pkt = [0u8; 64];
+        pkt[0] = HID_REPORT_ID;
+        pkt[1] = CMD_SET_NOW_PLAYING;
+        let bytes = text.as_bytes();
+        let n = bytes.len().min(61);
+        pkt[2..2 + n].copy_from_slice(&bytes[..n]);
+        if let Ok(dev) = dev_arc.try_lock() {
+            return dev.write(&pkt).is_ok();
+        }
+        false
+    }
+
     pub fn set_now_playing(&mut self, text: &str) {
         let mut p = [0u8; 63];
         p[0] = CMD_SET_NOW_PLAYING;

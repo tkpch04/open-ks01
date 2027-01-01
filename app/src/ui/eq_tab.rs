@@ -130,18 +130,27 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         let mut vol_touched = false;
         let indep_hw = (app.vol_mode & 0x01) != 0;
         let mut hw_vol_set: Option<(u8, u8)> = None;
+        let hw_snapshot = app.hw_status.as_ref().map(|s| (s.vol_pct, s.is_muted));
         if let Some(ep) = app.endpoints.iter_mut().find(|e| e.is_ks01) {
-            ui.label(egui::RichText::new("Vol").color(crate::theme::dim()))
+            ui.label(egui::RichText::new(if indep_hw { "HW Vol" } else { "Vol" }).color(crate::theme::dim()))
                 .on_hover_text(format!("Notch & snap at Startup Vol ({start_vol:.0}%), capped at Max ({max_cap:.0}%) when AVSG is on"));
-            let mut vol = ep.volume_pct.round();
+            let (mut vol, is_muted) = if indep_hw {
+                if let Some((hv, hm)) = hw_snapshot {
+                    (hv as f32, hm)
+                } else {
+                    (ep.volume_pct.round(), ep.muted)
+                }
+            } else {
+                (ep.volume_pct.round(), ep.muted)
+            };
             let hi = if guard_on { max_cap } else { 100.0 };
             let def_v = start_vol.clamp(0.0, hi);
             let vresp = precision_slider(ui, &mut vol, 0.0..=hi, def_v, 1.0, 80.0, 2.5, false, |v| format!("{v:.0}%"));
             if vresp.changed() {
-                ep.volume_pct = vol;
                 if indep_hw {
                     hw_vol_set = Some((vol.round().clamp(0.0, 100.0) as u8, 2));
                 } else {
+                    ep.volume_pct = vol;
                     let _ = set_endpoint_volume(&ep.id, vol);
                 }
                 vol_touched = true;
@@ -149,20 +158,27 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             if vresp.dragged() {
                 vol_touched = true;
             }
-            let mute_txt = egui::RichText::new(if ep.muted { "Muted" } else { "Mute" })
-                .color(if ep.muted { danger_on_surface() } else { crate::theme::text_on_surface() });
+            let mute_txt = egui::RichText::new(if is_muted { "Muted" } else { "Mute" })
+                .color(if is_muted { danger_on_surface() } else { crate::theme::text_on_surface() });
             if ui.button(mute_txt).clicked() {
-                ep.muted = !ep.muted;
+                let next_muted = !is_muted;
                 if indep_hw {
-                    hw_vol_set = Some((ep.volume_pct.round().clamp(0.0, 100.0) as u8, u8::from(ep.muted)));
+                    hw_vol_set = Some((vol.round().clamp(0.0, 100.0) as u8, u8::from(next_muted)));
                 } else {
-                    let _ = set_endpoint_mute(&ep.id, ep.muted);
+                    ep.muted = next_muted;
+                    let _ = set_endpoint_mute(&ep.id, next_muted);
                 }
                 vol_touched = true;
             }
         }
         if let Some((v, m)) = hw_vol_set {
             app.hid.set_hw_volume(v, m);
+            if let Some(ref mut st) = app.hw_status {
+                st.vol_pct = v;
+                if m <= 1 {
+                    st.is_muted = m == 1;
+                }
+            }
         }
         if vol_touched {
             app.vol_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));
