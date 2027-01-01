@@ -299,52 +299,88 @@ pub fn draw_loudness_visual(
     stamp_setting_tag(p, rect);
 }
 
-/// 5. Crossfeed 700 Hz L<->R schematic diagram
-pub fn draw_crossfeed_visual(p: &egui::Painter, rect: Rect, crossfeed_lvl: u8, dimmed: bool) {
+/// 5. Crossfeed BS2B frequency response: direct vs crossfed (1st-order LPF at cutoff_hz), labeled "Settings"
+#[allow(clippy::too_many_arguments)]
+pub fn draw_crossfeed_visual_ex(
+    p: &egui::Painter,
+    rect: Rect,
+    feed_pct: u8,
+    cutoff_hz: u16,
+    phase_flags: u8,
+    mono_maker_hz: u8,
+    delay_l_x10: u8,
+    delay_r_x10: u8,
+    dimmed: bool,
+) {
     let inner = plot_frame(p, rect, dimmed);
+    let plot = Rect::from_min_max(
+        Pos2::new(inner.left() + 26.0, inner.top() + 18.0),
+        Pos2::new(inner.right() - 8.0, inner.bottom() - 16.0),
+    );
+    let grid = theme::blend(theme::bg(), theme::hairline(), 0.55);
     let ink = if dimmed { theme::dim() } else { theme::text() };
     let acc = if dimmed { theme::dim() } else { theme::accent() };
-    let line = theme::hairline();
 
-    let x0 = inner.left() + 18.0;
-    let x1 = inner.right() - 8.0;
-    let top = inner.top() + 20.0;
-    let bot = inner.bottom() - 10.0;
-    let yl = top + (bot - top) * 0.22;
-    let yr = top + (bot - top) * 0.78;
+    let f_min = 20.0_f64.log10();
+    let f_max = 20_000.0_f64.log10();
+    let db_min = -24.0_f64;
+    let db_max = 6.0_f64;
+    let fx = |f: f64| plot.left() + (((f.log10() - f_min) / (f_max - f_min)).clamp(0.0, 1.0) as f32) * plot.width();
+    let dy = |db: f64| plot.top() + (((db_max - db) / (db_max - db_min)).clamp(0.0, 1.0) as f32) * plot.height();
 
-    p.line_segment([Pos2::new(x0, yl), Pos2::new(x1, yl)], Stroke::new(2.0_f32, ink));
-    p.line_segment([Pos2::new(x0, yr), Pos2::new(x1, yr)], Stroke::new(2.0_f32, ink));
-    backed_label(p, Pos2::new(inner.left() + 2.0, yl), Align2::LEFT_CENTER, "L", MIN_FONT, ink);
-    backed_label(p, Pos2::new(inner.left() + 2.0, yr), Align2::LEFT_CENTER, "R", MIN_FONT, ink);
+    for &(f, lbl) in &[(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
+        let x = fx(f);
+        p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0_f32, grid));
+        backed_label(p, Pos2::new(x, inner.bottom()), Align2::CENTER_BOTTOM, lbl, MIN_FONT, theme::dim());
+    }
+    for &(db, lbl) in &[(0.0, "0"), (-12.0, "-12"), (-24.0, "-24")] {
+        let y = dy(db);
+        p.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0_f32, if db == 0.0 { theme::hairline() } else { grid }));
+        backed_label(p, Pos2::new(plot.left() - 3.0, y), Align2::RIGHT_CENTER, lbl, MIN_FONT, theme::dim());
+    }
 
-    let (mix_w, mix_lbl) = match crossfeed_lvl {
-        1 => (1.6_f32, "25%"),
-        2 => (2.2_f32, "40%"),
-        3 => (2.8_f32, "55%"),
-        _ => (1.0_f32, "0%"),
-    };
-    let cx_a = x0 + (x1 - x0) * 0.24;
-    let cx_b = x0 + (x1 - x0) * 0.76;
-    let cross_col = if crossfeed_lvl > 0 { acc } else { line };
+    let mix = (feed_pct.min(100) as f64) * 0.01;
+    let norm = 1.0 / (1.0 + mix);
+    let fc = (cutoff_hz.clamp(300, 1200)) as f64;
+    let steps = 72usize;
+    let direct_pts: Vec<Pos2> = (0..=steps)
+        .map(|s| {
+            let f = 10.0_f64.powf(f_min + (s as f64 / steps as f64) * (f_max - f_min));
+            let db = 20.0 * norm.max(1e-4).log10();
+            Pos2::new(fx(f), dy(db))
+        })
+        .collect();
+    p.add(egui::Shape::line(direct_pts, Stroke::new(1.8_f32, ink)));
 
-    p.line_segment([Pos2::new(cx_a, yl), Pos2::new(cx_b, yr)], Stroke::new(mix_w, cross_col));
-    p.line_segment([Pos2::new(cx_a, yr), Pos2::new(cx_b, yl)], Stroke::new(mix_w, cross_col));
-    p.circle_filled(Pos2::new(cx_a, yl), 2.8, ink);
-    p.circle_filled(Pos2::new(cx_a, yr), 2.8, ink);
-    p.circle_filled(Pos2::new(cx_b, yl), 2.8, cross_col);
-    p.circle_filled(Pos2::new(cx_b, yr), 2.8, cross_col);
+    if mix > 0.001 {
+        let xfeed_pts: Vec<Pos2> = (0..=steps)
+            .map(|s| {
+                let f = 10.0_f64.powf(f_min + (s as f64 / steps as f64) * (f_max - f_min));
+                let lpf_mag = 1.0 / (1.0 + (f / fc) * (f / fc)).sqrt();
+                let mag = (mix * lpf_mag * norm).max(1e-4);
+                let db = 20.0 * mag.log10();
+                Pos2::new(fx(f), dy(db))
+            })
+            .collect();
+        p.add(egui::Shape::line(xfeed_pts, Stroke::new(2.0_f32, acc)));
+    }
 
-    backed_label(
-        p,
-        Pos2::new((cx_a + cx_b) * 0.5, (yl + yr) * 0.5),
-        Align2::CENTER_CENTER,
-        &format!("700 Hz {mix_lbl}"),
-        MIN_FONT,
-        if crossfeed_lvl > 0 && !dimmed { theme::accent_text() } else { theme::dim() },
-    );
+    let mut meta = format!("Settings | Direct / Xfeed {feed_pct}% @ {cutoff_hz} Hz");
+    if mono_maker_hz >= 40 {
+        meta.push_str(&format!(" | MM {mono_maker_hz}Hz"));
+    }
+    if (phase_flags & 0x01) != 0 { meta.push_str(" | -L"); }
+    if (phase_flags & 0x02) != 0 { meta.push_str(" | -R"); }
+    if delay_l_x10 > 0 || delay_r_x10 > 0 {
+        meta.push_str(&format!(" | D {:.1}/{:.1}ms", delay_l_x10 as f32 / 10.0, delay_r_x10 as f32 / 10.0));
+    }
+    backed_label(p, Pos2::new(inner.left() + 2.0, inner.top()), Align2::LEFT_TOP, &meta, MIN_FONT, theme::dim());
+}
 
-    stamp_setting_tag(p, rect);
+#[allow(dead_code)]
+pub fn draw_crossfeed_visual(p: &egui::Painter, rect: Rect, crossfeed_lvl: u8, dimmed: bool) {
+    let pct = [0u8, 25, 40, 55][(crossfeed_lvl as usize).min(3)];
+    draw_crossfeed_visual_ex(p, rect, pct, 700, 0, 0, 0, 0, dimmed);
 }
 
 /// Exact firmware soft_limit_f32 transfer function (peq_dsp.c:480)
@@ -359,7 +395,161 @@ pub fn soft_limit_transfer(x: f32) -> f32 {
     if x < 0.0 { -limited } else { limited }
 }
 
-/// 6. Soft Clip transfer curve (Input vs Output)
+/// 6. Dynamics transfer curve: Compressor + Brickwall Limiter (dB) with live GR indicator, or Soft Clip curve
+#[allow(clippy::too_many_arguments)]
+pub fn draw_dynamics_visual(
+    p: &egui::Painter,
+    rect: Rect,
+    soft_clip_on: bool,
+    comp_en: bool,
+    thresh_db: f32,
+    ratio: f32,
+    knee_db: f32,
+    makeup_db: f32,
+    ceil_db: f32,
+    gr_db: f32,
+    dimmed: bool,
+) {
+    if !comp_en {
+        draw_softclip_visual(p, rect, soft_clip_on, dimmed);
+        return;
+    }
+
+    let inner = plot_frame(p, rect, dimmed);
+    let plot = Rect::from_min_max(
+        Pos2::new(inner.left() + 4.0, inner.top() + 18.0),
+        Pos2::new(inner.right() - 4.0, inner.bottom() - 4.0),
+    );
+    let grid = theme::blend(theme::bg(), theme::hairline(), 0.55);
+    let acc = if dimmed { theme::dim() } else { theme::accent() };
+    let warn = if dimmed { theme::dim() } else { theme::warn_col() };
+
+    let db_min = -48.0_f32;
+    let db_max = 0.0_f32;
+    let tx = |db: f32| plot.left() + ((db - db_min) / (db_max - db_min)).clamp(0.0, 1.0) * plot.width();
+    let ty = |db: f32| plot.bottom() - ((db - db_min) / (db_max - db_min)).clamp(0.0, 1.0) * plot.height();
+
+    for &g in &[-36.0_f32, -24.0, -12.0] {
+        p.line_segment([Pos2::new(tx(g), plot.top()), Pos2::new(tx(g), plot.bottom())], Stroke::new(1.0_f32, grid));
+        p.line_segment([Pos2::new(plot.left(), ty(g)), Pos2::new(plot.right(), ty(g))], Stroke::new(1.0_f32, grid));
+    }
+    // 1:1 unity reference
+    p.line_segment([Pos2::new(tx(db_min), ty(db_min)), Pos2::new(tx(db_max), ty(db_max))], Stroke::new(1.0_f32, theme::hairline()));
+
+    // Threshold marker
+    let xt = tx(thresh_db);
+    p.line_segment([Pos2::new(xt, plot.top()), Pos2::new(xt, plot.bottom())], Stroke::new(1.0_f32, theme::blend(acc, theme::bg(), 0.55)));
+
+    let slope = if ratio >= 19.9 { 1.0 } else { (1.0 - 1.0 / ratio.max(1.0)).clamp(0.0, 1.0) };
+    let half_knee = knee_db.max(0.0) * 0.5;
+    let do_ceil = ceil_db < -0.05;
+    let eval_out = |in_db: f32| -> f32 {
+        let over = in_db - thresh_db;
+        let gr = if knee_db > 0.05 && over > -half_knee && over < half_knee {
+            let x = over + half_knee;
+            slope * (x * x) / (2.0 * knee_db)
+        } else if over >= half_knee {
+            over * slope
+        } else {
+            0.0
+        };
+        let mut out = in_db - gr + makeup_db;
+        if do_ceil && out > ceil_db {
+            out = ceil_db;
+        }
+        out.clamp(db_min, db_max)
+    };
+
+    // Brickwall ceiling line
+    if do_ceil {
+        let yc = ty(ceil_db);
+        p.line_segment([Pos2::new(plot.left(), yc), Pos2::new(plot.right(), yc)], Stroke::new(1.0_f32, theme::blend(warn, theme::bg(), 0.50)));
+    }
+
+    let steps = 64usize;
+    let pts: Vec<Pos2> = (0..=steps)
+        .map(|s| {
+            let in_db = db_min + (s as f32 / steps as f32) * (db_max - db_min);
+            Pos2::new(tx(in_db), ty(eval_out(in_db)))
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, acc)));
+
+    // Live GR indicator strip + bouncing dot on the curve
+    if gr_db > 0.15 && !dimmed {
+        let est_in = if slope > 0.02 {
+            (thresh_db + gr_db / slope).clamp(db_min, db_max)
+        } else {
+            thresh_db.clamp(db_min, db_max)
+        };
+        let out_at = eval_out(est_in);
+        let p_unity = Pos2::new(tx(est_in), ty((est_in + makeup_db).clamp(db_min, db_max)));
+        let p_curve = Pos2::new(tx(est_in), ty(out_at));
+        p.line_segment([p_unity, p_curve], Stroke::new(2.5_f32, warn));
+        p.circle_filled(p_curve, 4.0, warn);
+    }
+
+    let rat_txt = if ratio >= 19.9 { "inf:1".to_string() } else { format!("{ratio:.1}:1") };
+    let hdr = if gr_db > 0.15 && !dimmed {
+        format!("Settings | {thresh_db:.0}dB {rat_txt}  GR -{gr_db:.1}dB")
+    } else {
+        format!("Settings | {thresh_db:.0}dB {rat_txt}")
+    };
+    backed_label(p, Pos2::new(inner.left() + 2.0, inner.top()), Align2::LEFT_TOP, &hdr, MIN_FONT, if gr_db > 0.15 && !dimmed { warn } else { theme::dim() });
+}
+
+/// Rolling ~4s Gain Reduction history plot (Comp GR + Dyn EQ GR)
+pub fn draw_gr_history_visual(
+    p: &egui::Painter,
+    rect: Rect,
+    history: &std::collections::VecDeque<(f64, f32, f32)>,
+    now_s: f64,
+    comp_en: bool,
+    deess_en: bool,
+) {
+    let inner = plot_frame(p, rect, !comp_en && !deess_en);
+    let plot = Rect::from_min_max(
+        Pos2::new(inner.left() + 28.0, inner.top() + 18.0),
+        Pos2::new(inner.right() - 6.0, inner.bottom() - 16.0),
+    );
+    let grid = theme::blend(theme::bg(), theme::hairline(), 0.55);
+    let warn = theme::warn_col();
+    let acc = theme::accent();
+    let window_s = 4.0_f64;
+    let db_max = 24.0_f32;
+
+    for &g in &[0.0_f32, 6.0, 12.0, 18.0, 24.0] {
+        let y = plot.top() + (g / db_max) * plot.height();
+        p.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0_f32, if g == 0.0 { theme::hairline() } else { grid }));
+        backed_label(p, Pos2::new(plot.left() - 3.0, y), Align2::RIGHT_CENTER, &format!("-{g:.0}"), MIN_FONT, theme::dim());
+    }
+    for s in 0..=4 {
+        let x = plot.left() + (s as f32 / 4.0) * plot.width();
+        p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0_f32, grid));
+        let lbl = if s == 4 { "0s".to_string() } else { format!("-{}s", 4 - s) };
+        backed_label(p, Pos2::new(x, inner.bottom()), Align2::CENTER_BOTTOM, &lbl, MIN_FONT, theme::dim());
+    }
+
+    let mut comp_pts = Vec::with_capacity(history.len());
+    let mut de_pts = Vec::with_capacity(history.len());
+    for &(t, cgr, dgr) in history {
+        let age = now_s - t;
+        if (0.0..=window_s).contains(&age) {
+            let x = plot.right() - ((age / window_s) as f32) * plot.width();
+            comp_pts.push(Pos2::new(x, plot.top() + (cgr.clamp(0.0, db_max) / db_max) * plot.height()));
+            de_pts.push(Pos2::new(x, plot.top() + (dgr.clamp(0.0, db_max) / db_max) * plot.height()));
+        }
+    }
+    if comp_pts.len() >= 2 && comp_en {
+        p.add(egui::Shape::line(comp_pts, Stroke::new(1.8_f32, warn)));
+    }
+    if de_pts.len() >= 2 && deess_en {
+        p.add(egui::Shape::line(de_pts, Stroke::new(1.6_f32, acc)));
+    }
+    backed_label(p, Pos2::new(inner.left() + 2.0, inner.top()), Align2::LEFT_TOP, "GR History (4s) | Comp / Dyn EQ", MIN_FONT, theme::dim());
+}
+
+/// 6b. Soft Clip transfer curve (Input vs Output)
 pub fn draw_softclip_visual(p: &egui::Painter, rect: Rect, soft_clip_on: bool, dimmed: bool) {
     let inner = plot_frame(p, rect, dimmed);
     let plot = Rect::from_min_max(

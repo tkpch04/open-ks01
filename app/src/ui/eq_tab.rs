@@ -175,7 +175,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             allow_double_click_reset: false,
             allow_type: false,
         };
-        let pre_resp = precision_slider_ex(ui, &mut pre, -12.0..=6.0, 0.0, 0.1, 84.0, 0.5, true, pre_opts, |v| format!("{v:+.1} dB"));
+        let pre_resp = precision_slider_ex(ui, &mut pre, -15.0..=6.0, 0.0, 0.1, 84.0, 0.5, true, pre_opts, |v| format!("{v:+.1} dB"));
         if pre_resp.double_clicked() && pre.abs() > 1e-4 {
             if let Some(reason) = preamp_raise_confirm_reason(pre, 0.0) {
                 app.confirm_level_jump = Some(LevelJumpConfirm::PreampRaise { target_db: 0.0, reason });
@@ -360,9 +360,9 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                                         .strong()
                                         .color(if is_focused { crate::theme::accent_on_surface() } else { crate::theme::text_on_surface() }),
                                 );
-                                let ch_lbl = match b.ch { 1 => "L", 2 => "R", _ => "ST" };
-                                if ui.small_button(ch_lbl).on_hover_text("Cycle channel: ST (Both) / L / R").clicked() {
-                                    b.ch = (b.ch + 1) % 3;
+                                let ch_lbl = match b.ch { 1 => "L", 2 => "R", 3 => "M", 4 => "S", _ => "ST" };
+                                if ui.small_button(ch_lbl).on_hover_text("Cycle channel: ST (Both) / L / R / M (Mid) / S (Side)").clicked() {
+                                    b.ch = (b.ch + 1) % 5;
                                     changed = true;
                                 }
                                 if ui.small_button("D").on_hover_text(format!("Reset B{} to default ({:.0} Hz, 0.0 dB, Q 1.41, ST)", i + 1, crate::peq::DEF_FREQS[i])).clicked() {

@@ -43,6 +43,33 @@ pub struct OpenKs01App {
     pub peq_enabled: bool,
     pub auto_headroom: bool,
     pub crossfeed: u8,
+    pub xfeed_feed_pct: u8,
+    pub xfeed_cutoff_hz: u16,
+    pub phase_flags: u8,
+    pub mono_maker_hz: u8,
+    pub delay_l_x10: u8,
+    pub delay_r_x10: u8,
+    pub comp_enabled: bool,
+    pub comp_thresh_x10: i16,
+    pub comp_ratio_x10: u8,
+    pub comp_attack_ms: u8,
+    pub comp_release_ms: u16,
+    pub comp_knee_db: u8,
+    pub comp_makeup_x10: u8,
+    pub limiter_ceil_x10: i8,
+    pub comp_gr_db: f32,
+    pub color_mode: u8,
+    pub color_drive_pct: u8,
+    pub color_mix_pct: u8,
+    pub deess_enabled: bool,
+    pub deess_freq_hz: u16,
+    pub deess_thresh_x10: i16,
+    pub deess_max_cut_x10: u8,
+    pub deess_q_x100: u16,
+    pub deess_gr_db: f32,
+    pub stereo_corr: f32,
+    pub gr_history: std::collections::VecDeque<(f64, f32, f32)>,
+    pub gr_history_t0: Instant,
     pub stereo_width_pct: u8,
     pub loudness_pct: u8,
     pub rate_profile_en: bool,
@@ -193,6 +220,33 @@ impl OpenKs01App {
             peq_enabled: true,
             auto_headroom: true,
             crossfeed: 0,
+            xfeed_feed_pct: 0,
+            xfeed_cutoff_hz: 700,
+            phase_flags: 0,
+            mono_maker_hz: 0,
+            delay_l_x10: 0,
+            delay_r_x10: 0,
+            comp_enabled: false,
+            comp_thresh_x10: -180,
+            comp_ratio_x10: 30,
+            comp_attack_ms: 10,
+            comp_release_ms: 120,
+            comp_knee_db: 6,
+            comp_makeup_x10: 0,
+            limiter_ceil_x10: -3,
+            comp_gr_db: 0.0,
+            color_mode: 0,
+            color_drive_pct: 25,
+            color_mix_pct: 50,
+            deess_enabled: false,
+            deess_freq_hz: 6500,
+            deess_thresh_x10: -180,
+            deess_max_cut_x10: 60,
+            deess_q_x100: 200,
+            deess_gr_db: 0.0,
+            stereo_corr: 1.0,
+            gr_history: std::collections::VecDeque::with_capacity(256),
+            gr_history_t0: Instant::now(),
             stereo_width_pct: 100,
             loudness_pct: 0,
             rate_profile_en: false,
@@ -414,6 +468,35 @@ impl OpenKs01App {
                 self.prof_dpll = ext.prof_dpll;
                 self.dsp_load_avg_pct = ext.dsp_load_avg_pct;
                 self.dsp_load_peak_pct = ext.dsp_load_peak_pct;
+                if let Some((feed, fc, ph, mm, dl, dr)) = self.hid.get_spatial_dsp() {
+                    self.xfeed_feed_pct = feed;
+                    self.xfeed_cutoff_hz = fc;
+                    self.phase_flags = ph;
+                    self.mono_maker_hz = mm;
+                    self.delay_l_x10 = dl;
+                    self.delay_r_x10 = dr;
+                }
+                if let Some((en, th, rat, atk, rel, knee, mk, ceil, gr)) = self.hid.get_comp_dsp() {
+                    self.comp_enabled = en;
+                    self.comp_thresh_x10 = th;
+                    self.comp_ratio_x10 = rat;
+                    self.comp_attack_ms = atk;
+                    self.comp_release_ms = rel;
+                    self.comp_knee_db = knee;
+                    self.comp_makeup_x10 = mk;
+                    self.limiter_ceil_x10 = ceil;
+                    self.comp_gr_db = gr;
+                }
+                if let Some((cm, cd, cx, de, df, dt, dc, dq)) = self.hid.get_fx_dsp() {
+                    self.color_mode = cm;
+                    self.color_drive_pct = cd;
+                    self.color_mix_pct = cx;
+                    self.deess_enabled = de;
+                    self.deess_freq_hz = df;
+                    self.deess_thresh_x10 = dt;
+                    self.deess_max_cut_x10 = dc;
+                    self.deess_q_x100 = dq;
+                }
                 update_dsp_load_peak_hold(
                     &mut self.dsp_load_peak_hold_pct,
                     &mut self.dsp_load_peak_hold_frames,
@@ -730,7 +813,7 @@ impl OpenKs01App {
                         if let Some(ep) = self.endpoints.iter().find(|e| e.is_ks01) {
                             let target_pct = ep.volume_pct.round().clamp(0.0, self.max_vol_pct as f32) as u8;
                             let diff = target_pct.abs_diff(st.vol_pct);
-                            if diff >= 2 || ep.muted != st.is_muted {
+                            if diff >= 1 || ep.muted != st.is_muted {
                                 self.hid.set_hw_volume(target_pct, u8::from(ep.muted));
                             }
                         }
@@ -749,6 +832,35 @@ impl OpenKs01App {
                     let prev_bd = self.stream_bit_depth;
                     self.dsp_load_avg_pct = ext.dsp_load_avg_pct;
                     self.dsp_load_peak_pct = ext.dsp_load_peak_pct;
+                if let Some((feed, fc, ph, mm, dl, dr)) = self.hid.get_spatial_dsp() {
+                    self.xfeed_feed_pct = feed;
+                    self.xfeed_cutoff_hz = fc;
+                    self.phase_flags = ph;
+                    self.mono_maker_hz = mm;
+                    self.delay_l_x10 = dl;
+                    self.delay_r_x10 = dr;
+                }
+                if let Some((en, th, rat, atk, rel, knee, mk, ceil, gr)) = self.hid.get_comp_dsp() {
+                    self.comp_enabled = en;
+                    self.comp_thresh_x10 = th;
+                    self.comp_ratio_x10 = rat;
+                    self.comp_attack_ms = atk;
+                    self.comp_release_ms = rel;
+                    self.comp_knee_db = knee;
+                    self.comp_makeup_x10 = mk;
+                    self.limiter_ceil_x10 = ceil;
+                    self.comp_gr_db = gr;
+                }
+                if let Some((cm, cd, cx, de, df, dt, dc, dq)) = self.hid.get_fx_dsp() {
+                    self.color_mode = cm;
+                    self.color_drive_pct = cd;
+                    self.color_mix_pct = cx;
+                    self.deess_enabled = de;
+                    self.deess_freq_hz = df;
+                    self.deess_thresh_x10 = dt;
+                    self.deess_max_cut_x10 = dc;
+                    self.deess_q_x100 = dq;
+                }
                     self.thermal_flags = ext.thermal_flags;
                     self.stream_bit_depth = ext.bit_depth;
                     if self.live_meters_supported == Some(false) {
@@ -851,6 +963,24 @@ impl eframe::App for OpenKs01App {
                 self.dev_level_dsd = lm.level_dsd;
                 self.dev_level_clip = lm.level_clip;
                 self.dev_peak_lr = lm.peak_lr;
+        self.comp_gr_db = self.comp_gr_db * 0.65 + lm.comp_gr_db * 0.35;
+        if lm.comp_gr_db > self.comp_gr_db {
+            self.comp_gr_db = lm.comp_gr_db;
+        }
+        self.deess_gr_db = self.deess_gr_db * 0.65 + lm.deess_gr_db * 0.35;
+        if lm.deess_gr_db > self.deess_gr_db {
+            self.deess_gr_db = lm.deess_gr_db;
+        }
+        self.stereo_corr = self.stereo_corr * 0.80 + lm.stereo_corr * 0.20;
+        let t_now = self.gr_history_t0.elapsed().as_secs_f64();
+        self.gr_history.push_back((t_now, self.comp_gr_db, self.deess_gr_db));
+        while let Some(&(t0, _, _)) = self.gr_history.front() {
+            if t_now - t0 > 4.2 {
+                self.gr_history.pop_front();
+            } else {
+                break;
+            }
+        }
                 self.dev_spec_valid = lm.spec_valid;
                 if lm.spec_valid {
                     self.dev_spec_db = lm.spec_db;
@@ -990,6 +1120,13 @@ impl eframe::App for OpenKs01App {
                         .clicked()
                     {
                         self.show_welcome_modal = true;
+                    }
+                    if ui
+                        .button(egui::RichText::new("Telegram").color(crate::theme::accent_on_surface()))
+                        .on_hover_text("Join OpenAudio Community on Telegram")
+                        .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://t.me/+m1FEYT45oIA4Zjg1"));
                     }
                     if ui
                         .button(egui::RichText::new("Keys").color(crate::theme::dim_on_surface()))

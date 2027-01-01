@@ -5,8 +5,8 @@ use crate::theme::{self, section_heading};
 use crate::ui::controls::{peq_off_confirm_reason, show_level_jump_banner, LevelJumpConfirm};
 use crate::ui::signal_path_editor;
 use crate::ui::signal_path_visuals::{
-    draw_crossfeed_visual, draw_loudness_visual, draw_os_peak_meter_ex, draw_peq_visual,
-    draw_preamp_bal_visual, draw_softclip_visual, draw_width_visual,
+    draw_crossfeed_visual_ex, draw_dynamics_visual, draw_loudness_visual, draw_os_peak_meter_ex,
+    draw_peq_visual, draw_preamp_bal_visual, draw_width_visual,
 };
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
@@ -426,14 +426,34 @@ fn draw_compact_rack_strip(
             dsp_idx: Some(3),
         },
         CompactItem {
-            title: "Xfeed",
-            val: XF_LABELS[(app.crossfeed as usize).min(3)].to_string(),
+            title: "Spatial",
+            val: if app.xfeed_feed_pct > 0 {
+                format!("{}% {}Hz", app.xfeed_feed_pct, app.xfeed_cutoff_hz)
+            } else if app.mono_maker_hz >= 40 || app.phase_flags != 0 || app.delay_l_x10 > 0 || app.delay_r_x10 > 0 {
+                "Phase/Dly".to_string()
+            } else {
+                "Off".to_string()
+            },
             id: Some(StationId::Crossfeed),
             dsp_idx: Some(4),
         },
         CompactItem {
-            title: "Clip",
-            val: if !dsp_bypassed[5] { "On" } else { "Off" }.to_string(),
+            title: "Dynamics",
+            val: if app.comp_enabled && !is_dsd {
+                if app.comp_gr_db > 0.2 {
+                    format!("-{:.1} dB", app.comp_gr_db)
+                } else {
+                    "Comp On".to_string()
+                }
+            } else if app.color_mode != 0 || app.deess_enabled {
+                "FX On".to_string()
+            } else if slot.soft_clip && !(app.peq_enabled || app.loudness_pct > 0) {
+                "On (idle)".to_string()
+            } else if !dsp_bypassed[5] {
+                "Clip On".to_string()
+            } else {
+                "Off".to_string()
+            },
             id: Some(StationId::SoftClip),
             dsp_idx: Some(5),
         },
@@ -558,6 +578,72 @@ fn draw_compact_rack_strip(
         p.text(Pos2::new(r.left() + 6.0, r.top() + 5.0), Align2::LEFT_TOP, item.title, FontId::proportional(MIN_FONT), title_col);
         p.text(Pos2::new(r.left() + 6.0, r.bottom() - 6.0), Align2::LEFT_BOTTOM, &item.val, FontId::proportional(MIN_FONT), val_col);
 
+        // Tiny real-setting thumbnail strip inside each DSP tile
+        if let Some(di) = item.dsp_idx {
+            let tr = Rect::from_min_max(
+                Pos2::new(r.left() + 6.0, r.top() + 20.0),
+                Pos2::new(r.right() - 6.0, r.bottom() - 19.0),
+            );
+            if tr.width() > 16.0 && tr.height() > 6.0 {
+                let ink_t = if is_dimmed { dim_col } else { acc_col };
+                let mid_y = tr.center().y;
+                p.line_segment([Pos2::new(tr.left(), mid_y), Pos2::new(tr.right(), mid_y)], Stroke::new(1.0_f32, line_col));
+                match di {
+                    0 => {
+                        let frac = (app.stereo_width_pct as f32 / 200.0).clamp(0.0, 1.0);
+                        let hw = tr.width() * 0.45 * frac;
+                        p.line_segment([Pos2::new(tr.center().x - hw, mid_y), Pos2::new(tr.center().x + hw, mid_y)], Stroke::new(2.0_f32, ink_t));
+                    }
+                    1 => {
+                        let pf = ((slot.preamp_db + 15.0) / 21.0).clamp(0.0, 1.0);
+                        let px = tr.left() + pf * tr.width();
+                        p.circle_filled(Pos2::new(px, mid_y), 2.5, ink_t);
+                    }
+                    2 => {
+                        let pts: Vec<Pos2> = (0..=16)
+                            .map(|k| {
+                                let t = k as f32 / 16.0;
+                                let f = 10.0_f64.powf(20.0_f64.log10() + t as f64 * (20_000.0_f64.log10() - 20.0_f64.log10()));
+                                let db = crate::peq::total_response_db(&slot.bands, 0.0, app.peq_enabled, f) as f32;
+                                let y = tr.bottom() - ((db + 12.0) / 24.0).clamp(0.0, 1.0) * tr.height();
+                                Pos2::new(tr.left() + t * tr.width(), y)
+                            })
+                            .collect();
+                        p.add(egui::Shape::line(pts, Stroke::new(1.4_f32, ink_t)));
+                    }
+                    3 => {
+                        let lf = (app.loudness_pct as f32 / 100.0).clamp(0.0, 1.0);
+                        let h = tr.height() * 0.45 * lf;
+                        let pts = vec![
+                            Pos2::new(tr.left(), mid_y - h),
+                            Pos2::new(tr.left() + tr.width() * 0.3, mid_y),
+                            Pos2::new(tr.left() + tr.width() * 0.7, mid_y),
+                            Pos2::new(tr.right(), mid_y - h * 0.5),
+                        ];
+                        p.add(egui::Shape::line(pts, Stroke::new(1.4_f32, ink_t)));
+                    }
+                    4 => {
+                        let mf = (app.xfeed_feed_pct as f32 / 100.0).clamp(0.0, 1.0);
+                        let x_fc = tr.left() + ((app.xfeed_cutoff_hz as f32 - 300.0) / 900.0).clamp(0.0, 1.0) * tr.width();
+                        let pts = vec![
+                            Pos2::new(tr.left(), tr.bottom() - mf * tr.height()),
+                            Pos2::new(x_fc, mid_y),
+                            Pos2::new(tr.right(), tr.bottom()),
+                        ];
+                        p.add(egui::Shape::line(pts, Stroke::new(1.4_f32, ink_t)));
+                    }
+                    _ => {
+                        let th_x = tr.left() + ((app.comp_thresh_x10 as f32 / 10.0 + 40.0) / 40.0).clamp(0.0, 1.0) * tr.width();
+                        let slope = if app.comp_enabled { 1.0 / (app.comp_ratio_x10 as f32 / 10.0).max(1.0) } else { 1.0 };
+                        let knee_y = tr.bottom() - ((th_x - tr.left()) / tr.width()) * tr.height();
+                        let end_y = knee_y - slope * (tr.right() - th_x) / tr.width() * tr.height();
+                        let pts = vec![Pos2::new(tr.left(), tr.bottom()), Pos2::new(th_x, knee_y), Pos2::new(tr.right(), end_y.clamp(tr.top(), tr.bottom()))];
+                        p.add(egui::Shape::line(pts, Stroke::new(1.4_f32, ink_t)));
+                    }
+                }
+            }
+        }
+
         // Compact switch on DSP tiles (except Pre+Bal which shares PEQ's switch)
         let mut sw_clicked = false;
         let mut sw_hovered = false;
@@ -568,8 +654,12 @@ fn draw_compact_rack_strip(
                     0 => (app.stereo_width_pct != 100, "Toggle Width", DspAction::ToggleWidth),
                     2 => (app.peq_enabled, "Toggle shared PEQ On", DspAction::TogglePeqShared),
                     3 => (app.loudness_pct > 0, "Toggle Loudness", DspAction::ToggleLoudness),
-                    4 => (app.crossfeed > 0, "Toggle Crossfeed", DspAction::ToggleCrossfeed),
-                    _ => (slot.soft_clip, "Toggle Soft Clip", DspAction::ToggleSoftClip),
+                    4 => (
+                        app.xfeed_feed_pct > 0 || app.phase_flags != 0 || app.mono_maker_hz >= 40 || app.delay_l_x10 > 0 || app.delay_r_x10 > 0,
+                        "Toggle Crossfeed",
+                        DspAction::ToggleCrossfeed,
+                    ),
+                    _ => (slot.soft_clip || app.comp_enabled, "Toggle Soft Clip", DspAction::ToggleSoftClip),
                 };
                 let (c, h) = draw_switch(ui, &p, sw_r, item.title, is_on && !is_dsd, is_dsd, tip);
                 sw_clicked = c;
@@ -675,7 +765,12 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     }
     let has_lr_peq = l_bands > 0 || r_bands > 0;
 
-    let (mode, dsp_bypassed, dsp_lr) = evaluate_dsp_flags(
+    let spatial_any = app.xfeed_feed_pct > 0
+        || app.phase_flags != 0
+        || app.mono_maker_hz >= 40
+        || app.delay_l_x10 > 0
+        || app.delay_r_x10 > 0;
+    let (mode, mut dsp_bypassed, dsp_lr) = evaluate_dsp_flags(
         is_dsd,
         app.peq_enabled,
         slot.preamp_db,
@@ -688,6 +783,19 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         active_bands,
         has_lr_peq,
     );
+    if !is_dsd && spatial_any {
+        dsp_bypassed[4] = false;
+    }
+    if !is_dsd && (app.comp_enabled || app.color_mode != 0 || app.deess_enabled) {
+        dsp_bypassed[5] = false;
+    }
+    let mode = if is_dsd {
+        mode
+    } else if dsp_bypassed.iter().any(|&b| !b) {
+        PathMode::DspActive
+    } else {
+        PathMode::DspBypass
+    };
 
     let dt = ui.ctx().input(|i| i.stable_dt).clamp(0.0, 0.05);
     let mut any_animating = false;
@@ -848,36 +956,140 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     ui.add_space(4.0);
 
     // =========================================================================
-    // MODE A: STATION SELECTED -> COMPACT TOP RACK + LARGE DETAIL EDITOR PANEL
+    // SINGLE CONSOLE SCREEN: Chain Strip (top) + Selected Editor (center) + Fixed Right Telemetry Column
     // =========================================================================
-    if let Some(sel_station) = app.signal_path_state.selected_station {
-        let bypass_t = app.signal_path_state.bypass_t;
-        let dot_phase = app.signal_path_state.dot_phase;
-        draw_compact_rack_strip(
-            app,
-            ui,
-            hw.as_ref(),
-            is_dsd,
-            &dsp_bypassed,
-            &bypass_t,
-            dots_moving,
-            dot_phase,
-            sel_station,
-            &mut clicked_station,
-            &mut pending_action,
-        );
-        ui.add_space(8.0);
-        let editor_h = ui.available_height().max(260.0);
-        signal_path_editor::show_editor(app, ui, sel_station, editor_h, &mut pending_action, &mut close_editor);
+    let sel_station = app.signal_path_state.selected_station.unwrap_or(StationId::Peq);
+    app.signal_path_state.selected_station = Some(sel_station);
 
-        let esc_consumed = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("sp_esc_consumed")).unwrap_or(false));
-        if !esc_consumed && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close_editor = true;
-        }
-    } else {
-        // =====================================================================
-        // MODE B: FULL 3-ROW STUDIO RACK (Input / DSP / Output)
-        // =====================================================================
+    let bypass_t = app.signal_path_state.bypass_t;
+    let dot_phase = app.signal_path_state.dot_phase;
+    draw_compact_rack_strip(
+        app,
+        ui,
+        hw.as_ref(),
+        is_dsd,
+        &dsp_bypassed,
+        &bypass_t,
+        dots_moving,
+        dot_phase,
+        sel_station,
+        &mut clicked_station,
+        &mut pending_action,
+    );
+    ui.add_space(8.0);
+
+    let console_h = ui.available_height().max(260.0);
+    let side_w = 208.0_f32;
+    let center_w = (ui.available_width() - side_w - 10.0).max(320.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.allocate_ui_with_layout(
+            Vec2::new(center_w, console_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                signal_path_editor::show_editor(app, ui, sel_station, console_h, &mut pending_action, &mut close_editor);
+            },
+        );
+        // Fixed right telemetry column (real values only, never frozen)
+        egui::Frame::none()
+            .fill(theme::surface())
+            .stroke(Stroke::new(1.0_f32, theme::hairline()))
+            .rounding(Rounding::same(4.0))
+            .inner_margin(egui::Margin::same(10.0))
+            .show(ui, |ui| {
+                ui.set_width(side_w - 22.0);
+                ui.set_min_height(console_h - 22.0);
+                ui.label(egui::RichText::new("TELEMETRY").size(10.5).strong().color(theme::dim_on_surface()));
+                ui.add_space(6.0);
+
+                // Exactly two USB input meter bars (L, R)
+                let (pl, pr) = app.dev_peak_lr.unwrap_or((0.0, 0.0));
+                let draw_bar = |ui: &mut egui::Ui, label: &str, frac: f32, col: Color32, txt: String| {
+                    let w = ui.available_width();
+                    let (br, _) = ui.allocate_exact_size(Vec2::new(w, 16.0), Sense::hover());
+                    let bp = ui.painter_at(br);
+                    bp.rect_filled(br, Rounding::same(2.0), theme::bg());
+                    bp.rect_stroke(br, Rounding::same(2.0), Stroke::new(1.0_f32, theme::hairline()));
+                    let fw = (br.width() - 2.0) * frac.clamp(0.0, 1.0);
+                    if fw > 1.0 {
+                        bp.rect_filled(
+                            Rect::from_min_size(Pos2::new(br.left() + 1.0, br.top() + 1.0), Vec2::new(fw, br.height() - 2.0)),
+                            Rounding::same(1.0),
+                            col,
+                        );
+                    }
+                    bp.text(Pos2::new(br.left() + 5.0, br.center().y), Align2::LEFT_CENTER, label, FontId::proportional(10.0), theme::text_on_surface());
+                    bp.text(Pos2::new(br.right() - 5.0, br.center().y), Align2::RIGHT_CENTER, txt, FontId::proportional(10.0), theme::text_on_surface());
+                };
+                let to_db_f = |v: f32| -> (f32, String) {
+                    if v < 0.0001 {
+                        (0.0, "-inf".to_string())
+                    } else {
+                        let db = (20.0 * v.log10()).clamp(-48.0, 0.0);
+                        (((db + 48.0) / 48.0).clamp(0.0, 1.0), format!("{db:.1} dB"))
+                    }
+                };
+                let (fl, tl) = to_db_f(pl);
+                let (fr, tr) = to_db_f(pr);
+                ui.label(egui::RichText::new("USB Input (pre-DSP)").size(10.5).color(theme::dim_on_surface()));
+                draw_bar(ui, "L", fl, if pl >= 0.99 { theme::danger_col() } else { theme::accent() }, tl);
+                draw_bar(ui, "R", fr, if pr >= 0.99 { theme::danger_col() } else { theme::accent() }, tr);
+                ui.add_space(6.0);
+
+                ui.label(egui::RichText::new("Gain Reduction").size(10.5).color(theme::dim_on_surface()));
+                draw_bar(ui, "Comp", (app.comp_gr_db / 24.0).clamp(0.0, 1.0), theme::warn_col(), format!("-{:.1} dB", app.comp_gr_db));
+                draw_bar(ui, "DynEQ", (app.deess_gr_db / 12.0).clamp(0.0, 1.0), theme::accent(), format!("-{:.1} dB", app.deess_gr_db));
+                ui.add_space(6.0);
+
+                // Correlation (-1..+1)
+                let corr = if is_dsd { 0.0 } else { app.stereo_corr.clamp(-1.0, 1.0) };
+                ui.label(egui::RichText::new("Correlation").size(10.5).color(theme::dim_on_surface()));
+                let (cr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+                let cp = ui.painter_at(cr);
+                cp.rect_filled(cr, Rounding::same(2.0), theme::bg());
+                cp.rect_stroke(cr, Rounding::same(2.0), Stroke::new(1.0_f32, theme::hairline()));
+                let mx = cr.center().x;
+                cp.line_segment([Pos2::new(mx, cr.top()), Pos2::new(mx, cr.bottom())], Stroke::new(1.0_f32, theme::hairline()));
+                let dx = mx + corr * (cr.width() * 0.48);
+                let c_col = if corr < -0.2 { theme::danger_col() } else if corr < 0.2 { theme::warn_col() } else { theme::ok_col() };
+                cp.rect_filled(Rect::from_min_max(Pos2::new(dx.min(mx), cr.top() + 2.0), Pos2::new(dx.max(mx), cr.bottom() - 2.0)), Rounding::same(1.0), c_col);
+                cp.text(Pos2::new(cr.left() + 5.0, cr.center().y), Align2::LEFT_CENTER, format!("{corr:+.2}"), FontId::proportional(10.0), theme::text_on_surface());
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                let kv = |ui: &mut egui::Ui, k: &str, v: String, col: Color32| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(k).size(11.0).color(theme::dim_on_surface()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(v).size(11.0).strong().color(col));
+                        });
+                    });
+                };
+                let dsp_txt = match (app.dsp_load_avg_pct, app.dsp_load_peak_pct) {
+                    (Some(a), Some(pk)) => format!("{a:.1}% / {pk:.1}%"),
+                    _ => "unknown".to_string(),
+                };
+                kv(ui, "DSP Load", dsp_txt, theme::text_on_surface());
+                let temp_txt = hw.as_ref().and_then(|s| s.temp_c).map(|t| format!("{t} C")).unwrap_or_else(|| "unknown".to_string());
+                kv(ui, "Temp", temp_txt, theme::text_on_surface());
+                let ur_val = hw.as_ref().map(|s| s.underrun_count);
+                let ur_col = if ur_val.unwrap_or(0) > 0 { theme::danger_col() } else { theme::ok_col() };
+                kv(ui, "Underruns", ur_val.map(|u| u.to_string()).unwrap_or_else(|| "unknown".to_string()), ur_col);
+                let (tg_txt, tg_col) = if (app.thermal_flags & 0x02) != 0 {
+                    ("MUTED >=85C", theme::danger_col())
+                } else if (app.thermal_flags & 0x01) != 0 {
+                    ("WARN >=78C", theme::warn_col())
+                } else if (app.thermal_flags & 0x04) != 0 {
+                    ("SENSOR ERR", theme::warn_col())
+                } else {
+                    ("OK", theme::ok_col())
+                };
+                kv(ui, "Thermal Guard", tg_txt.to_string(), tg_col);
+            });
+    });
+
+    if false {
         let avail_w = ui.available_width().max(640.0);
         let avail_h = ui.available_height().max(420.0);
 
@@ -1336,8 +1548,12 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                     0 => (app.stereo_width_pct != 100, "Toggle Stereo Width (Off = 100%)", DspAction::ToggleWidth),
                     2 => (app.peq_enabled, "Shared PEQ On switch (controls Preamp + Bal & PEQ)", DspAction::TogglePeqShared),
                     3 => (app.loudness_pct > 0, "Toggle ISO 226 Loudness (Off = 0%)", DspAction::ToggleLoudness),
-                    4 => (app.crossfeed > 0, "Toggle Crossfeed (Off = 0)", DspAction::ToggleCrossfeed),
-                    _ => (slot.soft_clip, "Toggle Soft Clip limiter", DspAction::ToggleSoftClip),
+                    4 => (
+                        app.xfeed_feed_pct > 0 || app.phase_flags != 0 || app.mono_maker_hz >= 40 || app.delay_l_x10 > 0 || app.delay_r_x10 > 0,
+                        "Toggle Crossfeed (Off = 0)",
+                        DspAction::ToggleCrossfeed,
+                    ),
+                    _ => (slot.soft_clip || app.comp_enabled, "Toggle Soft Clip limiter", DspAction::ToggleSoftClip),
                 };
                 let (c, h) = draw_switch(ui, &p, sw_rect, dsp_titles[i], is_on && !is_dsd, is_dsd, tip);
                 sw_clicked = c;
@@ -1394,8 +1610,30 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 ),
                 2 => draw_peq_visual(&p, vis_rect, &slot.bands, slot.preamp_db, app.peq_enabled, has_lr_peq, is_dimmed),
                 3 => draw_loudness_visual(&p, vis_rect, app.loudness_pct, hw.as_ref().map(|s| s.last_atten), is_dimmed),
-                4 => draw_crossfeed_visual(&p, vis_rect, app.crossfeed, is_dimmed),
-                _ => draw_softclip_visual(&p, vis_rect, slot.soft_clip, is_dimmed),
+                4 => draw_crossfeed_visual_ex(
+                    &p,
+                    vis_rect,
+                    app.xfeed_feed_pct,
+                    app.xfeed_cutoff_hz,
+                    app.phase_flags,
+                    app.mono_maker_hz,
+                    app.delay_l_x10,
+                    app.delay_r_x10,
+                    is_dimmed,
+                ),
+                _ => draw_dynamics_visual(
+                    &p,
+                    vis_rect,
+                    slot.soft_clip,
+                    app.comp_enabled,
+                    app.comp_thresh_x10 as f32 / 10.0,
+                    app.comp_ratio_x10 as f32 / 10.0,
+                    app.comp_knee_db as f32,
+                    app.comp_makeup_x10 as f32 / 10.0,
+                    app.limiter_ceil_x10 as f32 / 10.0,
+                    app.comp_gr_db,
+                    is_dimmed,
+                ),
             }
 
             let foot_y = r.bottom() - dsp_footer_h + 2.0;
@@ -1635,11 +1873,10 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         }
     }
 
-    if close_editor {
-        app.signal_path_state.selected_station = None;
-    } else if let Some(st) = clicked_station {
-        toggle_selection(&mut app.signal_path_state.selected_station, st);
+    if let Some(st) = clicked_station {
+        app.signal_path_state.selected_station = Some(st);
     }
+    let _ = close_editor;
 }
 
 #[cfg(test)]
