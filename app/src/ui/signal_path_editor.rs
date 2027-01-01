@@ -380,6 +380,12 @@ fn show_preamp_bal_editor(
     let mut slot_changed = false;
     let mut global_changed = false;
 
+    egui::Frame::none()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0_f32, theme::hairline()))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(egui::Margin::symmetric(18.0, 14.0))
+        .show(ui, |ui| {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 28.0;
 
@@ -459,6 +465,7 @@ fn show_preamp_bal_editor(
             ui.label(egui::RichText::new(trim_txt).size(12.0).color(theme::dim_on_surface()));
         });
     });
+    });
 
     if slot_changed {
         app.ensure_editable_slot();
@@ -474,97 +481,168 @@ fn show_preamp_bal_editor(
 }
 
 fn show_width_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, is_dsd: bool) {
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 20.0;
-        let vis_w = (ui.available_width() * 0.42).clamp(220.0, 360.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(vis_w, (vis_w * 0.65).clamp(150.0, 210.0)), Sense::hover());
-        draw_width_visual(&ui.painter_at(rect), rect, app.stereo_width_pct, is_dsd || app.stereo_width_pct == 100);
+    let avail_w = ui.available_width().max(320.0);
+    let avail_h = ui.available_height().max(260.0);
+    let vis_h = (avail_h * 0.50).clamp(150.0, 280.0);
+    let vis_w = (vis_h * 1.78).min(avail_w.min(960.0));
+    let pad = ((avail_w - vis_w) * 0.5).max(0.0);
 
-        ui.vertical(|ui| {
-            ui.label(egui::RichText::new(format!("{}%", app.stereo_width_pct)).size(22.0).strong().color(theme::text_on_surface()));
-            ui.add_space(8.0);
-            let mut wf = app.stereo_width_pct as f32;
-            let sw = (ui.available_width() - 90.0).clamp(180.0, 360.0);
-            let opts = SliderOpts { allow_scroll: true, allow_double_click_reset: true, allow_type: true };
-            let resp = precision_slider_ex(ui, &mut wf, 0.0..=200.0, 100.0, 1.0, sw, 7.0, true, opts, |v| format!("{v:.0}%"));
-            if resp.changed() {
-                app.stereo_width_pct = wf.round().clamp(0.0, 200.0) as u8;
-            }
-            let send_now = resp.drag_stopped()
-                || (resp.changed()
-                    && (!resp.dragged()
-                        || app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35)));
-            if send_now {
-                app.last_drag_send = std::time::Instant::now();
-                app.hid.set_ext_dsp(app.stereo_width_pct, app.loudness_pct, app.rate_profile_en, app.prof_filter, app.prof_dpll);
-                app.flash_dirty = true;
-            }
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("0% = Mono | 100% = Bypass | 200% = Wide M/S").size(12.0).color(theme::dim_on_surface()));
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            if pad > 0.0 { ui.add_space(pad); }
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(vis_w, vis_h), Sense::hover());
+            draw_width_visual(&ui.painter_at(rect), rect, app.stereo_width_pct, is_dsd || app.stereo_width_pct == 100);
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if pad > 0.0 { ui.add_space(pad); }
+            egui::Frame::none()
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0_f32, theme::hairline()))
+                .rounding(Rounding::same(4.0))
+                .inner_margin(egui::Margin::symmetric(14.0, 12.0))
+                .show(ui, |ui| {
+                    ui.set_width((vis_w - 30.0).max(240.0));
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Stereo Width (Settings)").size(12.0).strong().color(theme::text_on_surface()));
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("0% Mono | 100% Bypass | 200% Wide M/S").size(11.0).color(theme::dim_on_surface()));
+                    });
+                    ui.add_space(8.0);
+                    let mut wf = app.stereo_width_pct as f32;
+                    let txt = format!("{:.0}%", wf);
+                    let mut changed = false;
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 20.0;
+                        let r = rotary_knob_ex(ui, &mut wf, 0.0..=200.0, 100.0, 72.0, "Width", &txt, !is_dsd && app.stereo_width_pct != 100, false, 1.0, false).0;
+                        if r.changed() {
+                            app.stereo_width_pct = wf.round().clamp(0.0, 200.0) as u8;
+                            changed = true;
+                        }
+                        ui.vertical(|ui| {
+                            ui.add_space(24.0);
+                            let sw = (ui.available_width() - 90.0).clamp(160.0, 380.0);
+                            let opts = SliderOpts { allow_scroll: true, allow_double_click_reset: true, allow_type: true };
+                            let sr = precision_slider_ex(ui, &mut wf, 0.0..=200.0, 100.0, 1.0, sw, 7.0, true, opts, |v| format!("{v:.0}%"));
+                            if sr.changed() {
+                                app.stereo_width_pct = wf.round().clamp(0.0, 200.0) as u8;
+                                changed = true;
+                            }
+                        });
+                    });
+                    if changed && app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35) {
+                        app.last_drag_send = std::time::Instant::now();
+                        app.hid.set_ext_dsp(app.stereo_width_pct, app.loudness_pct, app.rate_profile_en, app.prof_filter, app.prof_dpll);
+                        app.flash_dirty = true;
+                    }
+                });
         });
     });
 }
 
 fn show_loudness_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, last_atten: Option<u8>, is_dsd: bool) {
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 20.0;
-        let vis_w = (ui.available_width() * 0.44).clamp(240.0, 400.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(vis_w, (vis_w * 0.65).clamp(150.0, 220.0)), Sense::hover());
-        draw_loudness_visual(&ui.painter_at(rect), rect, app.loudness_pct, last_atten, is_dsd || app.loudness_pct == 0);
+    let avail_w = ui.available_width().max(320.0);
+    let avail_h = ui.available_height().max(260.0);
+    let vis_h = (avail_h * 0.50).clamp(150.0, 280.0);
+    let vis_w = (vis_h * 1.78).min(avail_w.min(960.0));
+    let pad = ((avail_w - vis_w) * 0.5).max(0.0);
 
-        ui.vertical(|ui| {
-            ui.label(egui::RichText::new(format!("{}%", app.loudness_pct)).size(22.0).strong().color(theme::text_on_surface()));
-            ui.add_space(8.0);
-            let mut lf = app.loudness_pct as f32;
-            let sw = (ui.available_width() - 90.0).clamp(180.0, 360.0);
-            let opts = SliderOpts { allow_scroll: true, allow_double_click_reset: true, allow_type: true };
-            let resp = precision_slider_ex(ui, &mut lf, 0.0..=100.0, 0.0, 1.0, sw, 0.0, false, opts, |v| format!("{v:.0}%"));
-            if resp.changed() {
-                app.loudness_pct = lf.round().clamp(0.0, 100.0) as u8;
-            }
-            let send_now = resp.drag_stopped()
-                || (resp.changed()
-                    && (!resp.dragged()
-                        || app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35)));
-            if send_now {
-                app.last_drag_send = std::time::Instant::now();
-                app.hid.set_ext_dsp(app.stereo_width_pct, app.loudness_pct, app.rate_profile_en, app.prof_filter, app.prof_dpll);
-                app.flash_dirty = true;
-            }
-            ui.add_space(8.0);
-            let att_txt = match last_atten {
-                Some(0) => "Hardware atten: 0.0 dB (boost scales to 0 dB at max volume)".to_string(),
-                Some(0xFF) => "Hardware atten: -INF (Muted)".to_string(),
-                Some(a) => format!("Hardware atten: -{:.1} dB (drives shelf boost)", a as f32 * 0.5),
-                None => "Hardware atten: unknown".to_string(),
-            };
-            ui.label(egui::RichText::new(att_txt).size(12.0).color(theme::dim_on_surface()));
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            if pad > 0.0 { ui.add_space(pad); }
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(vis_w, vis_h), Sense::hover());
+            draw_loudness_visual(&ui.painter_at(rect), rect, app.loudness_pct, last_atten, is_dsd || app.loudness_pct == 0);
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if pad > 0.0 { ui.add_space(pad); }
+            egui::Frame::none()
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0_f32, theme::hairline()))
+                .rounding(Rounding::same(4.0))
+                .inner_margin(egui::Margin::symmetric(14.0, 12.0))
+                .show(ui, |ui| {
+                    ui.set_width((vis_w - 30.0).max(240.0));
+                    let att_txt = match last_atten {
+                        Some(0) => "HW atten: 0.0 dB (boost scales to 0 dB at max)".to_string(),
+                        Some(0xFF) => "HW atten: -INF (Muted)".to_string(),
+                        Some(a) => format!("HW atten: -{:.1} dB (drives shelf boost)", a as f32 * 0.5),
+                        None => "HW atten: unknown".to_string(),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("ISO 226 Loudness (Settings)").size(12.0).strong().color(theme::text_on_surface()));
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(att_txt).size(11.0).color(theme::dim_on_surface()));
+                    });
+                    ui.add_space(8.0);
+                    let mut lf = app.loudness_pct as f32;
+                    let txt = format!("{:.0}%", lf);
+                    let mut changed = false;
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 20.0;
+                        let r = rotary_knob_ex(ui, &mut lf, 0.0..=100.0, 0.0, 72.0, "Amount", &txt, !is_dsd && app.loudness_pct > 0, false, 1.0, false).0;
+                        if r.changed() {
+                            app.loudness_pct = lf.round().clamp(0.0, 100.0) as u8;
+                            changed = true;
+                        }
+                        ui.vertical(|ui| {
+                            ui.add_space(24.0);
+                            let sw = (ui.available_width() - 90.0).clamp(160.0, 380.0);
+                            let opts = SliderOpts { allow_scroll: true, allow_double_click_reset: true, allow_type: true };
+                            let sr = precision_slider_ex(ui, &mut lf, 0.0..=100.0, 0.0, 1.0, sw, 0.0, false, opts, |v| format!("{v:.0}%"));
+                            if sr.changed() {
+                                app.loudness_pct = lf.round().clamp(0.0, 100.0) as u8;
+                                changed = true;
+                            }
+                        });
+                    });
+                    if changed && app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35) {
+                        app.last_drag_send = std::time::Instant::now();
+                        app.hid.set_ext_dsp(app.stereo_width_pct, app.loudness_pct, app.rate_profile_en, app.prof_filter, app.prof_dpll);
+                        app.flash_dirty = true;
+                    }
+                });
         });
     });
 }
 
 fn show_crossfeed_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, is_dsd: bool) {
     let mut changed = false;
-    let total_w = ui.available_width();
-    let vis_h = (ui.available_height() * 0.44).clamp(150.0, 230.0);
+    let avail_w = ui.available_width().max(320.0);
+    let avail_h = ui.available_height().max(260.0);
+    let vis_h = (avail_h * 0.50).clamp(150.0, 260.0);
+    let vis_w = (vis_h * 2.4).min(avail_w.min(960.0));
+    let pad = ((avail_w - vis_w) * 0.5).max(0.0);
 
-    // Top row: full-width schematic visual
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, vis_h), Sense::hover());
-    draw_crossfeed_visual_ex(
-        &ui.painter_at(rect),
-        rect,
-        app.xfeed_feed_pct,
-        app.xfeed_cutoff_hz,
-        app.phase_flags,
-        app.mono_maker_hz,
-        app.delay_l_x10,
-        app.delay_r_x10,
-        is_dsd || (app.xfeed_feed_pct == 0 && app.phase_flags == 0 && app.mono_maker_hz == 0 && app.delay_l_x10 == 0 && app.delay_r_x10 == 0),
-    );
+    // Top row: capped & centered BS2B frequency response graph
+    ui.horizontal(|ui| {
+        if pad > 0.0 { ui.add_space(pad); }
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(vis_w, vis_h), Sense::hover());
+        draw_crossfeed_visual_ex(
+            &ui.painter_at(rect),
+            rect,
+            app.xfeed_feed_pct,
+            app.xfeed_cutoff_hz,
+            app.phase_flags,
+            app.mono_maker_hz,
+            app.delay_l_x10,
+            app.delay_r_x10,
+            is_dsd || (app.xfeed_feed_pct == 0 && app.phase_flags == 0 && app.mono_maker_hz == 0 && app.delay_l_x10 == 0 && app.delay_r_x10 == 0),
+        );
+    });
 
     ui.add_space(10.0);
 
-    // Bottom row: console strip controls (Crossfeed presets + rotary knobs + polarity toggles)
+    // Bottom row: bordered console strip controls (Crossfeed presets + rotary knobs + polarity toggles)
+    ui.horizontal(|ui| {
+        if pad > 0.0 { ui.add_space(pad); }
+        egui::Frame::none()
+            .fill(theme::surface())
+            .stroke(Stroke::new(1.0_f32, theme::hairline()))
+            .rounding(Rounding::same(4.0))
+            .inner_margin(egui::Margin::symmetric(14.0, 12.0))
+            .show(ui, |ui| {
+                ui.set_width((vis_w - 30.0).max(240.0));
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 18.0;
 
@@ -670,6 +748,8 @@ fn show_crossfeed_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, is_dsd: bool)
                 changed = true;
             }
         });
+    });
+            });
     });
 
     if changed {
@@ -965,59 +1045,69 @@ fn show_softclip_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, is_dsd: bool) 
 
 fn show_dac_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, hw: Option<&crate::hid::DeviceStatus>) {
     let mut dac_changed = false;
-    egui::Grid::new("sp_dac_ed_grid")
-        .num_columns(2)
-        .min_col_width(150.0)
-        .spacing([16.0, 10.0])
+    egui::Frame::none()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0_f32, theme::hairline()))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(egui::Margin::same(14.0))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new("Digital Filter").size(12.0).color(theme::dim_on_surface()))
-                .on_hover_text("ES9038Q2M Reg 0x07[7:5]");
-            let mut f_idx = (app.dac_filter as usize).min(6);
-            egui::ComboBox::from_id_salt("sp_ed_dac_filt")
-                .width(220.0)
-                .selected_text(DAC_FILTERS[f_idx])
-                .show_ui(ui, |ui| {
-                    for (i, label) in DAC_FILTERS.iter().enumerate() {
-                        if ui.selectable_value(&mut f_idx, i, *label).changed() {
-                            app.dac_filter = f_idx as u8;
-                            dac_changed = true;
-                        }
+            ui.set_max_width(520.0);
+            ui.label(egui::RichText::new("ES9038Q2M DAC").size(12.0).strong().color(theme::text_on_surface()));
+            ui.add_space(8.0);
+            egui::Grid::new("sp_dac_ed_grid")
+                .num_columns(2)
+                .min_col_width(150.0)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("Digital Filter").size(12.0).color(theme::dim_on_surface()))
+                        .on_hover_text("ES9038Q2M Reg 0x07[7:5]");
+                    let mut f_idx = (app.dac_filter as usize).min(6);
+                    egui::ComboBox::from_id_salt("sp_ed_dac_filt")
+                        .width(220.0)
+                        .selected_text(DAC_FILTERS[f_idx])
+                        .show_ui(ui, |ui| {
+                            for (i, label) in DAC_FILTERS.iter().enumerate() {
+                                if ui.selectable_value(&mut f_idx, i, *label).changed() {
+                                    app.dac_filter = f_idx as u8;
+                                    dac_changed = true;
+                                }
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label(egui::RichText::new("DPLL Bandwidth").size(12.0).color(theme::dim_on_surface()))
+                        .on_hover_text("ES9038Q2M Reg 0x0C (1..15; 0 disables DPLL lock and mutes audio)");
+                    let mut dpll_f = app.dpll_bw.max(1) as f32;
+                    let opts = SliderOpts { allow_scroll: true, allow_double_click_reset: true, allow_type: true };
+                    if precision_slider_ex(ui, &mut dpll_f, 1.0..=15.0, 5.0, 1.0, 200.0, 0.0, false, opts, |v| format!("{v:.0}")).changed() {
+                        app.dpll_bw = dpll_f.round().clamp(1.0, 15.0) as u8;
+                        dac_changed = true;
                     }
+                    ui.end_row();
+
+                    ui.label(egui::RichText::new("Hardware Atten").size(12.0).color(theme::dim_on_surface()));
+                    let atten_str = match hw {
+                        Some(st) if st.last_atten == 0xFF => "-INF dB (Mute)".to_string(),
+                        Some(st) => format!("-{:.1} dB", st.last_atten as f32 * 0.5),
+                        None => "unknown".to_string(),
+                    };
+                    ui.label(egui::RichText::new(atten_str).size(12.0).color(theme::text_on_surface()));
+                    ui.end_row();
+
+                    ui.label(egui::RichText::new("Chip ID").size(12.0).color(theme::dim_on_surface()))
+                        .on_hover_text("ES9038Q2M Reg 0x40");
+                    let id_str = hw.map(|st| format!("0x{:02X}", st.dac_chip_id)).unwrap_or_else(|| "unknown".to_string());
+                    ui.monospace(egui::RichText::new(id_str).size(12.0).color(theme::text_on_surface()));
+                    ui.end_row();
+
+                    ui.label(egui::RichText::new("Sample-Rate Profile").size(12.0).color(theme::dim_on_surface()));
+                    ui.label(
+                        egui::RichText::new(if app.rate_profile_en { "Auto (changes filter & DPLL by sample rate)" } else { "Manual" })
+                            .size(12.0)
+                            .color(theme::dim_on_surface()),
+                    );
+                    ui.end_row();
                 });
-            ui.end_row();
-
-            ui.label(egui::RichText::new("DPLL Bandwidth").size(12.0).color(theme::dim_on_surface()))
-                .on_hover_text("ES9038Q2M Reg 0x0C (1..15; 0 disables DPLL lock and mutes audio)");
-            let mut dpll_f = app.dpll_bw.max(1) as f32;
-            let opts = SliderOpts { allow_scroll: true, allow_double_click_reset: true, allow_type: true };
-            if precision_slider_ex(ui, &mut dpll_f, 1.0..=15.0, 5.0, 1.0, 200.0, 0.0, false, opts, |v| format!("{v:.0}")).changed() {
-                app.dpll_bw = dpll_f.round().clamp(1.0, 15.0) as u8;
-                dac_changed = true;
-            }
-            ui.end_row();
-
-            ui.label(egui::RichText::new("Hardware Atten").size(12.0).color(theme::dim_on_surface()));
-            let atten_str = match hw {
-                Some(st) if st.last_atten == 0xFF => "-INF dB (Mute)".to_string(),
-                Some(st) => format!("-{:.1} dB", st.last_atten as f32 * 0.5),
-                None => "unknown".to_string(),
-            };
-            ui.label(egui::RichText::new(atten_str).size(12.0).color(theme::text_on_surface()));
-            ui.end_row();
-
-            ui.label(egui::RichText::new("Chip ID").size(12.0).color(theme::dim_on_surface()))
-                .on_hover_text("ES9038Q2M Reg 0x40");
-            let id_str = hw.map(|st| format!("0x{:02X}", st.dac_chip_id)).unwrap_or_else(|| "unknown".to_string());
-            ui.monospace(egui::RichText::new(id_str).size(12.0).color(theme::text_on_surface()));
-            ui.end_row();
-
-            ui.label(egui::RichText::new("Sample-Rate Profile").size(12.0).color(theme::dim_on_surface()));
-            ui.label(
-                egui::RichText::new(if app.rate_profile_en { "Auto (changes filter & DPLL by sample rate)" } else { "Manual" })
-                    .size(12.0)
-                    .color(theme::dim_on_surface()),
-            );
-            ui.end_row();
         });
 
     if dac_changed {
@@ -1036,143 +1126,175 @@ fn show_os_output_editor(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         app.signal_path_state.os_peak_lr
     };
 
-    if let Some(ep) = app.endpoints.iter_mut().find(|e| e.is_ks01) {
-        let hi = if guard_on { max_cap } else { 100.0 };
-        let def_v = start_vol.clamp(0.0, hi);
-        let mut vol = ep.volume_pct.round().clamp(0.0, hi);
+    egui::Frame::none()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0_f32, theme::hairline()))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(egui::Margin::same(14.0))
+        .show(ui, |ui| {
+            ui.set_max_width(820.0);
+            if let Some(ep) = app.endpoints.iter_mut().find(|e| e.is_ks01) {
+                let hi = if guard_on { max_cap } else { 100.0 };
+                let def_v = start_vol.clamp(0.0, hi);
+                let mut vol = ep.volume_pct.round().clamp(0.0, hi);
 
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 24.0;
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new(&ep.name).size(13.0).strong().color(theme::text_on_surface()));
-                ui.label(
-                    egui::RichText::new(if ep.sample_rate_hz > 0 {
-                        format!("Windows format: {} / {}-bit / {}ch", fmt_rate(ep.sample_rate_hz), ep.bits_per_sample, ep.channels)
-                    } else {
-                        "Windows format: unknown".to_string()
-                    })
-                    .size(12.0)
-                    .color(theme::dim_on_surface()),
-                );
-                ui.add_space(10.0);
-
-                // Volume: NO double-click reset (safety), normalized scroll wheel enabled
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Volume").size(12.0).color(theme::dim_on_surface()));
-                    let vol_opts = SliderOpts {
-                        allow_scroll: true,
-                        allow_double_click_reset: false,
-                        allow_type: true,
-                    };
-                    if precision_slider_ex(ui, &mut vol, 0.0..=hi, def_v, 1.0, 240.0, 2.5, false, vol_opts, |v| format!("{v:.0}%")).changed() {
-                        ep.volume_pct = vol.clamp(0.0, hi);
-                        if (app.vol_mode & 0x01) != 0 {
-                            app.hid.set_hw_volume(ep.volume_pct.round() as u8, 2);
-                        } else {
-                            let _ = set_endpoint_volume(&ep.id, ep.volume_pct);
-                        }
-                        app.vol_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));
-                    }
-                    let mute_btn = egui::Button::new(
-                        egui::RichText::new(if ep.muted { "Muted" } else { "Mute" })
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 24.0;
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(&ep.name).size(13.0).strong().color(theme::text_on_surface()));
+                        ui.label(
+                            egui::RichText::new(if ep.sample_rate_hz > 0 {
+                                format!("Windows format: {} / {}-bit / {}ch", fmt_rate(ep.sample_rate_hz), ep.bits_per_sample, ep.channels)
+                            } else {
+                                "Windows format: unknown".to_string()
+                            })
                             .size(12.0)
-                            .color(if ep.muted { theme::danger_on_surface() } else { theme::text_on_surface() }),
-                    );
-                    if ui.add(mute_btn).clicked() {
-                        ep.muted = !ep.muted;
-                        if (app.vol_mode & 0x01) != 0 {
-                            app.hid.set_hw_volume(ep.volume_pct.round() as u8, u8::from(ep.muted));
-                        } else {
-                            let _ = set_endpoint_mute(&ep.id, ep.muted);
-                        }
-                        app.vol_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));
-                    }
-                });
-                ui.add_space(6.0);
-                let cap_txt = if guard_on {
-                    format!("AVSG active: capped at {}% (drag or click value to type; scroll/2x-click disabled)", app.max_vol_pct)
-                } else {
-                    "Drag or click value to type (scroll & 2x-click reset disabled for safety)".to_string()
-                };
-                ui.label(egui::RichText::new(cap_txt).size(12.0).color(theme::dim_on_surface()));
-            });
+                            .color(theme::dim_on_surface()),
+                        );
+                        ui.add_space(10.0);
 
-            let m_w = (ui.available_width()).clamp(200.0, 320.0);
-            let (m_rect, _) = ui.allocate_exact_size(Vec2::new(m_w, 86.0), Sense::hover());
-            draw_os_peak_meter(&ui.painter_at(m_rect), m_rect, peak_lr);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Volume").size(12.0).color(theme::dim_on_surface()));
+                            let vol_opts = SliderOpts {
+                                allow_scroll: true,
+                                allow_double_click_reset: false,
+                                allow_type: true,
+                            };
+                            if precision_slider_ex(ui, &mut vol, 0.0..=hi, def_v, 1.0, 240.0, 2.5, false, vol_opts, |v| format!("{v:.0}%")).changed() {
+                                ep.volume_pct = vol.clamp(0.0, hi);
+                                if (app.vol_mode & 0x01) != 0 {
+                                    app.hid.set_hw_volume(ep.volume_pct.round() as u8, 2);
+                                } else {
+                                    let _ = set_endpoint_volume(&ep.id, ep.volume_pct);
+                                }
+                                app.vol_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));
+                            }
+                            let mute_btn = egui::Button::new(
+                                egui::RichText::new(if ep.muted { "Muted" } else { "Mute" })
+                                    .size(12.0)
+                                    .color(if ep.muted { theme::danger_on_surface() } else { theme::text_on_surface() }),
+                            );
+                            if ui.add(mute_btn).clicked() {
+                                ep.muted = !ep.muted;
+                                if (app.vol_mode & 0x01) != 0 {
+                                    app.hid.set_hw_volume(ep.volume_pct.round() as u8, u8::from(ep.muted));
+                                } else {
+                                    let _ = set_endpoint_mute(&ep.id, ep.muted);
+                                }
+                                app.vol_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));
+                            }
+                        });
+                        ui.add_space(6.0);
+                        let cap_txt = if guard_on {
+                            format!("AVSG active: capped at {}% (scroll enabled; 2x-click reset disabled for safety)", app.max_vol_pct)
+                        } else {
+                            "Drag, scroll, or click value to type (2x-click reset disabled for safety)".to_string()
+                        };
+                        ui.label(egui::RichText::new(cap_txt).size(11.0).color(theme::dim_on_surface()));
+                    });
+
+                    let m_w = ui.available_width().clamp(200.0, 320.0);
+                    let (m_rect, _) = ui.allocate_exact_size(Vec2::new(m_w, 86.0), Sense::hover());
+                    draw_os_peak_meter(&ui.painter_at(m_rect), m_rect, peak_lr);
+                });
+            } else {
+                ui.label(egui::RichText::new("KS01 Windows audio endpoint: unknown (not detected).").size(12.0).color(theme::warn_on_surface()));
+            }
         });
-    } else {
-        ui.label(egui::RichText::new("KS01 Windows audio endpoint: unknown (not detected).").size(12.0).color(theme::warn_on_surface()));
-    }
 }
 
 fn show_usb_readonly(app: &OpenKs01App, ui: &mut egui::Ui, hw: Option<&crate::hid::DeviceStatus>) {
-    egui::Grid::new("sp_usb_ro_grid")
-        .num_columns(2)
-        .min_col_width(150.0)
-        .spacing([16.0, 8.0])
+    egui::Frame::none()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0_f32, theme::hairline()))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(egui::Margin::same(14.0))
         .show(ui, |ui| {
-            let conn = app.hid.connected_label.as_deref().unwrap_or("Disconnected (Demo Mode)");
-            ui.label(egui::RichText::new("HID Device").size(12.0).color(theme::dim_on_surface()));
-            ui.label(egui::RichText::new(conn).size(12.0).color(theme::text_on_surface()));
-            ui.end_row();
+            ui.set_max_width(480.0);
+            ui.label(egui::RichText::new("USB UAC2").size(12.0).strong().color(theme::text_on_surface()));
+            ui.add_space(8.0);
+            egui::Grid::new("sp_usb_ro_grid")
+                .num_columns(2)
+                .min_col_width(150.0)
+                .spacing([16.0, 8.0])
+                .show(ui, |ui| {
+                    let conn = app.hid.connected_label.as_deref().unwrap_or("Disconnected (Demo Mode)");
+                    ui.label(egui::RichText::new("HID Device").size(12.0).color(theme::dim_on_surface()));
+                    ui.label(egui::RichText::new(conn).size(12.0).color(theme::text_on_surface()));
+                    ui.end_row();
 
-            ui.label(egui::RichText::new("Stream Format").size(12.0).color(theme::dim_on_surface()));
-            let fmt = match hw {
-                Some(st) if st.is_dsd => {
-                    let mult = if st.sample_rate_hz >= 705_600 { 256 } else if st.sample_rate_hz >= 352_800 { 128 } else { 64 };
-                    format!("DSD{mult} (DoP) / 1-bit")
-                }
-                Some(st) => format!("PCM {} / {}-bit", fmt_rate(st.sample_rate_hz), app.stream_bit_depth),
-                None => "unknown".to_string(),
-            };
-            ui.label(egui::RichText::new(fmt).size(12.0).color(theme::text_on_surface()));
-            ui.end_row();
+                    ui.label(egui::RichText::new("Stream Format").size(12.0).color(theme::dim_on_surface()));
+                    let fmt = match hw {
+                        Some(st) if st.is_dsd => {
+                            let mult = if st.sample_rate_hz >= 705_600 { 256 } else if st.sample_rate_hz >= 352_800 { 128 } else { 64 };
+                            format!("DSD{mult} (DoP) / 1-bit")
+                        }
+                        Some(st) => format!("PCM {} / {}-bit", fmt_rate(st.sample_rate_hz), app.stream_bit_depth),
+                        None => "unknown".to_string(),
+                    };
+                    ui.label(egui::RichText::new(fmt).size(12.0).color(theme::text_on_surface()));
+                    ui.end_row();
 
-            ui.label(egui::RichText::new("DMA Counters").size(12.0).color(theme::dim_on_surface()));
-            let cnt = hw
-                .map(|st| format!("Overrun {} | Underrun {}", st.overrun_count, st.underrun_count))
-                .unwrap_or_else(|| "unknown".to_string());
-            ui.label(egui::RichText::new(cnt).size(12.0).color(theme::text_on_surface()));
-            ui.end_row();
+                    ui.label(egui::RichText::new("DMA Counters").size(12.0).color(theme::dim_on_surface()));
+                    let cnt = hw
+                        .map(|st| format!("Overrun {} | Underrun {}", st.overrun_count, st.underrun_count))
+                        .unwrap_or_else(|| "unknown".to_string());
+                    ui.label(egui::RichText::new(cnt).size(12.0).color(theme::text_on_surface()));
+                    ui.end_row();
 
-            ui.label(egui::RichText::new("Firmware").size(12.0).color(theme::dim_on_surface()));
-            let fw = if app.fw_version > 0 { format!("v{}", app.fw_version) } else { "unknown".to_string() };
-            ui.label(egui::RichText::new(fw).size(12.0).color(theme::text_on_surface()));
-            ui.end_row();
+                    ui.label(egui::RichText::new("Firmware").size(12.0).color(theme::dim_on_surface()));
+                    let fw = if app.fw_version > 0 { format!("v{}", app.fw_version) } else { "unknown".to_string() };
+                    ui.label(egui::RichText::new(fw).size(12.0).color(theme::text_on_surface()));
+                    ui.end_row();
+                });
         });
 }
 
 fn show_output_readonly(app: &OpenKs01App, ui: &mut egui::Ui, hw: Option<&crate::hid::DeviceStatus>) {
     let ep = app.endpoints.iter().find(|e| e.is_ks01);
-    egui::Grid::new("sp_out_ro_grid")
-        .num_columns(2)
-        .min_col_width(150.0)
-        .spacing([16.0, 8.0])
+    egui::Frame::none()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0_f32, theme::hairline()))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(egui::Margin::same(14.0))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new("Analog Stage").size(12.0).color(theme::dim_on_surface()));
-            ui.label(egui::RichText::new("3.5mm Single-Ended (ES9603Q)").size(12.0).color(theme::text_on_surface()));
-            ui.end_row();
+            ui.set_max_width(520.0);
+            ui.label(egui::RichText::new("Output").size(12.0).strong().color(theme::text_on_surface()));
+            ui.add_space(8.0);
+            egui::Grid::new("sp_out_ro_grid")
+                .num_columns(2)
+                .min_col_width(150.0)
+                .spacing([16.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("Analog Stage").size(12.0).color(theme::dim_on_surface()));
+                    ui.label(egui::RichText::new("3.5mm Single-Ended (ES9603Q)").size(12.0).color(theme::text_on_surface()));
+                    ui.end_row();
 
-            ui.label(egui::RichText::new("Volume Mode").size(12.0).color(theme::dim_on_surface()));
-            let vm = if app.vol_mode == 1 { "Independent HW" } else { "Synced OS Volume" };
-            ui.label(egui::RichText::new(vm).size(12.0).color(theme::text_on_surface()));
-            ui.end_row();
+                    ui.label(egui::RichText::new("Volume Mode").size(12.0).color(theme::dim_on_surface()));
+                    let curve = if (app.vol_mode & 0x80) != 0 { "Log x^3" } else { "Linear" };
+                    let vm = if (app.vol_mode & 0x01) != 0 {
+                        format!("Independent HW ({curve})")
+                    } else {
+                        format!("Synced OS Volume ({curve})")
+                    };
+                    ui.label(egui::RichText::new(vm).size(12.0).color(theme::text_on_surface()));
+                    ui.end_row();
 
-            ui.label(egui::RichText::new("Output Level").size(12.0).color(theme::dim_on_surface()));
-            let muted = ep.map(|e| e.muted).unwrap_or(false) || hw.map(|s| s.last_atten == 0xFF).unwrap_or(false);
-            let lvl = if muted {
-                "Muted".to_string()
-            } else if let Some(ep) = ep {
-                format!("{:.0}%", ep.volume_pct.round())
-            } else {
-                "unknown".to_string()
-            };
-            ui.label(egui::RichText::new(lvl).size(12.0).color(theme::text_on_surface()));
-            ui.end_row();
+                    ui.label(egui::RichText::new("Output Level").size(12.0).color(theme::dim_on_surface()));
+                    let muted = ep.map(|e| e.muted).unwrap_or(false) || hw.map(|s| s.last_atten == 0xFF).unwrap_or(false);
+                    let lvl = if muted {
+                        "Muted".to_string()
+                    } else if let Some(ep) = ep {
+                        format!("{:.0}%", ep.volume_pct.round())
+                    } else {
+                        "unknown".to_string()
+                    };
+                    ui.label(egui::RichText::new(lvl).size(12.0).color(theme::text_on_surface()));
+                    ui.end_row();
 
-            ui.label(egui::RichText::new("Connected Load").size(12.0).color(theme::dim_on_surface()));
-            ui.label(egui::RichText::new("unknown (no hardware jack-sense / impedance sensor)").size(12.0).color(theme::dim_on_surface()));
-            ui.end_row();
+                    ui.label(egui::RichText::new("Connected Load").size(12.0).color(theme::dim_on_surface()));
+                    ui.label(egui::RichText::new("unknown (no hardware jack-sense / impedance sensor)").size(12.0).color(theme::dim_on_surface()));
+                    ui.end_row();
+                });
         });
 }
