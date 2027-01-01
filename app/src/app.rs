@@ -210,9 +210,10 @@ impl OpenKs01App {
         let bg_dev = Arc::clone(&now_playing_dev);
         let bg_en = Arc::clone(&now_playing_en_flag);
         std::thread::spawn(move || {
+            let mut poller = media_win::NowPlayingPoller::new();
             let mut last_pushed = String::from("\x01");
             loop {
-                let txt = media_win::get_now_playing_text().unwrap_or_default();
+                let txt = poller.poll().unwrap_or_default();
                 let mut changed = false;
                 if let Ok(mut guard) = bg_np.lock() {
                     if *guard != txt {

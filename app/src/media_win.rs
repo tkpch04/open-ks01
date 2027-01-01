@@ -1,16 +1,41 @@
 #[cfg(windows)]
-pub fn get_now_playing_text() -> Option<String> {
-    use windows::Media::Control::{
-        GlobalSystemMediaTransportControlsSessionManager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
-    };
+pub struct NowPlayingPoller {
+    mgr: Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager>,
+}
 
-    let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-        .ok()?
-        .get()
-        .ok()?;
-    let mut chosen = None;
-    if let Ok(sessions) = mgr.GetSessions() {
+#[cfg(windows)]
+impl NowPlayingPoller {
+    pub fn new() -> Self {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            );
+        }
+        Self { mgr: None }
+    }
+
+    pub fn poll(&mut self) -> Option<String> {
+        use windows::Media::Control::{
+            GlobalSystemMediaTransportControlsSessionManager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+        };
+
+        if self.mgr.is_none() {
+            self.mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                .ok()
+                .and_then(|op| op.get().ok());
+        }
+        let mgr = self.mgr.as_ref()?;
+        let sessions = match mgr.GetSessions() {
+            Ok(s) => s,
+            Err(_) => {
+                // Manager went stale (e.g. player restart / suspend) -> re-acquire next tick.
+                self.mgr = None;
+                return None;
+            }
+        };
+        let mut chosen = None;
         for s in sessions {
             if let Ok(pb) = s.GetPlaybackInfo() {
                 if let Ok(st) = pb.PlaybackStatus() {
@@ -21,24 +46,44 @@ pub fn get_now_playing_text() -> Option<String> {
                 }
             }
         }
+        let session = chosen.or_else(|| mgr.GetCurrentSession().ok())?;
+        let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+        let title = props.Title().ok()?.to_string();
+        let artist = props.Artist().ok().map(|s| s.to_string()).unwrap_or_default();
+        let t = title.trim();
+        let a = artist.trim();
+        if t.is_empty() && a.is_empty() {
+            return None;
+        }
+        let combined = if a.is_empty() {
+            t.to_string()
+        } else if t.is_empty() {
+            a.to_string()
+        } else {
+            format!("{a} - {t}")
+        };
+        Some(sanitize_oled_ascii(&combined))
     }
-    let session = chosen.or_else(|| mgr.GetCurrentSession().ok())?;
-    let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
-    let title = props.Title().ok()?.to_string();
-    let artist = props.Artist().ok().map(|s| s.to_string()).unwrap_or_default();
-    let t = title.trim();
-    let a = artist.trim();
-    if t.is_empty() && a.is_empty() {
-        return None;
+}
+
+#[cfg(not(windows))]
+pub struct NowPlayingPoller;
+
+#[cfg(not(windows))]
+impl NowPlayingPoller {
+    pub fn new() -> Self {
+        Self
     }
-    let combined = if a.is_empty() {
-        t.to_string()
-    } else if t.is_empty() {
-        a.to_string()
-    } else {
-        format!("{a} - {t}")
-    };
-    Some(sanitize_oled_ascii(&combined))
+
+    pub fn poll(&mut self) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(windows)]
+pub fn get_now_playing_text() -> Option<String> {
+    let mut poller = NowPlayingPoller::new();
+    poller.poll()
 }
 
 #[cfg(not(windows))]
