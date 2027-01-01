@@ -440,11 +440,20 @@ impl OpenKs01App {
         }
     }
 
-    /// Pull the real PEQ bands & slot name stored on the KS01 for the active slot
+    /// Pull the real PEQ bands, per-slot preamp/balance/soft_clip & slot name stored on the KS01
     /// (prevents overwriting saved flash presets with Desktop defaults on connect/slot switch).
     pub fn pull_active_slot_from_device(&mut self) {
         if !self.hid.is_connected() || self.active_slot >= NUM_SLOTS {
             return;
+        }
+        if let Some(st) = self.hid.get_status() {
+            let s = &mut self.slots[self.active_slot];
+            s.preamp_db = st.preamp_db;
+            s.balance_db = st.balance_db;
+            s.soft_clip = st.soft_clip;
+            self.auto_headroom = st.auto_headroom;
+            self.crossfeed = st.crossfeed;
+            self.hw_status = Some(st);
         }
         for i in 0..crate::peq::NUM_BANDS {
             if let Some(b) = self.hid.get_peq_band(i) {
@@ -710,12 +719,22 @@ impl OpenKs01App {
             if self.last_reconnect_try.elapsed() >= Duration::from_secs(2) {
                 self.last_reconnect_try = Instant::now();
                 if let Some(st) = self.hid.get_status() {
-            self.hid.set_time_now();
                     self.usb_streaming = self
                         .prev_rx_frames
                         .map(|prev| st.usb_rx_frames != prev)
                         .unwrap_or(false);
                     self.prev_rx_frames = Some(st.usb_rx_frames);
+                    // Reconcile Synced OS volume if Windows usbaudio2.sys dropped SET_CUR after switching outputs
+                    let hold = self.vol_hold_until.map(|t| Instant::now() < t).unwrap_or(false);
+                    if !hold && (self.vol_mode & 0x01) == 0 {
+                        if let Some(ep) = self.endpoints.iter().find(|e| e.is_ks01) {
+                            let target_pct = ep.volume_pct.round().clamp(0.0, self.max_vol_pct as f32) as u8;
+                            let diff = target_pct.abs_diff(st.vol_pct);
+                            if diff >= 2 || ep.muted != st.is_muted {
+                                self.hid.set_hw_volume(target_pct, u8::from(ep.muted));
+                            }
+                        }
+                    }
                     self.hw_status = Some(st);
                     ctx.request_repaint();
                 }

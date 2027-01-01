@@ -201,6 +201,35 @@ internal fun MainActivity.renderEqTab() {
                     doSwitch()
                 }
             }
+            setOnLongClickListener {
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                val input = android.widget.EditText(this@renderEqTab).apply {
+                    setText(slots[idx].name)
+                    setTextColor(Palette.TEXT)
+                    setHintTextColor(Palette.SECONDARY)
+                    hint = "Preset name (max 15 chars)"
+                    setSingleLine(true)
+                    setSelection(text.length)
+                }
+                AlertDialog.Builder(this@renderEqTab, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Rename Slot ${idx + 1}")
+                    .setView(input)
+                    .setPositiveButton("Rename") { _, _ ->
+                        val clean = input.text.toString().trim().take(15)
+                        if (clean.isNotEmpty()) {
+                            slots[idx] = slots[idx].copy(name = clean)
+                            markDirty()
+                            renderCurrentTab()
+                            Ks01Service.usbExec.execute {
+                                hid.setSlotName(idx, clean)
+                                Ks01Service.refreshNotification()
+                            }
+                        }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+                true
+            }
         }
         slotTabViews[idx] = slotTv
         slotRow.addView(slotTv, LinearLayout.LayoutParams(WRAP_CONTENT, dp(42)).apply {

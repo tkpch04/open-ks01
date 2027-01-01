@@ -378,6 +378,7 @@ internal object EkfFlasher {
             .setCancelable(false)
             .setNegativeButton("Close", null)
             .show()
+        dlg.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val closeBtn = dlg.getButton(AlertDialog.BUTTON_NEGATIVE)
         closeBtn.isEnabled = false
 
@@ -394,8 +395,20 @@ internal object EkfFlasher {
 
         flashExec.execute {
             try {
-                val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Cannot read selected file")
+                val maxFileBytes = 2 * 1024 * 1024
+                val bytes = activity.contentResolver.openInputStream(uri)?.use { ins ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxFileBytes) error("File too large (> 2 MB); please pick a valid .ekf firmware")
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: error("Cannot read selected file")
                 val info = unpackEkf(bytes)
                 log("Verified EKF: ${info.label} (${info.core.size} B, CRC 0x${info.storedCrc.toString(16)})", 8)
 

@@ -31,7 +31,7 @@ internal fun MainActivity.renderDacOledTab() {
         }
     })
     tabContent.addView(makeHairline())
-    tabContent.addView(makeSwitchRow("Logarithmic Curve (IEM -80 dB)", (volMode and 0x80) != 0) { on ->
+    tabContent.addView(makeSwitchRow("Logarithmic Curve (x^3 IEM)", (volMode and 0x80) != 0) { on ->
         volMode = (volMode and 0x01) or (if (on) 0x80 else 0); sendVolCfgAsync()
     })
     tabContent.addView(makeHairline())

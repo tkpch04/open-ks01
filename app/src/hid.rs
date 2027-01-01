@@ -95,7 +95,12 @@ pub struct ExtStatus {
 pub struct DeviceStatus {
     pub sample_rate_hz: u32,
     pub is_dsd: bool,
+    pub is_muted: bool,
     pub peq_enabled: bool,
+    pub preamp_db: f32,
+    pub balance_db: f32,
+    pub soft_clip: bool,
+    pub vol_pct: u8,
     pub dac_filter: u8,
     pub vol_mode: u8,
     pub max_vol_pct: u8,
@@ -768,20 +773,31 @@ impl Ks01HidClient {
         if n >= off + 60 {
             btn_map.copy_from_slice(&r[52..60]);
         }
-        let (auto_headroom, crossfeed, is_dsd) = if n >= off + 62 {
-            (r[60] != 0, (r[61] & 0x03).min(3), (r[61] & 0x80) != 0)
+        let (auto_headroom, crossfeed, is_dsd, flag_muted) = if n >= off + 62 {
+            (r[60] != 0, (r[61] & 0x03).min(3), (r[61] & 0x80) != 0, (r[61] & 0x40) != 0)
         } else {
-            (false, 0, false)
+            (false, 0, false, false)
         };
         let auto_trim_db = if n >= off + 63 {
             Some(-(r[62] as f32) / 10.0)
         } else {
             None
         };
+        let preamp_db = (i16::from_le_bytes([r[7], r[8]]) as f32 / 10.0).clamp(-15.0, 6.0);
+        let balance_db = (i16::from_le_bytes([r[20], r[21]]) as f32 / 10.0).clamp(-30.0, 30.0);
+        let soft_clip = r[22] != 0;
+        let vol_pct = r[27].min(100);
+        let last_atten = r[40];
+        let is_muted = flag_muted || last_atten == 0xFF;
         Some(DeviceStatus {
             sample_rate_hz: u32::from_le_bytes([r[2], r[3], r[4], r[5]]),
             is_dsd,
+            is_muted,
             peq_enabled: r[6] != 0,
+            preamp_db,
+            balance_db,
+            soft_clip,
+            vol_pct,
             dac_filter: r[9].min(6),
             vol_mode: r[10] & 0x81,
             max_vol_pct: r[11].clamp(10, 100),

@@ -226,8 +226,8 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 }
                 ui.add_space(8.0);
                 if ui
-                    .checkbox(&mut is_log, "Logarithmic (IEM -80 dB)")
-                    .on_hover_text("FW v52+: linear-in-dB curve down to -80 dB for finer control on sensitive IEMs")
+                    .checkbox(&mut is_log, "Logarithmic (x^3 IEM)")
+                    .on_hover_text("FW v60+: perceptual x^3 curve (60 * log10(x)) for smooth IEM & headphone control")
                     .changed()
                 {
                     app.vol_mode = u8::from(is_indep) | (u8::from(is_log) * 0x80);

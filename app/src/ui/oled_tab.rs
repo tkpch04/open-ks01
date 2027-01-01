@@ -401,13 +401,15 @@ fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
                 }
             }
 
-            p.text(
-                Pos2::new(screen.right() - 4.0, screen.bottom() - 3.0),
-                egui::Align2::RIGHT_BOTTOM,
-                if app.oled_flip_180 { "180deg" } else { "0deg" },
-                egui::FontId::proportional(8.5),
-                dim,
-            );
+            if app.oled_mode != 8 {
+                p.text(
+                    Pos2::new(screen.right() - 4.0, screen.bottom() - 3.0),
+                    egui::Align2::RIGHT_BOTTOM,
+                    if app.oled_flip_180 { "180deg" } else { "0deg" },
+                    egui::FontId::proportional(8.5),
+                    dim,
+                );
+            }
         }
 
         let cap = if app.hid.is_connected() {

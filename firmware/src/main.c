@@ -1047,10 +1047,14 @@ int main(void) {
             (void)es9038_set_volume_attenuation(&i2c, 0xFFu);
             if (g_dev.is_dsd != s_last_dsd) {
                 s_last_dsd = g_dev.is_dsd;
-                (void)es9038_set_input_mode(&i2c, s_last_dsd);
+                for (int tries = 0; tries < 3; ++tries) {
+                    if (es9038_set_input_mode(&i2c, s_last_dsd) == 0) break;
+                }
             }
             if (rate_dirty) {
-                (void)es9038_set_sample_rate(&i2c, g_dev.sample_rate_hz);
+                for (int tries = 0; tries < 3; ++tries) {
+                    if (es9038_set_sample_rate(&i2c, g_dev.sample_rate_hz) == 0) break;
+                }
                 if (g_dev.cfg.rate_profile_en) {
                     ks01_device_apply_rate_profile(&g_dev);
                 }
