@@ -510,6 +510,24 @@ static void load_saved_config_from_nor(ks01_device_state_t *dev) {
         dev->current_vol_pct = dev->cfg.startup_vol_pct;
         return;
     }
+    if (ks01_cfg_try_migrate_v5(g_nor_sector_buf, KS01_NOR_SECTOR_SIZE, &saved)) {
+        dev->cfg = saved;
+        dev->current_vol_pct = dev->cfg.startup_vol_pct;
+        dev->save_flash_requested = true;
+        return;
+    }
+    if (ks01_cfg_try_migrate_v4(g_nor_sector_buf, KS01_NOR_SECTOR_SIZE, &saved)) {
+        dev->cfg = saved;
+        dev->current_vol_pct = dev->cfg.startup_vol_pct;
+        dev->save_flash_requested = true;
+        return;
+    }
+    if (ks01_cfg_try_migrate_v3(g_nor_sector_buf, KS01_NOR_SECTOR_SIZE, &saved)) {
+        dev->cfg = saved;
+        dev->current_vol_pct = dev->cfg.startup_vol_pct;
+        dev->save_flash_requested = true;
+        return;
+    }
     if (ks01_cfg_try_migrate_v2(g_nor_sector_buf, KS01_NOR_SECTOR_SIZE, &saved)) {
         dev->cfg = saved;
         dev->current_vol_pct = dev->cfg.startup_vol_pct;
@@ -1311,11 +1329,20 @@ int main(void) {
                         uint8_t spf = 0u;
                         if (g_dev.cfg.peq_enabled) spf |= 0x01u;
                         if (g_dev.cfg.stereo_width_pct != 100u) spf |= 0x02u;
-                        if (sl->crossfeed > 0u) spf |= 0x04u;
+                        if (sl->crossfeed > 0u || g_dev.cfg.xfeed_feed_pct > 0u ||
+                            g_dev.cfg.phase_flags != 0u || g_dev.cfg.mono_maker_hz >= 40u ||
+                            g_dev.cfg.delay_l_x10 > 0u || g_dev.cfg.delay_r_x10 > 0u) spf |= 0x04u;
                         if (g_dev.cfg.loudness_pct > 0u) spf |= 0x08u;
                         if (sl->soft_clip) spf |= 0x10u;
                         if (sl->auto_headroom) spf |= 0x20u;
+                        if (g_dev.cfg.comp_enabled || g_dev.cfg.color_mode != 0u || g_dev.cfg.deess_enabled) spf |= 0x40u;
                         g_dev.vis.sp_flags = spf;
+                        uint8_t dmask = 0u;
+                        if (g_dev.cfg.comp_enabled) dmask |= 0x01u;
+                        if (g_dev.cfg.color_mode != 0u) dmask |= 0x02u;
+                        if (g_dev.cfg.deess_enabled) dmask |= 0x04u;
+                        if (sl->soft_clip && (g_dev.peq.enabled || g_dev.cfg.loudness_pct > 0u)) dmask |= 0x08u;
+                        g_dev.vis.sp_dyn_mask = dmask;
                         g_dev.vis.sp_vol_log = ((g_dev.cfg.vol_mode & KS01_VOL_CURVE_LOG) != 0u) ? 1u : 0u;
                         g_dev.vis.widget_count = g_dev.widget_count;
                         g_dev.vis.widgets = g_dev.widgets;

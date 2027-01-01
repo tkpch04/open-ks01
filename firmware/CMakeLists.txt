@@ -56,6 +56,10 @@ if(CMAKE_CROSSCOMPILING)
     )
     target_include_directories(${FW_TARGET_NAME}.elf PRIVATE src ${TUSB_DIR})
     target_compile_options(${FW_TARGET_NAME}.elf PRIVATE -Wall -Wextra -Werror)
+    set_source_files_properties(
+        src/flash_config.c src/hid_protocol.c src/main.c src/oled_ssd1306.c
+        PROPERTIES COMPILE_OPTIONS "-Os"
+    )
     if(OPENKS01_HW_FAULT_TEST)
         target_compile_definitions(${FW_TARGET_NAME}.elf PRIVATE OPENKS01_HW_FAULT_TEST=1)
     endif()

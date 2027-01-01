@@ -48,9 +48,9 @@ typedef struct {
 
 peq_band_cfg_t ks01_band_unpack(ks01_band_packed_t p) {
     uint8_t type = p.type_ch & 0x0Fu;
-    uint8_t ch = (uint8_t)((p.type_ch >> 4) & 0x03u);
+    uint8_t ch = (uint8_t)((p.type_ch >> 4) & 0x07u);
     if (type > (uint8_t)PEQ_BAND_HIGHPASS) type = (uint8_t)PEQ_BAND_PEAK;
-    if (ch > (uint8_t)PEQ_CH_RIGHT) ch = (uint8_t)PEQ_CH_BOTH;
+    if (ch > (uint8_t)PEQ_CH_SIDE) ch = (uint8_t)PEQ_CH_BOTH;
     return (peq_band_cfg_t){
         .type = (peq_band_type_t)type,
         .ch = ch,
@@ -62,7 +62,7 @@ peq_band_cfg_t ks01_band_unpack(ks01_band_packed_t p) {
 
 ks01_band_packed_t ks01_band_pack(peq_band_cfg_t b) {
     uint8_t type = ((uint8_t)b.type <= (uint8_t)PEQ_BAND_HIGHPASS) ? (uint8_t)b.type : (uint8_t)PEQ_BAND_PEAK;
-    uint8_t ch = (b.ch <= (uint8_t)PEQ_CH_RIGHT) ? b.ch : (uint8_t)PEQ_CH_BOTH;
+    uint8_t ch = (b.ch <= (uint8_t)PEQ_CH_SIDE) ? b.ch : (uint8_t)PEQ_CH_BOTH;
     int32_t f = (int32_t)(b.freq_hz + 0.5f);
     if (f < 20) f = 20;
     if (f > 20000) f = 20000;
@@ -135,6 +135,31 @@ void ks01_cfg_load_defaults(ks01_flash_config_t *cfg) {
     cfg->prof_dpll[0] = 5u;
     cfg->prof_dpll[1] = 4u;
     cfg->prof_dpll[2] = 3u;
+
+    cfg->xfeed_feed_pct = 0u;
+    cfg->xfeed_cutoff_hz = 700u;
+    cfg->phase_flags = 0u;
+    cfg->mono_maker_hz = 0u;
+    cfg->delay_l_x10 = 0u;
+    cfg->delay_r_x10 = 0u;
+
+    cfg->comp_enabled = 0u;
+    cfg->comp_thresh_x10 = -180;
+    cfg->comp_ratio_x10 = 30u;
+    cfg->comp_attack_ms = 10u;
+    cfg->comp_release_ms = 120u;
+    cfg->comp_knee_db = 6u;
+    cfg->comp_makeup_x10 = 0u;
+    cfg->limiter_ceil_x10 = -3;
+
+    cfg->color_mode = 0u;
+    cfg->color_drive_pct = 25u;
+    cfg->color_mix_pct = 50u;
+    cfg->deess_enabled = 0u;
+    cfg->deess_freq_hz = 6500u;
+    cfg->deess_thresh_x10 = -180;
+    cfg->deess_max_cut_x10 = 60u;
+    cfg->deess_q_x100 = 200u;
 
     cfg->buttons = (ks01_button_map_t){
         .vol_up_single = BTN_ACT_VOL_UP,
@@ -257,6 +282,280 @@ bool ks01_cfg_try_migrate_v2(const uint8_t *raw, size_t len, ks01_flash_config_t
             });
         }
     }
+    ks01_cfg_seal(out);
+    return true;
+}
+
+typedef struct {
+    uint32_t           magic;
+    uint16_t           schema_ver;
+    uint16_t           payload_len;
+    uint32_t           crc32;
+    uint8_t            active_slot;
+    uint8_t            peq_enabled;
+    uint8_t            dac_filter;
+    uint8_t            dpll_bandwidth;
+    int16_t            thd_c2;
+    int16_t            thd_c3;
+    uint8_t            anti_standby;
+    uint8_t            vol_mode;
+    uint8_t            max_vol_pct;
+    uint8_t            startup_vol_pct;
+    uint8_t            soft_ramp;
+    uint8_t            oled_enabled;
+    uint8_t            oled_timeout_sec;
+    uint8_t            oled_brightness;
+    uint8_t            oled_flip_180;
+    uint8_t            oled_mode;
+    uint8_t            oled_marquee_speed;
+    uint8_t            stereo_width_pct;
+    uint8_t            loudness_pct;
+    uint8_t            rate_profile_en;
+    uint8_t            prof_filter[3];
+    uint8_t            prof_dpll[3];
+    ks01_button_map_t  buttons;
+    ks01_preset_slot_t slots[KS01_PRESET_SLOTS];
+} ks01_flash_config_v3_t;
+
+bool ks01_cfg_try_migrate_v3(const uint8_t *raw, size_t len, ks01_flash_config_t *out) {
+    if (!raw || !out || len < sizeof(ks01_flash_config_v3_t)) return false;
+    ks01_flash_config_v3_t v3;
+    memcpy(&v3, raw, sizeof(v3));
+    if (v3.magic != KS01_CFG_MAGIC || v3.schema_ver != KS01_CFG_SCHEMA_V3 ||
+        v3.payload_len != (uint16_t)sizeof(v3) || v3.active_slot >= KS01_PRESET_SLOTS) {
+        return false;
+    }
+    uint32_t expected_crc = v3.crc32;
+    v3.crc32 = 0u;
+    if (ks01_cfg_crc32((const uint8_t *)&v3, sizeof(v3)) != expected_crc) {
+        return false;
+    }
+
+    ks01_cfg_load_defaults(out);
+    out->active_slot = v3.active_slot;
+    out->peq_enabled = v3.peq_enabled;
+    out->dac_filter = (v3.dac_filter < 7u) ? v3.dac_filter : 1u;
+    out->dpll_bandwidth = (v3.dpll_bandwidth <= 15u) ? v3.dpll_bandwidth : 5u;
+    out->thd_c2 = v3.thd_c2;
+    out->thd_c3 = v3.thd_c3;
+    out->anti_standby = v3.anti_standby;
+    out->vol_mode = v3.vol_mode;
+    out->max_vol_pct = (v3.max_vol_pct >= 10u && v3.max_vol_pct <= 100u) ? v3.max_vol_pct : 100u;
+    out->startup_vol_pct = (v3.startup_vol_pct <= out->max_vol_pct) ? v3.startup_vol_pct : out->max_vol_pct;
+    out->soft_ramp = v3.soft_ramp;
+    out->oled_enabled = v3.oled_enabled;
+    out->oled_timeout_sec = v3.oled_timeout_sec;
+    out->oled_brightness = v3.oled_brightness;
+    out->oled_flip_180 = v3.oled_flip_180;
+    out->oled_mode = v3.oled_mode;
+    out->oled_marquee_speed = v3.oled_marquee_speed;
+    out->stereo_width_pct = (v3.stereo_width_pct <= 200u) ? v3.stereo_width_pct : 100u;
+    out->loudness_pct = (v3.loudness_pct <= 100u) ? v3.loudness_pct : 0u;
+    out->rate_profile_en = v3.rate_profile_en ? 1u : 0u;
+    memcpy(out->prof_filter, v3.prof_filter, 3u);
+    memcpy(out->prof_dpll, v3.prof_dpll, 3u);
+    out->buttons = v3.buttons;
+    memcpy(out->slots, v3.slots, sizeof(v3.slots));
+
+    static const uint8_t k_xf_pct[4] = { 0u, 25u, 40u, 55u };
+    uint8_t xf = v3.slots[v3.active_slot].crossfeed;
+    out->xfeed_feed_pct = (xf <= 3u) ? k_xf_pct[xf] : 0u;
+    out->xfeed_cutoff_hz = 700u;
+    out->phase_flags = 0u;
+    out->mono_maker_hz = 0u;
+    out->delay_l_x10 = 0u;
+    out->delay_r_x10 = 0u;
+
+    ks01_cfg_seal(out);
+    return true;
+}
+
+typedef struct {
+    uint32_t           magic;
+    uint16_t           schema_ver;
+    uint16_t           payload_len;
+    uint32_t           crc32;
+    uint8_t            active_slot;
+    uint8_t            peq_enabled;
+    uint8_t            dac_filter;
+    uint8_t            dpll_bandwidth;
+    int16_t            thd_c2;
+    int16_t            thd_c3;
+    uint8_t            anti_standby;
+    uint8_t            vol_mode;
+    uint8_t            max_vol_pct;
+    uint8_t            startup_vol_pct;
+    uint8_t            soft_ramp;
+    uint8_t            oled_enabled;
+    uint8_t            oled_timeout_sec;
+    uint8_t            oled_brightness;
+    uint8_t            oled_flip_180;
+    uint8_t            oled_mode;
+    uint8_t            oled_marquee_speed;
+    uint8_t            stereo_width_pct;
+    uint8_t            loudness_pct;
+    uint8_t            rate_profile_en;
+    uint8_t            prof_filter[3];
+    uint8_t            prof_dpll[3];
+    uint8_t            xfeed_feed_pct;
+    uint16_t           xfeed_cutoff_hz;
+    uint8_t            phase_flags;
+    uint8_t            mono_maker_hz;
+    uint8_t            delay_l_x10;
+    uint8_t            delay_r_x10;
+    ks01_button_map_t  buttons;
+    ks01_preset_slot_t slots[KS01_PRESET_SLOTS];
+} ks01_flash_config_v4_t;
+
+bool ks01_cfg_try_migrate_v4(const uint8_t *raw, size_t len, ks01_flash_config_t *out) {
+    if (!raw || !out || len < sizeof(ks01_flash_config_v4_t)) return false;
+    ks01_flash_config_v4_t v4;
+    memcpy(&v4, raw, sizeof(v4));
+    if (v4.magic != KS01_CFG_MAGIC || v4.schema_ver != KS01_CFG_SCHEMA_V4 ||
+        v4.payload_len != (uint16_t)sizeof(v4) || v4.active_slot >= KS01_PRESET_SLOTS) {
+        return false;
+    }
+    uint32_t expected_crc = v4.crc32;
+    v4.crc32 = 0u;
+    if (ks01_cfg_crc32((const uint8_t *)&v4, sizeof(v4)) != expected_crc) {
+        return false;
+    }
+
+    ks01_cfg_load_defaults(out);
+    out->active_slot = v4.active_slot;
+    out->peq_enabled = v4.peq_enabled;
+    out->dac_filter = (v4.dac_filter < 7u) ? v4.dac_filter : 1u;
+    out->dpll_bandwidth = (v4.dpll_bandwidth <= 15u) ? v4.dpll_bandwidth : 5u;
+    out->thd_c2 = v4.thd_c2;
+    out->thd_c3 = v4.thd_c3;
+    out->anti_standby = v4.anti_standby;
+    out->vol_mode = v4.vol_mode;
+    out->max_vol_pct = (v4.max_vol_pct >= 10u && v4.max_vol_pct <= 100u) ? v4.max_vol_pct : 100u;
+    out->startup_vol_pct = (v4.startup_vol_pct <= out->max_vol_pct) ? v4.startup_vol_pct : out->max_vol_pct;
+    out->soft_ramp = v4.soft_ramp;
+    out->oled_enabled = v4.oled_enabled;
+    out->oled_timeout_sec = v4.oled_timeout_sec;
+    out->oled_brightness = v4.oled_brightness;
+    out->oled_flip_180 = v4.oled_flip_180;
+    out->oled_mode = v4.oled_mode;
+    out->oled_marquee_speed = v4.oled_marquee_speed;
+    out->stereo_width_pct = (v4.stereo_width_pct <= 200u) ? v4.stereo_width_pct : 100u;
+    out->loudness_pct = (v4.loudness_pct <= 100u) ? v4.loudness_pct : 0u;
+    out->rate_profile_en = v4.rate_profile_en ? 1u : 0u;
+    memcpy(out->prof_filter, v4.prof_filter, 3u);
+    memcpy(out->prof_dpll, v4.prof_dpll, 3u);
+    out->xfeed_feed_pct = (v4.xfeed_feed_pct <= 100u) ? v4.xfeed_feed_pct : 0u;
+    out->xfeed_cutoff_hz = (v4.xfeed_cutoff_hz >= 300u && v4.xfeed_cutoff_hz <= 1200u) ? v4.xfeed_cutoff_hz : 700u;
+    out->phase_flags = v4.phase_flags & 0x03u;
+    out->mono_maker_hz = (v4.mono_maker_hz == 0u || (v4.mono_maker_hz >= 40u && v4.mono_maker_hz <= 250u)) ? v4.mono_maker_hz : 0u;
+    out->delay_l_x10 = (v4.delay_l_x10 <= 20u) ? v4.delay_l_x10 : 0u;
+    out->delay_r_x10 = (v4.delay_r_x10 <= 20u) ? v4.delay_r_x10 : 0u;
+    out->buttons = v4.buttons;
+    memcpy(out->slots, v4.slots, sizeof(v4.slots));
+
+    ks01_cfg_seal(out);
+    return true;
+}
+
+typedef struct {
+    uint32_t           magic;
+    uint16_t           schema_ver;
+    uint16_t           payload_len;
+    uint32_t           crc32;
+    uint8_t            active_slot;
+    uint8_t            peq_enabled;
+    uint8_t            dac_filter;
+    uint8_t            dpll_bandwidth;
+    int16_t            thd_c2;
+    int16_t            thd_c3;
+    uint8_t            anti_standby;
+    uint8_t            vol_mode;
+    uint8_t            max_vol_pct;
+    uint8_t            startup_vol_pct;
+    uint8_t            soft_ramp;
+    uint8_t            oled_enabled;
+    uint8_t            oled_timeout_sec;
+    uint8_t            oled_brightness;
+    uint8_t            oled_flip_180;
+    uint8_t            oled_mode;
+    uint8_t            oled_marquee_speed;
+    uint8_t            stereo_width_pct;
+    uint8_t            loudness_pct;
+    uint8_t            rate_profile_en;
+    uint8_t            prof_filter[3];
+    uint8_t            prof_dpll[3];
+    uint8_t            xfeed_feed_pct;
+    uint16_t           xfeed_cutoff_hz;
+    uint8_t            phase_flags;
+    uint8_t            mono_maker_hz;
+    uint8_t            delay_l_x10;
+    uint8_t            delay_r_x10;
+    uint8_t            comp_enabled;
+    int16_t            comp_thresh_x10;
+    uint8_t            comp_ratio_x10;
+    uint8_t            comp_attack_ms;
+    uint16_t           comp_release_ms;
+    uint8_t            comp_knee_db;
+    uint8_t            comp_makeup_x10;
+    int8_t             limiter_ceil_x10;
+    ks01_button_map_t  buttons;
+    ks01_preset_slot_t slots[KS01_PRESET_SLOTS];
+} ks01_flash_config_v5_t;
+
+bool ks01_cfg_try_migrate_v5(const uint8_t *raw, size_t len, ks01_flash_config_t *out) {
+    if (!raw || !out || len < sizeof(ks01_flash_config_v5_t)) return false;
+    ks01_flash_config_v5_t v5;
+    memcpy(&v5, raw, sizeof(v5));
+    if (v5.magic != KS01_CFG_MAGIC || v5.schema_ver != KS01_CFG_SCHEMA_V5 ||
+        v5.payload_len != (uint16_t)sizeof(v5) || v5.active_slot >= KS01_PRESET_SLOTS) {
+        return false;
+    }
+    uint32_t expected_crc = v5.crc32;
+    v5.crc32 = 0u;
+    if (ks01_cfg_crc32((const uint8_t *)&v5, sizeof(v5)) != expected_crc) {
+        return false;
+    }
+
+    ks01_cfg_load_defaults(out);
+    out->active_slot = v5.active_slot;
+    out->peq_enabled = v5.peq_enabled;
+    out->dac_filter = (v5.dac_filter < 7u) ? v5.dac_filter : 1u;
+    out->dpll_bandwidth = (v5.dpll_bandwidth <= 15u) ? v5.dpll_bandwidth : 5u;
+    out->thd_c2 = v5.thd_c2;
+    out->thd_c3 = v5.thd_c3;
+    out->anti_standby = v5.anti_standby;
+    out->vol_mode = v5.vol_mode;
+    out->max_vol_pct = (v5.max_vol_pct >= 10u && v5.max_vol_pct <= 100u) ? v5.max_vol_pct : 100u;
+    out->startup_vol_pct = (v5.startup_vol_pct <= out->max_vol_pct) ? v5.startup_vol_pct : out->max_vol_pct;
+    out->soft_ramp = v5.soft_ramp;
+    out->oled_enabled = v5.oled_enabled;
+    out->oled_timeout_sec = v5.oled_timeout_sec;
+    out->oled_brightness = v5.oled_brightness;
+    out->oled_flip_180 = v5.oled_flip_180;
+    out->oled_mode = v5.oled_mode;
+    out->oled_marquee_speed = v5.oled_marquee_speed;
+    out->stereo_width_pct = (v5.stereo_width_pct <= 200u) ? v5.stereo_width_pct : 100u;
+    out->loudness_pct = (v5.loudness_pct <= 100u) ? v5.loudness_pct : 0u;
+    out->rate_profile_en = v5.rate_profile_en ? 1u : 0u;
+    memcpy(out->prof_filter, v5.prof_filter, 3u);
+    memcpy(out->prof_dpll, v5.prof_dpll, 3u);
+    out->xfeed_feed_pct = (v5.xfeed_feed_pct <= 100u) ? v5.xfeed_feed_pct : 0u;
+    out->xfeed_cutoff_hz = (v5.xfeed_cutoff_hz >= 300u && v5.xfeed_cutoff_hz <= 1200u) ? v5.xfeed_cutoff_hz : 700u;
+    out->phase_flags = v5.phase_flags & 0x03u;
+    out->mono_maker_hz = (v5.mono_maker_hz == 0u || (v5.mono_maker_hz >= 40u && v5.mono_maker_hz <= 250u)) ? v5.mono_maker_hz : 0u;
+    out->delay_l_x10 = (v5.delay_l_x10 <= 20u) ? v5.delay_l_x10 : 0u;
+    out->delay_r_x10 = (v5.delay_r_x10 <= 20u) ? v5.delay_r_x10 : 0u;
+    out->comp_enabled = v5.comp_enabled ? 1u : 0u;
+    out->comp_thresh_x10 = v5.comp_thresh_x10;
+    out->comp_ratio_x10 = (v5.comp_ratio_x10 >= 10u && v5.comp_ratio_x10 <= 200u) ? v5.comp_ratio_x10 : 30u;
+    out->comp_attack_ms = (v5.comp_attack_ms >= 1u && v5.comp_attack_ms <= 100u) ? v5.comp_attack_ms : 10u;
+    out->comp_release_ms = (v5.comp_release_ms >= 20u && v5.comp_release_ms <= 500u) ? v5.comp_release_ms : 120u;
+    out->comp_knee_db = (v5.comp_knee_db <= 12u) ? v5.comp_knee_db : 6u;
+    out->comp_makeup_x10 = (v5.comp_makeup_x10 <= 180u) ? v5.comp_makeup_x10 : 0u;
+    out->limiter_ceil_x10 = (v5.limiter_ceil_x10 >= -60 && v5.limiter_ceil_x10 <= 0) ? v5.limiter_ceil_x10 : -3;
+    out->buttons = v5.buttons;
+    memcpy(out->slots, v5.slots, sizeof(v5.slots));
+
     ks01_cfg_seal(out);
     return true;
 }

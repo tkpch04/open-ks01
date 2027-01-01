@@ -4,13 +4,17 @@
 
 # OpenKS01
 
-Open-source bare-metal firmware, Windows desktop control app, Android companion, WebHID panel, and `.ekf` tooling for the **F.Audio KS01** USB DAC/Amp (`NXP MIMXRT1052` ARM Cortex-M7 @ 396 MHz + `ESS ES9038Q2M` + `ESS ES9603Q` + `SSD1306` 128x32 OLED + `P25Q21H` 256 KB SPI NOR).
+Open-source bare-metal firmware, Windows desktop control app, Android companion, WebHID panel, and `.ekf` tooling for the **F.Audio KS01** USB DAC/Amp (`NXP MIMXRT1052CVL5B` ARM Cortex-M7 **OVERCLOCKED @ 528 MHz** + `ESS ES9038Q2M` + `ESS ES9603Q` + `SSD1306` 128x32 OLED + `P25Q21H` 256 KB SPI NOR).
+
+<p align="center">
+  <a href="https://t.me/+m1FEYT45oIA4Zjg1"><b>Join the OpenAudio Community on Telegram</b></a>
+</p>
 
 ## Releases
 
 Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/open-ks01/releases):
 
-- `open_ks01_v62.ekf` - Bare-metal firmware (**v62**)
+- `open_ks01_v66.ekf` - Bare-metal firmware (**v66** - **OVERCLOCKED 528 MHz** + full Console DSP Suite)
 - `open-ks01-app.exe` - Native Windows desktop control app + `.ekf` firmware flasher (works from stock KS01 and OpenKS01)
 - `open-ks01-companion.apk` - Signed release Android companion + USB OTG `.ekf` firmware flasher (`minSdk 26`, `targetSdk 35`, Android 8.0 - 15/16)
 - `ekf-tool.exe` - CLI `.ekf` inspector, unpacker, and packer
@@ -19,9 +23,9 @@ Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/ope
 
 No disassembly and no separate stock updater tool needed:
 
-1. Download `open-ks01-app.exe` (or `open-ks01-companion.apk` on Android) and `open_ks01_v62.ekf` from Releases.
+1. Download `open-ks01-app.exe` (or `open-ks01-companion.apk` on Android) and `open_ks01_v66.ekf` from Releases.
 2. Plug your F.Audio KS01 over USB-C and launch the app.
-3. On Windows: open **Firmware & USB**, browse for `open_ks01_v62.ekf`, click **Verify**, and click **Flash Firmware**. On Android: open **Buttons > App > Flash Firmware (.ekf)** and select `open_ks01_v62.ekf`.
+3. On Windows: open **Firmware & USB**, browse for `open_ks01_v66.ekf`, click **Verify**, and click **Flash Firmware**. On Android: open **Buttons > App > Flash Firmware (.ekf)** and select `open_ks01_v66.ekf`.
    `open-ks01-app.exe` automatically switches the KS01 (stock or OpenKS01) into bootloader mode, flashes and verifies every 4 KB sector, and reboots into OpenKS01.
 
 ### Android Install Note (Play Protect)
@@ -34,9 +38,14 @@ adb install -r open-ks01-companion.apk
 
 ## Components
 
-- **`firmware/`** - Bare-metal C11 firmware (**v62**) for MIMXRT1052 + host unit test suite:
-  - Full UAC2 PCM `16 / 24 / 32-bit` (`44.1 kHz - 768 kHz`) + DoP DSD64/128/256 + Native DSD (verified up to DSD256 on Android UAPP/HiBy; Tidal Exclusive Mode verified on Windows) with DMA pre-buffer priming and idle `768 kHz` probe OLED hold.
-  - 16-band Parametric EQ (Peak, LowShelf, HighShelf, LowPass, HighPass, Bypass; Stereo / L-only / R-only per band) with hybrid `f64` (`<= 600 Hz @ >= 88.2 kHz`) / native Cortex-M7 `f32` fast path, single-band parallel crossfade with update coalescing, 4-cycle C1 soft limiter, Auto-Headroom, L/R Balance, Stereo Width (M/S), ISO 226 Loudness, and Crossfeed.
+- **`firmware/`** - Bare-metal C11 firmware (**v66**, **OVERCLOCKED 528 MHz** - +33% core clock over stock 396 MHz, `VDD_SOC 1.250 V`, `AHB 528 MHz`, `IPG 132 MHz`) for `MIMXRT1052CVL5B` + host unit test suite:
+  - Full UAC2 PCM `16 / 24 / 32-bit` (`44.1 kHz - 768 kHz`) + DoP DSD64/128/256 + Native DSD (verified up to DSD256 on Android UAPP/HiBy; Tidal Exclusive Mode verified on Windows) with DMA pre-buffer priming, rounded UAC2 volume sync, and idle `768 kHz` probe OLED hold.
+  - **Console-class DSP Suite**:
+    - 16-band Parametric EQ (Peak, LowShelf, HighShelf, LowPass, HighPass, Bypass; **Stereo / L / R / Mid / Side** per band) with hybrid `f64` / native Cortex-M7 `f32` fast path, single-band parallel crossfade, Auto-Headroom, L/R Balance, Stereo Width (M/S), and ISO 226 Loudness.
+    - **Spatial & Phase Toolkit**: continuous **BS2B Crossfeed** (`Feed 0..100%` + `Cutoff 300..1200 Hz`), sub-bass **Mono-Maker** (`40..250 Hz`), per-channel **Polarity Invert (`0 / 180 deg`)**, and **Micro L/R Delay** (`0.0..2.0 ms`, `0.1 ms` step).
+    - **Dynamics Engine**: stereo-linked **Soft-Knee Compressor** (`Threshold`, `Ratio 1:1..inf:1`, `Attack`, `Release`, `Knee`, `Makeup`), **Brickwall Limiter** ceiling (`-6.0..0.0 dBFS`), asymptotic **Soft Clip**, and live **Gain Reduction (GR)** telemetry.
+    - **Analog Color (VCM) & Dynamic EQ**: **Tube** (DC-blocked even 2nd-order warmth) & **Tape** (odd-order soft saturation) with Drive/Mix, plus a dynamic **De-Esser / Sibilance Tamer** (`100..16000 Hz`, Threshold, Max Cut, Q) with live Dyn GR meter.
+    - **Live Stereo Correlation (`-1.00 .. +1.00`)** packed zero-overhead in `HID_CMD_GET_LIVE_METERS`.
   - `ES9038Q2M` full control: 7 digital filters, DPLL bandwidth, Sample-Rate Auto-Profile, THD C2/C3 compensation, Anti-Standby, perceptual `x^3` logarithmic IEM volume curve (`60 * log10(x)`), I2C retry on volume glide / rate / mode switch, Synced OS / Independent HW volume modes, and direct `CMD_SET_HW_VOLUME` (`0x0D`).
   - `SSD1306` 128x32 OLED: **9 display modes** (`Dashboard`, `Stereo VU`, `16-Band Spectrum`, `PEQ Curve`, `Oscilloscope`, `Minimal`, `Custom Animated Art` up to 15 frames + Screensaver, `Guitar-Pedal Signal Path`, and `Full-Pixel Customizable Widgets` with auto-synced clock), non-blocking NOR flash writes, volume/mute-scaled meters, on-device 2-button menu, Now Playing marquee (`0x0C`), live `TEMPMON` temperature readout, flip 180, brightness, timeout, and dynamic boot splash.
   - 8-gesture physical button engine with 2-press 3-second OLED confirmation whenever toggling PEQ or cycling presets would raise output by `>= 1.5 dB`.

@@ -8,7 +8,10 @@
 #include <stdint.h>
 
 #define KS01_CFG_MAGIC        0x31534B4Fu /* "OKS1" */
-#define KS01_CFG_SCHEMA_VER   3u
+#define KS01_CFG_SCHEMA_VER   6u
+#define KS01_CFG_SCHEMA_V5    5u
+#define KS01_CFG_SCHEMA_V4    4u
+#define KS01_CFG_SCHEMA_V3    3u
 #define KS01_PRESET_SLOTS     8u
 
 #define KS01_CFG_SCHEMA_V2    2u
@@ -93,6 +96,28 @@ typedef struct {
     uint8_t            rate_profile_en;    /* 0=Off, 1=Auto filter+DPLL per sample-rate tier */
     uint8_t            prof_filter[3];     /* [0]<=48k, [1]88.2..192k, [2]>=352.8k */
     uint8_t            prof_dpll[3];       /* [0]<=48k, [1]88.2..192k, [2]>=352.8k */
+    uint8_t            xfeed_feed_pct;     /* 0..100 continuous BS2B crossfeed */
+    uint16_t           xfeed_cutoff_hz;    /* 300..1200 Hz */
+    uint8_t            phase_flags;        /* bit0=Invert L, bit1=Invert R */
+    uint8_t            mono_maker_hz;      /* 0=Off, 40..250 Hz */
+    uint8_t            delay_l_x10;        /* 0..20 (0.0..2.0 ms) */
+    uint8_t            delay_r_x10;        /* 0..20 (0.0..2.0 ms) */
+    uint8_t            comp_enabled;       /* 0=Off, 1=On */
+    int16_t            comp_thresh_x10;    /* -400..0 (-40.0..0.0 dBFS) */
+    uint8_t            comp_ratio_x10;     /* 10..200 (1.0:1..20.0:1) */
+    uint8_t            comp_attack_ms;     /* 1..100 ms */
+    uint16_t           comp_release_ms;    /* 20..500 ms */
+    uint8_t            comp_knee_db;       /* 0..12 dB */
+    uint8_t            comp_makeup_x10;    /* 0..180 (0.0..+18.0 dB) */
+    int8_t             limiter_ceil_x10;   /* -60..0 (-6.0..0.0 dBFS) */
+    uint8_t            color_mode;         /* 0=Off, 1=Tube, 2=Tape */
+    uint8_t            color_drive_pct;    /* 0..100% */
+    uint8_t            color_mix_pct;      /* 0..100% */
+    uint8_t            deess_enabled;      /* 0=Off, 1=On */
+    uint16_t           deess_freq_hz;      /* 100..16000 Hz */
+    int16_t            deess_thresh_x10;   /* -400..0 dBFS */
+    uint8_t            deess_max_cut_x10;  /* 0..120 (0..12 dB) */
+    uint16_t           deess_q_x100;       /* 50..600 */
 
     ks01_button_map_t  buttons;
     ks01_preset_slot_t slots[KS01_PRESET_SLOTS];
@@ -106,5 +131,8 @@ void     ks01_cfg_load_defaults(ks01_flash_config_t *cfg);
 void     ks01_cfg_seal(ks01_flash_config_t *cfg);
 bool     ks01_cfg_validate(const ks01_flash_config_t *cfg);
 bool     ks01_cfg_try_migrate_v2(const uint8_t *raw, size_t len, ks01_flash_config_t *out);
+bool     ks01_cfg_try_migrate_v3(const uint8_t *raw, size_t len, ks01_flash_config_t *out);
+bool     ks01_cfg_try_migrate_v4(const uint8_t *raw, size_t len, ks01_flash_config_t *out);
+bool     ks01_cfg_try_migrate_v5(const uint8_t *raw, size_t len, ks01_flash_config_t *out);
 
 #endif

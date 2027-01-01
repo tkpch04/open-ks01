@@ -17,6 +17,15 @@ impl Default for SliderOpts {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SliderRamp {
+    start_val: f32,
+    target_val: f32,
+    last_applied: f32,
+    start_time: f64,
+    duration: f64,
+}
+
 fn is_page_scrolling(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(egui::Id::new("sp_page_scrolling")).unwrap_or(false))
 }
@@ -99,6 +108,34 @@ pub fn editable_value_box(
 
 /// Hardware-style flat fader with centered notch detent, bipolar fill,
 /// sticky magnetic snap, Shift-fine drag, scroll nudge, and double-click reset.
+/// Normalize mouse wheel & precision touchpad deltas into discrete ±1 steps per notch,
+/// completely independent of Windows "Lines to scroll" mouse settings.
+pub fn normalized_scroll_steps(ui: &egui::Ui, id: egui::Id, raw_y: f32) -> i32 {
+    if raw_y.abs() <= 0.1 {
+        return 0;
+    }
+    let acc_id = id.with("scroll_acc");
+    // Discrete mouse wheel notch (Windows sends 1..100+ px scaled by SPI_GETWHEELSCROLLLINES):
+    // always emit exactly 1 step per notch so every user gets identical, predictable feel.
+    if raw_y.abs() >= 8.0 {
+        ui.ctx().data_mut(|d| d.insert_temp(acc_id, 0.0_f32));
+        return raw_y.signum() as i32;
+    }
+    // Continuous precision touchpad stream: accumulate small deltas and emit 1 step per 24 px.
+    let mut acc = ui.ctx().data(|d| d.get_temp::<f32>(acc_id)).unwrap_or(0.0);
+    if acc * raw_y < 0.0 {
+        acc = 0.0;
+    }
+    acc += raw_y;
+    const TOUCHPAD_PX_PER_STEP: f32 = 24.0;
+    let ticks = (acc / TOUCHPAD_PX_PER_STEP).trunc() as i32;
+    if ticks != 0 {
+        acc -= ticks as f32 * TOUCHPAD_PX_PER_STEP;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(acc_id, acc));
+    ticks
+}
+
 pub fn precision_slider(
     ui: &mut egui::Ui,
     value: &mut f32,
@@ -163,12 +200,41 @@ pub fn precision_slider_ex(
             v
         };
 
+        let ramp_id = resp.id.with("click_ramp");
+        let now = ui.input(|i| i.time);
+        let mut visual_val = *value;
+
+        let start_ramp = |ctx: &egui::Context, from: f32, target: f32| {
+            let jump_frac = ((target - from).abs() / span).clamp(0.0, 1.0);
+            let duration = (0.08 + 0.14 * jump_frac.sqrt() as f64).clamp(0.09, 0.22);
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    ramp_id,
+                    SliderRamp {
+                        start_val: from,
+                        target_val: target,
+                        last_applied: from,
+                        start_time: now,
+                        duration,
+                    },
+                );
+            });
+            ctx.request_repaint();
+        };
+
         if opts.allow_double_click_reset && resp.double_clicked() {
             if (*value - default_val).abs() > 1e-4 {
-                *value = default_val;
-                changed = true;
+                if (default_val - *value).abs() > step.max(span * 0.02) {
+                    start_ramp(ui.ctx(), *value, default_val);
+                } else {
+                    ui.ctx().data_mut(|d| d.remove::<SliderRamp>(ramp_id));
+                    *value = default_val;
+                    visual_val = default_val;
+                    changed = true;
+                }
             }
         } else if resp.dragged() {
+            ui.ctx().data_mut(|d| d.remove::<SliderRamp>(ramp_id));
             let id = resp.id.with("raw_drag_val");
             let prev_raw = if resp.drag_started() {
                 *value
@@ -181,6 +247,7 @@ pub fn precision_slider_ex(
             let next = snap_round(raw_next);
             if (next - *value).abs() > 1e-4 {
                 *value = next;
+                visual_val = next;
                 changed = true;
             }
         } else if resp.clicked() {
@@ -188,46 +255,47 @@ pub fn precision_slider_ex(
                 let frac = ((pos.x - x0) / track_w).clamp(0.0, 1.0);
                 let next = snap_round(lo + frac * span);
                 if (next - *value).abs() > 1e-4 {
-                    *value = next;
-                    changed = true;
+                    if (next - *value).abs() > step.max(span * 0.02) {
+                        start_ramp(ui.ctx(), *value, next);
+                    } else {
+                        ui.ctx().data_mut(|d| d.remove::<SliderRamp>(ramp_id));
+                        *value = next;
+                        visual_val = next;
+                        changed = true;
+                    }
                 }
             }
         } else if opts.allow_scroll
-            && resp.hovered()
             && !is_page_scrolling(ui.ctx())
-            && ui.input(|i| i.pointer.hover_pos().map(|p| rect.contains(p)).unwrap_or(false))
+            && ui.input(|i| {
+                i.pointer
+                    .hover_pos()
+                    .map(|p| rect.expand2(Vec2::new(6.0, 6.0)).contains(p))
+                    .unwrap_or(false)
+            })
         {
-            let scroll = ui.input(|i| i.raw_scroll_delta.y);
-            if scroll.abs() > 0.1 {
-                let acc_id = resp.id.with("scroll_acc");
-                let mut acc = ui.ctx().data(|d| d.get_temp::<f32>(acc_id)).unwrap_or(0.0);
-                // Reset accumulator on direction change so reversal feels immediate
-                if acc * scroll < 0.0 {
-                    acc = 0.0;
-                }
-                acc += scroll;
-                let threshold = if shift { 28.0 } else { 18.0 };
-                let ticks = (acc / threshold).trunc() as i32;
-                let eff_ticks = if ticks != 0 {
-                    acc -= ticks as f32 * threshold;
-                    ticks
-                } else if scroll.abs() >= 10.0 && acc.abs() >= 10.0 {
-                    acc = 0.0;
-                    scroll.signum() as i32
+            let scroll = ui.input(|i| {
+                if i.raw_scroll_delta.y.abs() > 0.1 {
+                    i.raw_scroll_delta.y
                 } else {
-                    0
-                };
-                ui.ctx().data_mut(|d| d.insert_temp(acc_id, acc));
+                    i.smooth_scroll_delta.y
+                }
+            });
+            if scroll.abs() > 0.1 {
+                ui.ctx().data_mut(|d| d.remove::<SliderRamp>(ramp_id));
+                let eff_ticks = normalized_scroll_steps(ui, resp.id, scroll);
                 if eff_ticks != 0 {
                     let d_step = if step > 0.0 { step } else { span * if shift { 0.005 } else { 0.01 } };
                     let raw = (*value + eff_ticks as f32 * d_step).clamp(lo, hi);
-                    let next = if snap_radius > 0.0 && (raw - default_val).abs() <= d_step * 0.4 {
-                        default_val
+                    // Scroll wheel steps cleanly without magnetic snap_radius so it never traps at default_val
+                    let next = if step > 0.0 {
+                        ((raw / step).round() * step).clamp(lo, hi)
                     } else {
                         raw
                     };
                     if (next - *value).abs() > 1e-4 {
                         *value = next;
+                        visual_val = next;
                         changed = true;
                     }
                 }
@@ -235,6 +303,40 @@ pub fn precision_slider_ex(
                     i.raw_scroll_delta.y = 0.0;
                     i.smooth_scroll_delta.y = 0.0;
                 });
+            }
+        }
+
+        // Advance active click/double-click soft ramp (cubic ease-out)
+        if let Some(mut ramp) = ui.ctx().data(|d| d.get_temp::<SliderRamp>(ramp_id)) {
+            let ext_tol = step.max(span * 0.005) * 1.5;
+            if (*value - ramp.last_applied).abs() > ext_tol {
+                ui.ctx().data_mut(|d| d.remove::<SliderRamp>(ramp_id));
+            } else {
+                let t = ((now - ramp.start_time) / ramp.duration).clamp(0.0, 1.0);
+                if t >= 1.0 {
+                    visual_val = ramp.target_val;
+                    if (ramp.target_val - *value).abs() > 1e-4 {
+                        *value = ramp.target_val;
+                        changed = true;
+                    }
+                    ui.ctx().data_mut(|d| d.remove::<SliderRamp>(ramp_id));
+                } else {
+                    let ease = (1.0 - (1.0 - t).powi(3)) as f32;
+                    let raw = (ramp.start_val + (ramp.target_val - ramp.start_val) * ease).clamp(lo, hi);
+                    visual_val = raw;
+                    let q = if step > 0.0 {
+                        ((raw / step).round() * step).clamp(lo, hi)
+                    } else {
+                        raw
+                    };
+                    if (q - *value).abs() > 1e-4 {
+                        *value = q;
+                        changed = true;
+                    }
+                    ramp.last_applied = *value;
+                    ui.ctx().data_mut(|d| d.insert_temp(ramp_id, ramp));
+                    ui.ctx().request_repaint();
+                }
             }
         }
 
@@ -248,7 +350,7 @@ pub fn precision_slider_ex(
             let txt_col = crate::theme::text();
 
             let frac_of = |v: f32| ((v - lo) / span).clamp(0.0, 1.0);
-            let x_val = x0 + frac_of(*value) * track_w;
+            let x_val = x0 + frac_of(visual_val) * track_w;
             let x_def = x0 + frac_of(default_val) * track_w;
             let at_def = (*value - default_val).abs() <= (step.max(0.01) * 0.6);
 
@@ -291,6 +393,7 @@ pub fn precision_slider_ex(
             let readout_w = if bipolar { 68.0 } else { 58.0 };
             let seed = if step >= 1.0 { format!("{:.0}", *value) } else { format!("{:.1}", *value) };
             if let Some(typed) = editable_value_box(ui, resp.id, *value, lo..=hi, step, readout_w, total_h, txt, seed) {
+                ui.ctx().data_mut(|d| d.remove::<SliderRamp>(ramp_id));
                 *value = typed;
                 changed = true;
             }
@@ -305,8 +408,13 @@ pub fn precision_slider_ex(
                 ),
             );
             if opts.allow_double_click_reset && readout.double_clicked() && (*value - default_val).abs() > 1e-4 {
-                *value = default_val;
-                changed = true;
+                if (default_val - *value).abs() > step.max(span * 0.02) {
+                    start_ramp(ui.ctx(), *value, default_val);
+                } else {
+                    ui.ctx().data_mut(|d| d.remove::<SliderRamp>(ramp_id));
+                    *value = default_val;
+                    changed = true;
+                }
             }
         }
 
@@ -338,7 +446,7 @@ pub fn vertical_fader(
     let (lo, hi) = (*range.start(), *range.end());
     let span = (hi - lo).max(1e-6);
     let pad_y = 10.0_f32;
-    let total_w = 56.0_f32;
+    let total_w = 78.0_f32;
     let mut drag_changed = false;
     let mut direct_jump: Option<f32> = None;
 
@@ -379,9 +487,13 @@ pub fn vertical_fader(
                 *value = next;
                 drag_changed = true;
             }
-        } else if resp.hovered()
-            && !is_page_scrolling(ui.ctx())
-            && ui.input(|i| i.pointer.hover_pos().map(|p| rect.contains(p)).unwrap_or(false))
+        } else if !is_page_scrolling(ui.ctx())
+            && ui.input(|i| {
+                i.pointer
+                    .hover_pos()
+                    .map(|p| rect.expand2(Vec2::new(6.0, 4.0)).contains(p))
+                    .unwrap_or(false)
+            })
         {
             let scroll = ui.input(|i| {
                 if i.raw_scroll_delta.y.abs() > 0.1 {
@@ -391,21 +503,23 @@ pub fn vertical_fader(
                 }
             });
             if scroll.abs() > 0.1 {
-                let d_step = if shift { step } else { step * 2.0 };
-                let dir = scroll.signum();
-                let raw = (*value + dir * d_step).clamp(lo, hi);
-                let crossed_zero = (*value - default_val).abs() > 1e-4
-                    && ((*value - default_val) * (raw - default_val) <= 0.0);
-                let next = if crossed_zero {
-                    default_val
-                } else if step > 0.0 {
-                    ((raw / step).round() * step).clamp(lo, hi)
-                } else {
-                    raw
-                };
-                if (next - *value).abs() > 1e-4 {
-                    *value = next;
-                    drag_changed = true;
+                let eff_ticks = normalized_scroll_steps(ui, resp.id, scroll);
+                if eff_ticks != 0 {
+                    let d_step = if step > 0.0 { step } else { span * 0.01 };
+                    let raw = (*value + eff_ticks as f32 * d_step).clamp(lo, hi);
+                    let crossed_zero = (*value - default_val).abs() > 1e-4
+                        && ((*value - default_val) * (raw - default_val) <= 0.0);
+                    let next = if crossed_zero {
+                        default_val
+                    } else if step > 0.0 {
+                        ((raw / step).round() * step).clamp(lo, hi)
+                    } else {
+                        raw
+                    };
+                    if (next - *value).abs() > 1e-4 {
+                        *value = next;
+                        drag_changed = true;
+                    }
                 }
                 ui.ctx().input_mut(|i| {
                     i.raw_scroll_delta.y = 0.0;
@@ -416,7 +530,7 @@ pub fn vertical_fader(
 
         if ui.is_rect_visible(rect) {
             let p = ui.painter_at(rect);
-            let cx = rect.center().x + 10.0;
+            let cx = rect.center().x + 20.0;
             let acc = crate::theme::accent();
             let line = crate::theme::hairline();
             let txt = crate::theme::text();
@@ -428,15 +542,20 @@ pub fn vertical_fader(
             let y_def = val_to_y(default_val);
 
             // Scale ticks on the left
-            for &tick_db in &[6.0_f32, 0.0, -6.0, -12.0] {
+            for &tick_db in &[6.0_f32, 0.0, -6.0, -12.0, -15.0] {
                 if tick_db >= lo - 0.01 && tick_db <= hi + 0.01 {
                     let ty = val_to_y(tick_db);
                     p.line_segment([Pos2::new(cx - 12.0, ty), Pos2::new(cx - 5.0, ty)], Stroke::new(1.0_f32, if tick_db == 0.0 { txt } else { line }));
+                    let label = if (tick_db - (-15.0)).abs() < 0.01 {
+                        "-15 dB".to_string()
+                    } else {
+                        format!("{tick_db:+.0}")
+                    };
                     p.text(
                         Pos2::new(cx - 15.0, ty),
                         egui::Align2::RIGHT_CENTER,
-                        format!("{tick_db:+.0}"),
-                        egui::FontId::proportional(12.0),
+                        label,
+                        egui::FontId::proportional(11.0),
                         dim,
                     );
                 }

@@ -188,10 +188,10 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             ui.end_row();
 
             ui.label(egui::RichText::new("DPLL Bandwidth").color(crate::theme::dim()))
-                .on_hover_text("ES9038Q2M Reg 0x0C (I2S & DSD DPLL bandwidth, 0..15)");
-            let mut dpll_f = app.dpll_bw as f32;
-            if precision_slider(ui, &mut dpll_f, 0.0..=15.0, 5.0, 1.0, 156.0, 0.0, false, |v| format!("{v:.0}")).changed() {
-                app.dpll_bw = dpll_f.round().clamp(0.0, 15.0) as u8;
+                .on_hover_text("ES9038Q2M Reg 0x0C (1..15; 0 disables DPLL lock and mutes audio)");
+            let mut dpll_f = app.dpll_bw.max(1) as f32;
+            if precision_slider(ui, &mut dpll_f, 1.0..=15.0, 5.0, 1.0, 156.0, 0.0, false, |v| format!("{v:.0}")).changed() {
+                app.dpll_bw = dpll_f.round().clamp(1.0, 15.0) as u8;
                 dac_changed = true;
             }
             ui.end_row();

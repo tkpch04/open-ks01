@@ -69,17 +69,21 @@ pub fn rotary_knob_ex(
 ) -> (Response, KnobNavEvent) {
     let (lo, hi) = (*range.start(), *range.end());
     let span = (hi - lo).max(1e-6);
-    let desired = Vec2::new(size.max(40.0), size + 28.0);
+    let desired = Vec2::new(size.max(40.0), size + 34.0);
     let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click_and_drag());
     let mut nav = KnobNavEvent::None;
 
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
     if resp.double_clicked() {
         *value = default_val;
         resp.mark_changed();
     }
     if resp.dragged() {
         let delta = -resp.drag_delta().y;
-        let sens = if ui.input(|i| i.modifiers.shift) { 0.0005 } else { 0.0022 };
+        // Desktop mouse feel: ~180 px full sweep (Shift = fine precision).
+        let sens = if ui.input(|i| i.modifiers.shift) { 0.0012 } else { 0.0055 };
         let next = (*value + delta * span * sens).clamp(lo, hi);
         if (next - *value).abs() > 1e-4 {
             *value = next;
@@ -87,15 +91,38 @@ pub fn rotary_knob_ex(
         }
     }
     let page_scrolling = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("sp_page_scrolling")).unwrap_or(false));
-    let ptr_over = resp.hovered() && ui.input(|i| i.pointer.hover_pos().map(|p| rect.contains(p)).unwrap_or(false));
+    let ptr_over = ui.input(|i| i.pointer.hover_pos().map(|p| rect.expand(4.0).contains(p)).unwrap_or(false));
     if ptr_over && !page_scrolling {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        let scroll = ui.input(|i| {
+            if i.raw_scroll_delta.y.abs() > 0.1 {
+                i.raw_scroll_delta.y
+            } else {
+                i.smooth_scroll_delta.y
+            }
+        });
         if scroll.abs() > 0.1 {
-            let step = span * if ui.input(|i| i.modifiers.shift) { 0.002 } else { 0.008 };
-            let next = (*value + scroll.signum() * step).clamp(lo, hi);
-            if (next - *value).abs() > 1e-4 {
-                *value = next;
-                resp.mark_changed();
+            let eff_ticks = crate::ui::controls::normalized_scroll_steps(ui, resp.id, scroll);
+            if eff_ticks != 0 {
+                let shift = ui.input(|i| i.modifiers.shift);
+                let next = if is_log_freq {
+                    let hz = 10.0_f32.powf(*value).clamp(20.0, 20_000.0);
+                    let st = if shift { 1.0 } else { (hz * 0.02).max(1.0) };
+                    (hz + eff_ticks as f32 * st).round().clamp(20.0, 20_000.0).log10()
+                } else {
+                    // Use caller's exact arrow_step so integer-rounded knobs never get stuck.
+                    let step = if arrow_step > 0.0 {
+                        if shift { arrow_step * 0.25 } else { arrow_step }
+                    } else if shift {
+                        span * 0.005
+                    } else {
+                        span * 0.02
+                    };
+                    (*value + eff_ticks as f32 * step).clamp(lo, hi)
+                };
+                if (next - *value).abs() > 1e-4 {
+                    *value = next;
+                    resp.mark_changed();
+                }
             }
             ui.ctx().input_mut(|i| {
                 i.raw_scroll_delta.y = 0.0;
@@ -178,9 +205,11 @@ pub fn rotary_knob_ex(
         };
         p.line_segment([ptr_start, ptr_end], Stroke::new(1.8_f32, ptr_col));
 
+        let val_font_sz = if size >= 68.0 { 13.0 } else { 11.5 };
+        let lbl_font_sz = if size >= 68.0 { 10.0 } else { 9.5 };
         let val_rect = egui::Rect::from_min_max(
-            Pos2::new(rect.left() - 4.0, center.y + r + 3.0),
-            Pos2::new(rect.right() + 4.0, center.y + r + 18.0),
+            Pos2::new(rect.left() - 6.0, center.y + r + 3.0),
+            Pos2::new(rect.right() + 6.0, center.y + r + 3.0 + val_font_sz + 5.0),
         );
         if editing {
             let mut buf = ui
@@ -293,18 +322,18 @@ pub fn rotary_knob_ex(
                 );
             }
             p.text(
-                Pos2::new(rect.center().x, center.y + r + 5.0),
+                Pos2::new(rect.center().x, center.y + r + 4.0),
                 egui::Align2::CENTER_TOP,
                 val_text,
-                egui::FontId::proportional(11.0),
+                egui::FontId::proportional(val_font_sz),
                 if active { crate::theme::text_on_surface() } else { crate::theme::dim_on_surface() },
             );
         }
         p.text(
-            Pos2::new(rect.center().x, center.y + r + 17.0),
+            Pos2::new(rect.center().x, center.y + r + 6.0 + val_font_sz),
             egui::Align2::CENTER_TOP,
             label,
-            egui::FontId::proportional(9.5),
+            egui::FontId::proportional(lbl_font_sz),
             crate::theme::dim_on_surface(),
         );
     }

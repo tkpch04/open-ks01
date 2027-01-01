@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 #define KS01_HID_PAYLOAD_LEN 63u
-#define KS01_FW_VERSION      62u
+#define KS01_FW_VERSION      67u
 #define KS01_VOL_CURVE_LOG   0x80u
 #define KS01_LEVEL_VALID     0x01u
 #define KS01_LEVEL_DSD       0x02u
@@ -52,6 +52,12 @@ typedef enum {
     HID_CMD_COMMIT_CUSTOM_ART  = 0x13,
     HID_CMD_SET_TIME           = 0x14,
     HID_CMD_SET_WIDGETS        = 0x15,
+    HID_CMD_SET_SPATIAL_DSP    = 0x16,
+    HID_CMD_GET_SPATIAL_DSP    = 0x17,
+    HID_CMD_SET_COMP_DSP       = 0x18,
+    HID_CMD_GET_COMP_DSP       = 0x19,
+    HID_CMD_SET_FX_DSP         = 0x1A,
+    HID_CMD_GET_FX_DSP         = 0x1B,
     HID_CMD_REBOOT_BOOTLOADER  = 0x7F
 } ks01_hid_cmd_t;
 
@@ -121,6 +127,9 @@ typedef struct {
     float                live_peak_r;
     float                hid_peak_l;
     float                hid_peak_r;
+    float                corr_sum_lr;
+    float                corr_sum_ll;
+    float                corr_sum_rr;
     float                spec_buf[64];
     float                spec_accum;
     uint8_t              spec_idx;

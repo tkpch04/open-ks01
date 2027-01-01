@@ -149,7 +149,7 @@ pub fn parse_equalizer_apo(text: &str) -> Result<(f32, [PeqBand; NUM_BANDS], usi
         if lower.starts_with("preamp:") {
             let rest = line[7..].trim();
             if let Some(val) = rest.split_whitespace().next().and_then(parse_f32_loose) {
-                preamp_db = val.clamp(-12.0, 6.0);
+                preamp_db = val.clamp(-15.0, 6.0);
                 saw_preamp = true;
             }
             continue;
@@ -397,7 +397,7 @@ pub fn parse_preset(text: &str) -> Option<PresetSlot> {
             }
             "preamp" => {
                 if let Ok(x) = v.trim().parse::<f32>() {
-                    slot.preamp_db = x.clamp(-12.0, 6.0);
+                    slot.preamp_db = x.clamp(-15.0, 6.0);
                     saw_any = true;
                 }
             }
