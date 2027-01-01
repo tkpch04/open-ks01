@@ -968,6 +968,7 @@ impl eframe::App for OpenKs01App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.hidden_to_tray = true;
+            self.hid.set_live_poll_wanted(false);
         }
         if !self.did_auto_size {
             if let Some(mon) = ctx.input(|i| i.viewport().monitor_size) {

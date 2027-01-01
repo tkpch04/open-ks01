@@ -1012,7 +1012,7 @@ impl Ks01HidClient {
         let bytes = text.as_bytes();
         let n = bytes.len().min(61);
         pkt[2..2 + n].copy_from_slice(&bytes[..n]);
-        if let Ok(dev) = dev_arc.try_lock() {
+        if let Ok(dev) = dev_arc.lock() {
             return dev.write(&pkt).is_ok();
         }
         false
