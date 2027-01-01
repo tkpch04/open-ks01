@@ -119,8 +119,8 @@ fn show_peq_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, panel_h: f32) {
         app.selected_eq_band = 0;
     }
 
-    // Reuse the exact existing draggable EQ graph filling remaining height (no empty space below knobs)
-    let graph_h = (panel_h - 210.0).clamp(160.0, 580.0);
+    // Cap EQ graph at ~55% of editor panel height so band controls get a clean bordered block below
+    let graph_h = (panel_h * 0.55).clamp(160.0, 440.0);
     draw_eq_graph(app, ui, graph_h);
     ui.add_space(8.0);
 
@@ -204,8 +204,22 @@ fn show_peq_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, panel_h: f32) {
     let mut knob_drag_stopped = false;
     let active = app.peq_enabled && b.kind != BandType::Bypass;
 
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+    egui::Frame::none()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0_f32, theme::hairline()))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(egui::Margin::symmetric(14.0, 12.0))
+        .show(ui, |ui| {
+            let bw = ui.available_width();
+            let group_w = 240.0 + 24.0 + 3.0 * 96.0 + 24.0;
+            let left_pad = ((bw - group_w) * 0.5).max(0.0);
+            ui.set_min_height((ui.available_height() - 4.0).max(118.0));
+            ui.horizontal(|ui| {
+                if left_pad > 0.0 {
+                    ui.add_space(left_pad);
+                }
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 20.0;
 
         // Type, Channel, Reset to default
         ui.vertical(|ui| {
@@ -261,13 +275,8 @@ fn show_peq_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, panel_h: f32) {
 
         ui.separator();
 
-        // Centered primary (72 px) Freq & Gain + secondary (56 px) Q — single click-to-type value
-        let knob_group_w = 98.0 + 98.0 + 82.0 + 36.0;
-        let rem_w = (ui.available_width() - knob_group_w).max(0.0);
-        if rem_w > 0.0 {
-            ui.add_space(rem_w * 0.5);
-        }
-        ui.allocate_ui(Vec2::new(98.0, 114.0), |ui| {
+        // All three primary knobs (72 px): Freq, Gain, Q — single click-to-type value
+        ui.allocate_ui(Vec2::new(96.0, 114.0), |ui| {
             ui.vertical_centered(|ui| {
                 let mut log_f = b.freq_hz.clamp(20.0, 20_000.0).log10();
                 let f_txt = if b.freq_hz >= 1000.0 {
@@ -297,7 +306,7 @@ fn show_peq_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, panel_h: f32) {
             });
         });
 
-        ui.allocate_ui(Vec2::new(98.0, 114.0), |ui| {
+        ui.allocate_ui(Vec2::new(96.0, 114.0), |ui| {
             ui.vertical_centered(|ui| {
                 let g_txt = format!("{:+.1} dB", b.gain_db);
                 let (g_resp, _) = rotary_knob_ex(
@@ -322,7 +331,7 @@ fn show_peq_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, panel_h: f32) {
             });
         });
 
-        ui.allocate_ui(Vec2::new(82.0, 114.0), |ui| {
+        ui.allocate_ui(Vec2::new(96.0, 114.0), |ui| {
             ui.vertical_centered(|ui| {
                 let q_txt = format!("{:.2}", b.q);
                 let (q_resp, _) = rotary_knob_ex(
@@ -330,7 +339,7 @@ fn show_peq_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, panel_h: f32) {
                     &mut b.q,
                     0.2..=12.0,
                     1.41,
-                    56.0,
+                    72.0,
                     "Q",
                     &q_txt,
                     active,
@@ -346,7 +355,9 @@ fn show_peq_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, panel_h: f32) {
                 if q_resp.drag_stopped() { knob_drag_stopped = true; }
             });
         });
-    });
+                });
+            });
+        });
 
     if changed {
         app.ensure_editable_slot();

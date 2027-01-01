@@ -490,12 +490,8 @@ pub fn draw_dynamics_visual(
     }
 
     let rat_txt = if ratio >= 19.9 { "inf:1".to_string() } else { format!("{ratio:.1}:1") };
-    let hdr = if gr_db > 0.15 && !dimmed {
-        format!("Settings | {thresh_db:.0}dB {rat_txt}  GR -{gr_db:.1}dB")
-    } else {
-        format!("Settings | {thresh_db:.0}dB {rat_txt}")
-    };
-    backed_label(p, Pos2::new(inner.left() + 2.0, inner.top()), Align2::LEFT_TOP, &hdr, MIN_FONT, if gr_db > 0.15 && !dimmed { warn } else { theme::dim() });
+    let hdr = format!("Settings | {thresh_db:.0}dB {rat_txt}");
+    backed_label(p, Pos2::new(inner.left() + 2.0, inner.top()), Align2::LEFT_TOP, &hdr, MIN_FONT, theme::dim());
 }
 
 /// Rolling ~4s Gain Reduction history plot (Comp GR + Dyn EQ GR)
