@@ -49,6 +49,7 @@ typedef struct {
     uint8_t  bit_depth;                /* Active bit depth (16/24/32 PCM, 1 DSD; 0 defaults to 32) */
     const uint8_t *custom_art_frame;   /* Optional 512-byte SSD1306 page-packed frame for OLED_MODE_CUSTOM_ART */
     uint8_t  sp_flags;                 /* Signal path active flags for OLED_MODE_SIGNAL_PATH */
+    uint8_t  sp_dyn_mask;              /* bit0=Comp, bit1=Color, bit2=DynEQ, bit3=SoftClip */
     uint8_t  sp_vol_log;               /* 1 when Logarithmic IEM volume curve active */
     uint8_t  clock_synced;             /* 1 after host sent HID_CMD_SET_TIME */
     uint8_t  clock_h;

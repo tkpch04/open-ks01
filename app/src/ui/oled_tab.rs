@@ -147,15 +147,17 @@ fn draw_oled_widget_item(
             (wx, pg_y, (128.0 - wx).min(66.0), 7.0)
         }
         13 => {
+            let dyn_on = app.comp_enabled || app.color_mode != 0 || app.deess_enabled;
+            let sp_on = app.xfeed_feed_pct > 0 || app.phase_flags != 0 || app.mono_maker_hz >= 40 || app.delay_l_x10 > 0 || app.delay_r_x10 > 0;
             let on6 = [
                 app.usb_streaming,
-                !is_dsd && app.peq_enabled,
                 !is_dsd && app.stereo_width_pct != 100,
-                !is_dsd && app.crossfeed > 0,
-                !is_dsd && app.slots[app.active_slot].soft_clip,
+                !is_dsd && app.peq_enabled,
+                !is_dsd && sp_on,
+                !is_dsd && (app.slots[app.active_slot].soft_clip || dyn_on),
                 true,
             ];
-            let labels = ['I', 'E', 'W', 'C', 'S', 'D'];
+            let labels = ['I', 'W', 'E', 'C', if dyn_on { 'Y' } else { 'S' }, 'D'];
             let bg = Color32::from_rgb(0x05, 0x05, 0x05);
             for k in 0..6 {
                 let bx = wx + k as f32 * 12.0;
@@ -275,7 +277,11 @@ fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
                     p.rect_filled(Rect::from_min_size(Pos2::new(screen.left() + 6.0, screen.top() + 40.0), Vec2::new(138.0, 4.0)), 0.0, ink);
                 }
                 1 => {
-                    p.text(Pos2::new(screen.left() + 6.0, screen.top() + 4.0), egui::Align2::LEFT_TOP, format!("{fmt_full:<14} {vol_pct:>3}%"), egui::FontId::proportional(10.0), dim);
+                    let hdr = match app.hw_status.as_ref().and_then(|s| s.temp_c) {
+                        Some(tc) if tc > -40 && tc < 125 => format!("{fmt_full:<13} {tc:>2}C {vol_pct:>3}%"),
+                        _ => format!("{fmt_full:<14} {vol_pct:>3}%"),
+                    };
+                    p.text(Pos2::new(screen.left() + 6.0, screen.top() + 4.0), egui::Align2::LEFT_TOP, hdr, egui::FontId::proportional(10.0), dim);
                     for (row, bars) in [(22.0, 18), (35.0, 16)] {
                         for i in 0..bars {
                             p.rect_filled(Rect::from_min_size(Pos2::new(screen.left() + 18.0 + i as f32 * 8.0, screen.top() + row), Vec2::new(6.0, 7.0)), 0.0, ink);
@@ -285,7 +291,11 @@ fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
                     p.text(Pos2::new(screen.center().x, screen.bottom() - 3.0), egui::Align2::CENTER_BOTTOM, "-36   -18    -6    0DB", egui::FontId::proportional(9.5), dim);
                 }
                 2 => {
-                    p.text(Pos2::new(screen.left() + 6.0, screen.top() + 4.0), egui::Align2::LEFT_TOP, format!("{fmt_full:<14} {vol_pct:>3}%"), egui::FontId::proportional(10.0), dim);
+                    let hdr = match app.hw_status.as_ref().and_then(|s| s.temp_c) {
+                        Some(tc) if tc > -40 && tc < 125 => format!("{fmt_full:<13} {tc:>2}C {vol_pct:>3}%"),
+                        _ => format!("{fmt_full:<14} {vol_pct:>3}%"),
+                    };
+                    p.text(Pos2::new(screen.left() + 6.0, screen.top() + 4.0), egui::Align2::LEFT_TOP, hdr, egui::FontId::proportional(10.0), dim);
                     let heights = [16, 22, 28, 24, 18, 26, 30, 20, 14, 22, 16, 12, 18, 10, 8, 6];
                     for (i, h) in heights.iter().enumerate() {
                         let bx = screen.left() + 10.0 + i as f32 * 15.6;
@@ -307,7 +317,11 @@ fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
                     p.add(egui::Shape::line(pts, Stroke::new(1.6_f32, ink)));
                 }
                 4 => {
-                    p.text(Pos2::new(screen.left() + 6.0, screen.top() + 4.0), egui::Align2::LEFT_TOP, format!("{fmt_full:<14} {vol_pct:>3}%"), egui::FontId::proportional(10.0), dim);
+                    let hdr = match app.hw_status.as_ref().and_then(|s| s.temp_c) {
+                        Some(tc) if tc > -40 && tc < 125 => format!("{fmt_full:<13} {tc:>2}C {vol_pct:>3}%"),
+                        _ => format!("{fmt_full:<14} {vol_pct:>3}%"),
+                    };
+                    p.text(Pos2::new(screen.left() + 6.0, screen.top() + 4.0), egui::Align2::LEFT_TOP, hdr, egui::FontId::proportional(10.0), dim);
                     let pts: Vec<Pos2> = (0..=64)
                         .map(|i| {
                             let t = i as f32 / 64.0;
@@ -348,16 +362,22 @@ fn draw_oled_preview(app: &OpenKs01App, ui: &mut egui::Ui) {
                     }
                 }
                 7 => {
-                    p.text(Pos2::new(screen.left() + 6.0, screen.top() + 4.0), egui::Align2::LEFT_TOP, format!("{fmt_full:<14} {vol_pct:>3}%"), egui::FontId::proportional(10.0), dim);
+                    let hdr = match app.hw_status.as_ref().and_then(|s| s.temp_c) {
+                        Some(tc) if tc > -40 && tc < 125 => format!("{fmt_full:<13} {tc:>2}C {vol_pct:>3}%"),
+                        _ => format!("{fmt_full:<14} {vol_pct:>3}%"),
+                    };
+                    p.text(Pos2::new(screen.left() + 6.0, screen.top() + 4.0), egui::Align2::LEFT_TOP, hdr, egui::FontId::proportional(10.0), dim);
+                    let dyn_on = app.comp_enabled || app.color_mode != 0 || app.deess_enabled;
+                    let sp_on = app.xfeed_feed_pct > 0 || app.phase_flags != 0 || app.mono_maker_hz >= 40 || app.delay_l_x10 > 0 || app.delay_r_x10 > 0;
                     let active = [
                         app.usb_streaming,
-                        !is_dsd && app.peq_enabled,
                         !is_dsd && app.stereo_width_pct != 100,
-                        !is_dsd && app.crossfeed > 0,
-                        !is_dsd && app.slots[app.active_slot].soft_clip,
+                        !is_dsd && app.peq_enabled,
+                        !is_dsd && sp_on,
+                        !is_dsd && (app.slots[app.active_slot].soft_clip || dyn_on),
                         true,
                     ];
-                    let labels = ["IN", "EQ", "WD", "CF", "SC", "DA"];
+                    let labels = ["IN", "WD", "EQ", "CF", if dyn_on { "DY" } else { "SC" }, "DA"];
                     let bw = 37.0_f32;
                     let bh = 22.0_f32;
                     let y0 = screen.top() + 20.0;

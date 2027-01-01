@@ -82,6 +82,7 @@ pub struct SignalPathState {
     last_loudness_pct: Option<u8>,
     last_crossfeed: Option<u8>,
     pub selected_station: Option<StationId>,
+    pub dyn_bypass_saved: Option<(bool, u8, bool, bool)>,
     last_page_top: Option<f32>,
     last_page_scroll_at: Instant,
 }
@@ -104,6 +105,7 @@ impl SignalPathState {
             last_loudness_pct: None,
             last_crossfeed: None,
             selected_station: None,
+            dyn_bypass_saved: None,
             last_page_top: None,
             last_page_scroll_at: Instant::now() - Duration::from_secs(5),
         }
@@ -659,7 +661,11 @@ fn draw_compact_rack_strip(
                         "Toggle Crossfeed",
                         DspAction::ToggleCrossfeed,
                     ),
-                    _ => (slot.soft_clip || app.comp_enabled, "Toggle Soft Clip", DspAction::ToggleSoftClip),
+                    _ => (
+                        slot.soft_clip || app.comp_enabled || app.color_mode != 0 || app.deess_enabled,
+                        "Master Dynamics bypass (preserves sub-module settings)",
+                        DspAction::ToggleSoftClip,
+                    ),
                 };
                 let (c, h) = draw_switch(ui, &p, sw_r, item.title, is_on && !is_dsd, is_dsd, tip);
                 sw_clicked = c;
@@ -1840,11 +1846,27 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 }
             }
             DspAction::ToggleSoftClip => {
+                // Non-destructive master Dynamics bypass: saves/restores Comp, Color, Dyn EQ, and Soft Clip.
+                let any_on = app.comp_enabled || app.color_mode != 0 || app.deess_enabled || app.slots[app.active_slot].soft_clip;
                 app.ensure_editable_slot();
-                let s = &mut app.slots[app.active_slot];
-                s.soft_clip = !s.soft_clip;
-                let (pre, bal, sc) = (s.preamp_db, s.balance_db, s.soft_clip);
-                app.hid.set_preamp_dsp(pre, app.peq_enabled, bal, sc, app.auto_headroom, app.crossfeed);
+                if any_on {
+                    let saved = (app.comp_enabled, app.color_mode, app.deess_enabled, app.slots[app.active_slot].soft_clip);
+                    app.signal_path_state.dyn_bypass_saved = Some(saved);
+                    app.comp_enabled = false;
+                    app.color_mode = 0;
+                    app.deess_enabled = false;
+                    app.slots[app.active_slot].soft_clip = false;
+                } else {
+                    let (ce, cm, de, sc) = app.signal_path_state.dyn_bypass_saved.take().unwrap_or((false, 0, false, true));
+                    app.comp_enabled = ce;
+                    app.color_mode = cm;
+                    app.deess_enabled = de;
+                    app.slots[app.active_slot].soft_clip = sc;
+                }
+                let s = &app.slots[app.active_slot];
+                app.hid.set_preamp_dsp(s.preamp_db, app.peq_enabled, s.balance_db, s.soft_clip, app.auto_headroom, app.crossfeed);
+                app.hid.set_comp_dsp(app.comp_enabled, app.comp_thresh_x10, app.comp_ratio_x10, app.comp_attack_ms, app.comp_release_ms, app.comp_knee_db, app.comp_makeup_x10, app.limiter_ceil_x10);
+                app.hid.set_fx_dsp(app.color_mode, app.color_drive_pct, app.color_mix_pct, app.deess_enabled, app.deess_freq_hz, app.deess_thresh_x10, app.deess_max_cut_x10, app.deess_q_x100);
                 app.flash_dirty = true;
             }
         }

@@ -1,5 +1,6 @@
 #include "hid_protocol.h"
 #include "safety_boot.h"
+#include <math.h>
 #include <string.h>
 
 static uint16_t rd_u16(const uint8_t *p) { return (uint16_t)(p[0] | ((uint16_t)p[1] << 8)); }
@@ -46,6 +47,37 @@ static void load_active_slot_into_peq(ks01_device_state_t *dev, bool reset_state
             slot->crossfeed
         );
     }
+    peq_set_spatial(
+        &dev->peq,
+        dev->cfg.xfeed_feed_pct,
+        dev->cfg.xfeed_cutoff_hz,
+        dev->cfg.phase_flags,
+        dev->cfg.mono_maker_hz,
+        dev->cfg.delay_l_x10,
+        dev->cfg.delay_r_x10
+    );
+    peq_set_comp(
+        &dev->peq,
+        dev->cfg.comp_enabled != 0u,
+        dev->cfg.comp_thresh_x10,
+        dev->cfg.comp_ratio_x10,
+        dev->cfg.comp_attack_ms,
+        dev->cfg.comp_release_ms,
+        dev->cfg.comp_knee_db,
+        dev->cfg.comp_makeup_x10,
+        dev->cfg.limiter_ceil_x10
+    );
+    peq_set_fx(
+        &dev->peq,
+        dev->cfg.color_mode,
+        dev->cfg.color_drive_pct,
+        dev->cfg.color_mix_pct,
+        dev->cfg.deess_enabled != 0u,
+        dev->cfg.deess_freq_hz,
+        dev->cfg.deess_thresh_x10,
+        dev->cfg.deess_max_cut_x10,
+        dev->cfg.deess_q_x100
+    );
 }
 
 uint8_t ks01_rate_tier(uint32_t fs_hz) {
@@ -56,15 +88,15 @@ uint8_t ks01_rate_tier(uint32_t fs_hz) {
 
 uint16_t ks01_dsp_cycles_to_permille(uint32_t cycles, uint32_t frames, uint32_t fs_hz) {
     if (frames == 0u || fs_hz == 0u) return 0u;
-    /* Core clock is Boot ROM default 396 MHz (startup_mimxrt1052.c SYST_RVR = 396000 - 1) */
-    uint64_t budget = ((uint64_t)frames * 396000000ULL) / (uint64_t)fs_hz;
+    /* Core clock is 528 MHz (MIMXRT1052CVL5B Industrial rated; SysTick RVR = 528000 - 1) */
+    uint64_t budget = ((uint64_t)frames * 528000000ULL) / (uint64_t)fs_hz;
     if (budget == 0u) return 0u;
     uint64_t pm = ((uint64_t)cycles * 1000ULL) / budget;
     return (pm > 65535ULL) ? 65535u : (uint16_t)pm;
 }
 
 uint16_t ks01_cycles_to_us_sat(uint32_t cycles) {
-    uint32_t us = cycles / 396u;
+    uint32_t us = cycles / 528u;
     return (us > 65535u) ? 65535u : (uint16_t)us;
 }
 
@@ -137,14 +169,6 @@ static const uint8_t k_log_x3_atten[101] = {
      11u,  10u,  10u,   9u,   8u,   8u,   7u,   7u,   6u,   5u,
       5u,   4u,   4u,   3u,   3u,   2u,   2u,   1u,   1u,   0u
 };
-
-static uint8_t atten_to_log_x3_pct(uint8_t atten) {
-    if (atten >= 160u) return 1u;
-    for (uint8_t p = 100u; p >= 1u; --p) {
-        if (k_log_x3_atten[p] >= atten) return p;
-    }
-    return 1u;
-}
 
 uint8_t ks01_pct_to_atten_curve(uint8_t pct, bool log_curve) {
     if (pct == 0u) return 0xFFu;
@@ -342,6 +366,28 @@ int ks01_hid_handle_packet(
             memcpy(&resp[8], dev->hid_rta, KS01_RTA_BANDS);
         }
         wr_u32(&resp[56], dev->usb_rx_frames);
+        {
+            float gr = dev->peq.comp_gr_peak_db;
+            if (gr < 0.0f) gr = 0.0f;
+            if (gr > 25.5f) gr = 25.5f;
+            resp[60] = (uint8_t)(gr * 10.0f + 0.5f);
+            dev->peq.comp_gr_peak_db = 0.0f;
+        }
+        {
+            float denom = sqrtf(dev->corr_sum_ll * dev->corr_sum_rr);
+            float corr = (denom > 1e-9f) ? (dev->corr_sum_lr / denom) : 1.0f;
+            if (corr > 1.0f) corr = 1.0f;
+            if (corr < -1.0f) corr = -1.0f;
+            resp[61] = (uint8_t)(int8_t)(corr * 100.0f);
+            float dgr = dev->peq.deess_gr_peak_db;
+            if (dgr < 0.0f) dgr = 0.0f;
+            if (dgr > 25.5f) dgr = 25.5f;
+            resp[62] = (uint8_t)(dgr * 10.0f + 0.5f);
+            dev->peq.deess_gr_peak_db = 0.0f;
+            dev->corr_sum_lr = 0.0f;
+            dev->corr_sum_ll = 0.0f;
+            dev->corr_sum_rr = 0.0f;
+        }
         dev->hid_peak_l = 0.0f;
         dev->hid_peak_r = 0.0f;
         dev->hid_spec_active_until_ms = ks01_millis() + 1000u;
@@ -354,7 +400,7 @@ int ks01_hid_handle_packet(
             resp[1] = 1u;
             return -1;
         }
-        uint8_t ch = (req[9] <= PEQ_CH_RIGHT) ? req[9] : PEQ_CH_BOTH;
+        uint8_t ch = (req[9] <= PEQ_CH_SIDE) ? req[9] : PEQ_CH_BOTH;
         peq_band_cfg_t cfg = {
             .type = (peq_band_type_t)req[2],
             .ch = ch,
@@ -399,6 +445,10 @@ int ks01_hid_handle_packet(
         slot->soft_clip = req[6] ? 1u : 0u;
         slot->auto_headroom = req[7] ? 1u : 0u;
         slot->crossfeed = (req[8] <= 3u) ? req[8] : 0u;
+        {
+            static const uint8_t k_xf_pct[4] = { 0u, 25u, 40u, 55u };
+            dev->cfg.xfeed_feed_pct = k_xf_pct[slot->crossfeed];
+        }
         peq_set_preamp(&dev->peq, (float)slot->preamp_x10 / 10.0f, dev->cfg.peq_enabled != 0u);
         peq_set_balance_and_limiter(&dev->peq, (float)slot->balance_x10 / 10.0f, slot->soft_clip != 0u);
         peq_set_extras(&dev->peq, slot->auto_headroom != 0u, slot->crossfeed);
@@ -406,6 +456,125 @@ int ks01_hid_handle_packet(
         dev->eq_curve_dirty = true;
         return 0;
     }
+
+    case HID_CMD_SET_SPATIAL_DSP: {
+        uint8_t feed = (req[1] <= 100u) ? req[1] : 100u;
+        uint16_t fc = rd_u16(&req[2]);
+        if (fc < 300u) fc = 300u;
+        if (fc > 1200u) fc = 1200u;
+        uint8_t ph = req[4] & (PEQ_PHASE_INV_L | PEQ_PHASE_INV_R);
+        uint8_t mm = req[5];
+        if (mm != 0u) {
+            if (mm < 40u) mm = 40u;
+            if (mm > 250u) mm = 250u;
+        }
+        uint8_t dl = (req[6] <= 20u) ? req[6] : 20u;
+        uint8_t dr = (req[7] <= 20u) ? req[7] : 20u;
+        dev->cfg.xfeed_feed_pct = feed;
+        dev->cfg.xfeed_cutoff_hz = fc;
+        dev->cfg.phase_flags = ph;
+        dev->cfg.mono_maker_hz = mm;
+        dev->cfg.delay_l_x10 = dl;
+        dev->cfg.delay_r_x10 = dr;
+        slot->crossfeed = (feed == 0u) ? 0u : ((feed <= 30u) ? 1u : ((feed <= 48u) ? 2u : 3u));
+        peq_set_spatial(&dev->peq, feed, fc, ph, mm, dl, dr);
+        dev->flash_dirty = true;
+        dev->oled_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_GET_SPATIAL_DSP:
+        resp[2] = dev->cfg.xfeed_feed_pct;
+        wr_u16(&resp[3], dev->cfg.xfeed_cutoff_hz);
+        resp[5] = dev->cfg.phase_flags;
+        resp[6] = dev->cfg.mono_maker_hz;
+        resp[7] = dev->cfg.delay_l_x10;
+        resp[8] = dev->cfg.delay_r_x10;
+        return 0;
+
+    case HID_CMD_SET_COMP_DSP: {
+        uint8_t en = req[1] ? 1u : 0u;
+        int16_t th = rd_i16(&req[2]);
+        if (th < -400) th = -400;
+        if (th > 0) th = 0;
+        uint8_t rat = (req[4] < 10u) ? 10u : ((req[4] > 200u) ? 200u : req[4]);
+        uint8_t atk = (req[5] < 1u) ? 1u : ((req[5] > 100u) ? 100u : req[5]);
+        uint16_t rel = rd_u16(&req[6]);
+        if (rel < 20u) rel = 20u;
+        if (rel > 500u) rel = 500u;
+        uint8_t knee = (req[8] > 12u) ? 12u : req[8];
+        uint8_t mk = (req[9] > 180u) ? 180u : req[9];
+        int8_t ceil = (int8_t)req[10];
+        if (ceil < -60) ceil = -60;
+        if (ceil > 0) ceil = 0;
+        dev->cfg.comp_enabled = en;
+        dev->cfg.comp_thresh_x10 = th;
+        dev->cfg.comp_ratio_x10 = rat;
+        dev->cfg.comp_attack_ms = atk;
+        dev->cfg.comp_release_ms = rel;
+        dev->cfg.comp_knee_db = knee;
+        dev->cfg.comp_makeup_x10 = mk;
+        dev->cfg.limiter_ceil_x10 = ceil;
+        peq_set_comp(&dev->peq, en != 0u, th, rat, atk, rel, knee, mk, ceil);
+        dev->flash_dirty = true;
+        dev->oled_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_GET_COMP_DSP: {
+        resp[2] = dev->cfg.comp_enabled;
+        wr_i16(&resp[3], dev->cfg.comp_thresh_x10);
+        resp[5] = dev->cfg.comp_ratio_x10;
+        resp[6] = dev->cfg.comp_attack_ms;
+        wr_u16(&resp[7], dev->cfg.comp_release_ms);
+        resp[9] = dev->cfg.comp_knee_db;
+        resp[10] = dev->cfg.comp_makeup_x10;
+        resp[11] = (uint8_t)dev->cfg.limiter_ceil_x10;
+        float gr = dev->peq.comp_gr_peak_db;
+        if (gr < 0.0f) gr = 0.0f;
+        if (gr > 25.5f) gr = 25.5f;
+        resp[12] = (uint8_t)(gr * 10.0f + 0.5f);
+        return 0;
+    }
+
+    case HID_CMD_SET_FX_DSP: {
+        uint8_t cm = (req[1] <= 2u) ? req[1] : 0u;
+        uint8_t cd = (req[2] <= 100u) ? req[2] : 100u;
+        uint8_t cx = (req[3] <= 100u) ? req[3] : 100u;
+        uint8_t de = req[4] ? 1u : 0u;
+        uint16_t df = rd_u16(&req[5]);
+        if (df < 100u) df = 100u;
+        if (df > 16000u) df = 16000u;
+        int16_t dt = rd_i16(&req[7]);
+        if (dt < -400) dt = -400;
+        if (dt > 0) dt = 0;
+        uint8_t dc = (req[9] <= 120u) ? req[9] : 120u;
+        uint16_t dq = rd_u16(&req[10]);
+        if (dq < 50u) dq = 50u;
+        if (dq > 600u) dq = 600u;
+        dev->cfg.color_mode = cm;
+        dev->cfg.color_drive_pct = cd;
+        dev->cfg.color_mix_pct = cx;
+        dev->cfg.deess_enabled = de;
+        dev->cfg.deess_freq_hz = df;
+        dev->cfg.deess_thresh_x10 = dt;
+        dev->cfg.deess_max_cut_x10 = dc;
+        dev->cfg.deess_q_x100 = dq;
+        peq_set_fx(&dev->peq, cm, cd, cx, de != 0u, df, dt, dc, dq);
+        dev->flash_dirty = true;
+        return 0;
+    }
+
+    case HID_CMD_GET_FX_DSP:
+        resp[2] = dev->cfg.color_mode;
+        resp[3] = dev->cfg.color_drive_pct;
+        resp[4] = dev->cfg.color_mix_pct;
+        resp[5] = dev->cfg.deess_enabled;
+        wr_u16(&resp[6], dev->cfg.deess_freq_hz);
+        wr_i16(&resp[8], dev->cfg.deess_thresh_x10);
+        resp[10] = dev->cfg.deess_max_cut_x10;
+        wr_u16(&resp[11], dev->cfg.deess_q_x100);
+        return 0;
 
     case HID_CMD_SET_EXT_DSP: {
         uint8_t width = (req[1] <= 200u) ? req[1] : 200u;
@@ -477,15 +646,11 @@ int ks01_hid_handle_packet(
         dev->cfg.startup_vol_pct = (req[3] > dev->cfg.max_vol_pct) ? dev->cfg.max_vol_pct : req[3];
         dev->cfg.soft_ramp = req[4] ? 1u : 0u;
         if (old_log != new_log && dev->current_vol_pct > 0u) {
-            /* Keep physical attenuation constant when switching curves to prevent sudden loudness jumps */
-            uint8_t cur_att = ks01_pct_to_atten_curve(dev->current_vol_pct, old_log);
-            uint8_t new_pct = new_log
-                ? atten_to_log_x3_pct(cur_att)
-                : ks01_atten_to_pct(cur_att);
-            if (new_pct < 1u) new_pct = 1u;
-            if (new_pct > dev->cfg.max_vol_pct) new_pct = dev->cfg.max_vol_pct;
-            dev->current_vol_pct = new_pct;
-            dev->target_atten = ks01_pct_to_atten_curve(new_pct, new_log);
+            /* Keep current volume % and let the smooth I2C glide ramp directly to the new curve */
+            if (dev->current_vol_pct > dev->cfg.max_vol_pct) {
+                dev->current_vol_pct = dev->cfg.max_vol_pct;
+            }
+            dev->target_atten = ks01_pct_to_atten_curve(dev->current_vol_pct, new_log);
             dev->oled_dirty = true;
         } else if (dev->current_vol_pct > dev->cfg.max_vol_pct) {
             dev->current_vol_pct = dev->cfg.max_vol_pct;

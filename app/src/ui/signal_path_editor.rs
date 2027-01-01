@@ -73,7 +73,7 @@ pub fn show_editor(
                     StationId::PreampBal | StationId::Peq => Some(("PEQ On", app.peq_enabled && !is_dsd, DspAction::TogglePeqShared)),
                     StationId::Loudness => Some(("Loudness", app.loudness_pct > 0 && !is_dsd, DspAction::ToggleLoudness)),
                     StationId::Crossfeed => Some(("Crossfeed", app.crossfeed > 0 && !is_dsd, DspAction::ToggleCrossfeed)),
-                    StationId::SoftClip => Some(("Soft Clip", app.slots[app.active_slot].soft_clip && !is_dsd, DspAction::ToggleSoftClip)),
+                    StationId::SoftClip => Some(("Dynamics", (app.comp_enabled || app.color_mode != 0 || app.deess_enabled || app.slots[app.active_slot].soft_clip) && !is_dsd, DspAction::ToggleSoftClip)),
                     _ => None,
                 };
                 if let Some((lbl, is_on, act)) = toggle_info {

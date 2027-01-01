@@ -39,8 +39,74 @@ static void ks01_bsp_init_xtal24m(void) {
     REG32(0x400FC000u) = (REG32(0x400FC000u) & ~0xFFu) | 0x7Fu; /* CCM_CCR[OSCNT] = 0x7F */
 }
 
+static void ks01_bsp_set_core_528mhz(void) {
+    /*
+     * Switch MIMXRT1052CVL5B from Boot ROM 396 MHz to rated 528 MHz Industrial:
+     * 1. Raise VDD_SOC to 1.250 V (DCDC_REG3[TRG] = 0x12) and wait for STS_DC_OK.
+     * 2. Temporarily route PERIPH_CLK off 24 MHz XTAL while reprogramming PLL1.
+     * 3. Lock PLL1 (ARM_PLL) at 24 * 88 / 2 = 1056 MHz, ARM_PODF = /2 -> 528 MHz.
+     * 4. Set AHB_PODF = /1 (528 MHz), IPG_PODF = /4 (132 MHz <= 150 MHz max), switch back.
+     * 5. Update SysTick reload to 528000 - 1 so ks01_millis() stays 1.000 ms exact.
+     */
+    const uint32_t dcdc_r0 = 0x40080000u;
+    const uint32_t dcdc_r3 = 0x4008000Cu;
+    const uint32_t pll_arm = 0x400D8000u;
+    const uint32_t cacrr   = 0x400FC010u;
+    const uint32_t cbcdr   = 0x400FC014u;
+    const uint32_t cbcmr   = 0x400FC018u;
+    const uint32_t cdhipr  = 0x400FC048u;
+
+    /* 1. VDD_SOC = 1.250 V (0x12) */
+    uint32_t r3 = REG32(dcdc_r3);
+    r3 = (r3 & ~0x1Fu) | 0x12u;
+    REG32(dcdc_r3) = r3;
+    for (volatile uint32_t t = 0; t < 1000000u; ++t) {
+        if (REG32(dcdc_r0) & (1u << 31)) break;
+    }
+
+    /* 2. Switch PERIPH_CLK to PERIPH_CLK2 = 24 MHz OSC / 1 */
+    REG32(cbcmr) = (REG32(cbcmr) & ~(3u << 12)) | (1u << 12); /* PERIPH_CLK2_SEL = 1 (OSC) */
+    REG32(cbcdr) = (REG32(cbcdr) & ~(7u << 27));              /* PERIPH_CLK2_PODF = /1 */
+    REG32(cbcdr) |= (1u << 25);                               /* PERIPH_CLK_SEL = 1 */
+    for (volatile uint32_t t = 0; t < 1000000u; ++t) {
+        if ((REG32(cdhipr) & (1u << 5)) == 0u) break;
+    }
+
+    /* 3. Lock PLL1 at 1056 MHz (DIV_SELECT = 88, bypass during lock) */
+    REG32(pll_arm) = (1u << 16) | (1u << 13) | 88u;
+    for (volatile uint32_t t = 0; t < 1000000u; ++t) {
+        if (REG32(pll_arm) & (1u << 31)) break;
+    }
+    REG32(pll_arm) &= ~(1u << 16);
+
+    /* 4. ARM_PODF = /2 (528 MHz), AHB_PODF = /1 (528 MHz), IPG_PODF = /4 (132 MHz) */
+    REG32(cacrr) = 1u;
+    for (volatile uint32_t t = 0; t < 1000000u; ++t) {
+        if ((REG32(cdhipr) & (1u << 16)) == 0u) break;
+    }
+    REG32(cbcmr) = (REG32(cbcmr) & ~(3u << 18)) | (3u << 18); /* PRE_PERIPH_CLK_SEL = 3 (PLL1) */
+    uint32_t cb = REG32(cbcdr);
+    cb = (cb & ~(7u << 10)) | (0u << 10);                     /* AHB_PODF = /1 */
+    cb = (cb & ~(3u << 8))  | (3u << 8);                      /* IPG_PODF = /4 (132 MHz) */
+    REG32(cbcdr) = cb;
+    for (volatile uint32_t t = 0; t < 1000000u; ++t) {
+        if ((REG32(cdhipr) & (1u << 1)) == 0u) break;
+    }
+
+    /* 5. Switch PERIPH_CLK back to PRE_PERIPH_CLK (528 MHz) */
+    REG32(cbcdr) &= ~(1u << 25);
+    for (volatile uint32_t t = 0; t < 1000000u; ++t) {
+        if ((REG32(cdhipr) & (1u << 5)) == 0u) break;
+    }
+
+    /* 6. Update SysTick reload for 528 MHz so ks01_millis() remains 1 ms exact */
+    REG32(0xE000E014u) = 528000u - 1u;
+    REG32(0xE000E018u) = 0u;
+}
+
 static void ks01_bsp_ungate_clocks(void) {
     ks01_bsp_init_xtal24m();
+    ks01_bsp_set_core_528mhz();
     /* Ungate all KS01 peripheral clocks before touching any peripheral register */
     REG32(CCM_CCGR0) |= (3u << 30);                         /* GPIO2 */
     REG32(CCM_CCGR1) |= (3u << 26) | (3u << 30);            /* GPIO1, GPIO5 */

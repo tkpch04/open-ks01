@@ -29,6 +29,12 @@ pub const CMD_SET_CUSTOM_ART_CHUNK: u8 = 0x12;
 pub const CMD_COMMIT_CUSTOM_ART: u8 = 0x13;
 pub const CMD_SET_TIME: u8 = 0x14;
 pub const CMD_SET_WIDGETS: u8 = 0x15;
+pub const CMD_SET_SPATIAL_DSP: u8 = 0x16;
+pub const CMD_GET_SPATIAL_DSP: u8 = 0x17;
+pub const CMD_SET_COMP_DSP: u8 = 0x18;
+pub const CMD_GET_COMP_DSP: u8 = 0x19;
+pub const CMD_SET_FX_DSP: u8 = 0x1A;
+pub const CMD_GET_FX_DSP: u8 = 0x1B;
 pub const CMD_REBOOT_BOOTLOADER: u8 = 0x7F;
 
 pub fn local_hms() -> (u8, u8, u8) {
@@ -68,6 +74,9 @@ pub struct LiveMeters {
     pub spec_valid: bool,
     pub spec_db: [f32; 48],
     pub usb_rx_frames: u32,
+    pub comp_gr_db: f32,
+    pub stereo_corr: f32,
+    pub deess_gr_db: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -213,6 +222,9 @@ fn query_live_meters_dev(dev: &HidDevice) -> Option<LiveMeters> {
         }
     }
     let usb_rx_frames = u32::from_le_bytes([r[56], r[57], r[58], r[59]]);
+    let comp_gr_db = if n >= off + 61 { r[60] as f32 / 10.0 } else { 0.0 };
+    let stereo_corr = if n >= off + 62 { ((r[61] as i8) as f32 / 100.0).clamp(-1.0, 1.0) } else { 1.0 };
+    let deess_gr_db = if n >= off + 63 { r[62] as f32 / 10.0 } else { 0.0 };
     Some(LiveMeters {
         level_valid,
         level_dsd,
@@ -221,6 +233,9 @@ fn query_live_meters_dev(dev: &HidDevice) -> Option<LiveMeters> {
         spec_valid,
         spec_db,
         usb_rx_frames,
+        comp_gr_db,
+        stereo_corr,
+        deess_gr_db,
     })
 }
 
@@ -425,8 +440,143 @@ impl Ks01HidClient {
         p[3..5].copy_from_slice(&(band.freq_hz.round() as u16).to_le_bytes());
         p[5..7].copy_from_slice(&((band.gain_db * 10.0).round() as i16).to_le_bytes());
         p[7..9].copy_from_slice(&((band.q * 100.0).round() as u16).to_le_bytes());
-        p[9] = band.ch.min(2);
+        p[9] = band.ch.min(4);
         self.send_packet(&p);
+    }
+
+    pub fn set_spatial_dsp(
+        &mut self,
+        xfeed_feed_pct: u8,
+        xfeed_cutoff_hz: u16,
+        phase_flags: u8,
+        mono_maker_hz: u8,
+        delay_l_x10: u8,
+        delay_r_x10: u8,
+    ) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_SPATIAL_DSP;
+        p[1] = xfeed_feed_pct.min(100);
+        p[2..4].copy_from_slice(&xfeed_cutoff_hz.clamp(300, 1200).to_le_bytes());
+        p[4] = phase_flags & 0x03;
+        p[5] = if mono_maker_hz == 0 { 0 } else { mono_maker_hz.clamp(40, 250) };
+        p[6] = delay_l_x10.min(20);
+        p[7] = delay_r_x10.min(20);
+        self.send_packet(&p);
+    }
+
+    pub fn get_spatial_dsp(&mut self) -> Option<(u8, u16, u8, u8, u8, u8)> {
+        let mut pkt = [0u8; 64];
+        pkt[0] = HID_REPORT_ID;
+        pkt[1] = CMD_GET_SPATIAL_DSP;
+        let (resp, off, _n) = {
+            let dev = self.device.as_ref()?.lock().ok()?;
+            drain_dev(&dev);
+            dev.write(&pkt).ok()?;
+            read_matching_dev(&dev, CMD_GET_SPATIAL_DSP, 9, 120)?
+        };
+        let r = &resp[off..];
+        let feed = r[2].min(100);
+        let fc = u16::from_le_bytes([r[3], r[4]]).clamp(300, 1200);
+        let ph = r[5] & 0x03;
+        let mm = if r[6] == 0 { 0 } else { r[6].clamp(40, 250) };
+        let dl = r[7].min(20);
+        let dr = r[8].min(20);
+        Some((feed, fc, ph, mm, dl, dr))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_comp_dsp(
+        &mut self,
+        enabled: bool,
+        thresh_x10: i16,
+        ratio_x10: u8,
+        attack_ms: u8,
+        release_ms: u16,
+        knee_db: u8,
+        makeup_x10: u8,
+        limiter_ceil_x10: i8,
+    ) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_COMP_DSP;
+        p[1] = u8::from(enabled);
+        p[2..4].copy_from_slice(&thresh_x10.clamp(-400, 0).to_le_bytes());
+        p[4] = ratio_x10.clamp(10, 200);
+        p[5] = attack_ms.clamp(1, 100);
+        p[6..8].copy_from_slice(&release_ms.clamp(20, 500).to_le_bytes());
+        p[8] = knee_db.min(12);
+        p[9] = makeup_x10.min(180);
+        p[10] = limiter_ceil_x10.clamp(-60, 0) as u8;
+        self.send_packet(&p);
+    }
+
+    pub fn get_comp_dsp(&mut self) -> Option<(bool, i16, u8, u8, u16, u8, u8, i8, f32)> {
+        let mut pkt = [0u8; 64];
+        pkt[0] = HID_REPORT_ID;
+        pkt[1] = CMD_GET_COMP_DSP;
+        let (resp, off, _n) = {
+            let dev = self.device.as_ref()?.lock().ok()?;
+            drain_dev(&dev);
+            dev.write(&pkt).ok()?;
+            read_matching_dev(&dev, CMD_GET_COMP_DSP, 13, 120)?
+        };
+        let r = &resp[off..];
+        let en = r[2] != 0;
+        let th = i16::from_le_bytes([r[3], r[4]]).clamp(-400, 0);
+        let rat = r[5].clamp(10, 200);
+        let atk = r[6].clamp(1, 100);
+        let rel = u16::from_le_bytes([r[7], r[8]]).clamp(20, 500);
+        let knee = r[9].min(12);
+        let mk = r[10].min(180);
+        let ceil = (r[11] as i8).clamp(-60, 0);
+        let gr_db = r[12] as f32 / 10.0;
+        Some((en, th, rat, atk, rel, knee, mk, ceil, gr_db))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_fx_dsp(
+        &mut self,
+        color_mode: u8,
+        color_drive_pct: u8,
+        color_mix_pct: u8,
+        deess_enabled: bool,
+        deess_freq_hz: u16,
+        deess_thresh_x10: i16,
+        deess_max_cut_x10: u8,
+        deess_q_x100: u16,
+    ) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_FX_DSP;
+        p[1] = color_mode.min(2);
+        p[2] = color_drive_pct.min(100);
+        p[3] = color_mix_pct.min(100);
+        p[4] = u8::from(deess_enabled);
+        p[5..7].copy_from_slice(&deess_freq_hz.clamp(100, 16000).to_le_bytes());
+        p[7..9].copy_from_slice(&deess_thresh_x10.clamp(-400, 0).to_le_bytes());
+        p[9] = deess_max_cut_x10.min(120);
+        p[10..12].copy_from_slice(&deess_q_x100.clamp(50, 600).to_le_bytes());
+        self.send_packet(&p);
+    }
+
+    pub fn get_fx_dsp(&mut self) -> Option<(u8, u8, u8, bool, u16, i16, u8, u16)> {
+        let mut pkt = [0u8; 64];
+        pkt[0] = HID_REPORT_ID;
+        pkt[1] = CMD_GET_FX_DSP;
+        let (resp, off, _n) = {
+            let dev = self.device.as_ref()?.lock().ok()?;
+            drain_dev(&dev);
+            dev.write(&pkt).ok()?;
+            read_matching_dev(&dev, CMD_GET_FX_DSP, 13, 120)?
+        };
+        let r = &resp[off..];
+        let cm = r[2].min(2);
+        let cd = r[3].min(100);
+        let cx = r[4].min(100);
+        let de = r[5] != 0;
+        let df = u16::from_le_bytes([r[6], r[7]]).clamp(100, 16000);
+        let dt = i16::from_le_bytes([r[8], r[9]]).clamp(-400, 0);
+        let dc = r[10].min(120);
+        let dq = u16::from_le_bytes([r[11], r[12]]).clamp(50, 600);
+        Some((cm, cd, cx, de, df, dt, dc, dq))
     }
 
     pub fn set_ext_dsp(
@@ -728,7 +878,7 @@ impl Ks01HidClient {
         let freq_hz = (u16::from_le_bytes([r[4], r[5]]) as f32).clamp(20.0, 20000.0);
         let gain_db = (i16::from_le_bytes([r[6], r[7]]) as f32 / 10.0).clamp(-15.0, 15.0);
         let q = (u16::from_le_bytes([r[8], r[9]]) as f32 / 100.0).clamp(0.2, 12.0);
-        let ch = if r.len() >= 11 { r[10].min(2) } else { 0 };
+        let ch = if r.len() >= 11 { r[10].min(4) } else { 0 };
         Some(PeqBand {
             kind,
             freq_hz,

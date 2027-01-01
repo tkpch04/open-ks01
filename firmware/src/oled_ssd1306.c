@@ -622,20 +622,30 @@ void oled_render_mode(
 
     if (mode == OLED_MODE_SIGNAL_PATH) {
         char hdr[40];
-        snprintf(hdr, sizeof(hdr), "%-14.14s %4u%%", fmt_full, (unsigned)vol_pct);
+        if (vis && vis->temp_c > -40 && vis->temp_c < 125) {
+            snprintf(hdr, sizeof(hdr), "%-13.13s %2dC %3u%%", fmt_full, (int)vis->temp_c, (unsigned)vol_pct);
+        } else {
+            snprintf(hdr, sizeof(hdr), "%-14.14s %4u%%", fmt_full, (unsigned)vol_pct);
+        }
         oled_draw_text(st, 0u, 2u, hdr);
 
         /* Guitar-pedal mini chain: 6 blocks (18x12) + 5 arrows across 128 px exact */
         uint8_t fl = vis ? vis->sp_flags : 0u;
         bool is_on[6] = {
             (fl & 0x80u) != 0u,                     /* IN streaming */
-            !is_dsd && ((fl & 0x01u) != 0u),        /* EQ */
             !is_dsd && ((fl & 0x02u) != 0u),        /* WD width */
-            !is_dsd && ((fl & 0x04u) != 0u),        /* CF crossfeed */
-            !is_dsd && ((fl & 0x10u) != 0u),        /* SC soft clip */
+            !is_dsd && ((fl & 0x01u) != 0u),        /* EQ */
+            !is_dsd && ((fl & 0x04u) != 0u),        /* CF crossfeed / spatial */
+            !is_dsd && ((fl & 0x50u) != 0u),        /* DY dynamics / SC soft clip */
             true                                    /* DA DAC out */
         };
-        static const char *const labels[6] = { "IN", "EQ", "WD", "CF", "SC", "DA" };
+        uint8_t dm = vis ? vis->sp_dyn_mask : 0u;
+        const char *dyn_lbl = "DY";
+        if (dm == 0x01u) dyn_lbl = "CP";
+        else if (dm == 0x02u) dyn_lbl = "CL";
+        else if (dm == 0x04u) dyn_lbl = "DQ";
+        else if (dm == 0x08u) dyn_lbl = "SC";
+        const char *labels[6] = { "IN", "WD", "EQ", "CF", dyn_lbl, "DA" };
         for (int i = 0; i < 6; ++i) {
             int bx = i * 22;
             if (is_on[i]) {

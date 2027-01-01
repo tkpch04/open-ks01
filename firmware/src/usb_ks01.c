@@ -245,7 +245,14 @@ void usb_ks01_task(void) {
             const float inv = 1.0f / 2147483648.0f;
             const bool true_bypass = (
                 !g_dev->peq.enabled &&
-                g_dev->peq.crossfeed == 0u &&
+                !g_dev->peq.comp_enabled &&
+                g_dev->peq.color_mode == 0u &&
+                !g_dev->peq.deess_enabled &&
+                g_dev->peq.xfeed_feed_pct == 0u &&
+                g_dev->peq.phase_flags == 0u &&
+                g_dev->peq.mono_maker_hz == 0u &&
+                g_dev->peq.delay_samp_l == 0u &&
+                g_dev->peq.delay_samp_r == 0u &&
                 g_dev->peq.swap_phase == 0u &&
                 !g_dev->peq.loud_bq[0].active &&
                 !g_dev->peq.loud_bq[1].active &&
@@ -257,6 +264,9 @@ void usb_ks01_task(void) {
             float pk_r = g_dev->live_peak_r;
             float hpk_l = g_dev->hid_peak_l;
             float hpk_r = g_dev->hid_peak_r;
+            float c_lr = g_dev->corr_sum_lr;
+            float c_ll = g_dev->corr_sum_ll;
+            float c_rr = g_dev->corr_sum_rr;
             for (size_t n = 0; n < frames; ++n) {
                 int32_t sl = g_pcm_i32[n * 2u];
                 int32_t sr = g_pcm_i32[n * 2u + 1u];
@@ -272,6 +282,9 @@ void usb_ks01_task(void) {
                 if (afr > pk_r) pk_r = afr;
                 if (afl > hpk_l) hpk_l = afl;
                 if (afr > hpk_r) hpk_r = afr;
+                c_lr += fl * fr;
+                c_ll += fl * fl;
+                c_rr += fr * fr;
                 g_pcm_f32[n * 2u]      = fl;
                 g_pcm_f32[n * 2u + 1u] = fr;
             }
@@ -280,6 +293,9 @@ void usb_ks01_task(void) {
             g_dev->live_peak_r = pk_r;
             g_dev->hid_peak_l = hpk_l;
             g_dev->hid_peak_r = hpk_r;
+            g_dev->corr_sum_lr = c_lr;
+            g_dev->corr_sum_ll = c_ll;
+            g_dev->corr_sum_rr = c_rr;
 
             /* Capture pre-DSP 512 (~44.1/48 kHz) + 16x decimated (~2.75/3 kHz) bass ring for HID 48-band RTA */
             if (g_dev->rta_buf && g_dev->hid_spec_active_until_ms != 0u) {
@@ -605,7 +621,7 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
                 g_uac_vol[0] = new_vol;
                 g_uac_vol[1] = new_vol;
                 g_uac_vol[2] = new_vol;
-                int32_t atten = -(int32_t)new_vol / 128;
+                int32_t atten = (-(int32_t)new_vol + 64) / 128;
                 if (atten < 0) atten = 0;
                 if (atten > 100) atten = 100;
                 bool log_curve = (g_dev->cfg.vol_mode & KS01_VOL_CURVE_LOG) != 0u;

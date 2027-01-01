@@ -135,7 +135,7 @@ pub fn show(app: &mut OpenKs01App, ctx: &egui::Context) {
                             ("Synced OS Volume", "Windows/phone volume slider stays synced 1:1 with the DAC."),
                             ("Independent HW", "DAC ignores OS volume. Best for Tidal Exclusive Mode (which forces Windows volume to 100%)."),
                             ("Standard (-50 dB)", "Windows-like perceptual taper down to -50 dB."),
-                            ("Logarithmic (IEM)", "FW v52+: 160 linear-in-dB steps down to -80 dB (50% = -40 dB). Much finer control on sensitive IEMs."),
+                            ("Logarithmic (x^3 IEM)", "FW v60+: perceptual x^3 curve (60 * log10(x)) for smooth IEM & headphone control."),
                             ("Soft Ramp", "Smoothly fades volume changes to avoid abrupt clicks."),
                             ("Max / Startup Vol", "Hard ceiling and safe plug-in starting volume to protect your hearing."),
                             ("AVSG", "Active Volume Safety Guard: enforces startup/max caps on the Windows KS01 endpoint."),
