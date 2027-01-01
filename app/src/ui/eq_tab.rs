@@ -79,7 +79,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 app.slot_rename_buf = app.slots[next_slot].name.clone();
                 app.confirm_level_jump = None;
                 app.hid.switch_preset_slot(next_slot);
-                app.sync_active_slot();
+                app.pull_active_slot_from_device();
             }
         }
         ui.add(egui::TextEdit::singleline(&mut app.slot_rename_buf).hint_text("Slot name").desired_width(78.0));
@@ -128,6 +128,8 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         let max_cap = app.max_vol_pct as f32;
         let start_vol = app.startup_vol_pct as f32;
         let mut vol_touched = false;
+        let indep_hw = (app.vol_mode & 0x01) != 0;
+        let mut hw_vol_set: Option<(u8, u8)> = None;
         if let Some(ep) = app.endpoints.iter_mut().find(|e| e.is_ks01) {
             ui.label(egui::RichText::new("Vol").color(crate::theme::dim()))
                 .on_hover_text(format!("Notch & snap at Startup Vol ({start_vol:.0}%), capped at Max ({max_cap:.0}%) when AVSG is on"));
@@ -137,7 +139,11 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             let vresp = precision_slider(ui, &mut vol, 0.0..=hi, def_v, 1.0, 80.0, 2.5, false, |v| format!("{v:.0}%"));
             if vresp.changed() {
                 ep.volume_pct = vol;
-                let _ = set_endpoint_volume(&ep.id, vol);
+                if indep_hw {
+                    hw_vol_set = Some((vol.round().clamp(0.0, 100.0) as u8, 2));
+                } else {
+                    let _ = set_endpoint_volume(&ep.id, vol);
+                }
                 vol_touched = true;
             }
             if vresp.dragged() {
@@ -147,9 +153,16 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 .color(if ep.muted { danger_on_surface() } else { crate::theme::text_on_surface() });
             if ui.button(mute_txt).clicked() {
                 ep.muted = !ep.muted;
-                let _ = set_endpoint_mute(&ep.id, ep.muted);
+                if indep_hw {
+                    hw_vol_set = Some((ep.volume_pct.round().clamp(0.0, 100.0) as u8, u8::from(ep.muted)));
+                } else {
+                    let _ = set_endpoint_mute(&ep.id, ep.muted);
+                }
                 vol_touched = true;
             }
+        }
+        if let Some((v, m)) = hw_vol_set {
+            app.hid.set_hw_volume(v, m);
         }
         if vol_touched {
             app.vol_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));

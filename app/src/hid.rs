@@ -10,6 +10,7 @@ pub const HID_REPORT_ID: u8 = 0x01;
 
 pub const CMD_GET_STATUS: u8 = 0x01;
 pub const CMD_SET_PEQ_BAND: u8 = 0x02;
+pub const CMD_GET_PEQ_BAND: u8 = 0x03;
 pub const CMD_SET_PREAMP_DSP: u8 = 0x04;
 pub const CMD_SET_DAC_ADVANCED: u8 = 0x05;
 pub const CMD_SET_VOLUME_CFG: u8 = 0x06;
@@ -19,6 +20,7 @@ pub const CMD_SWITCH_PRESET_SLOT: u8 = 0x09;
 pub const CMD_SET_BUTTON_MAP: u8 = 0x0A;
 pub const CMD_FACTORY_RESET: u8 = 0x0B;
 pub const CMD_SET_NOW_PLAYING: u8 = 0x0C;
+pub const CMD_SET_HW_VOLUME: u8 = 0x0D;
 pub const CMD_GET_EXT_STATUS: u8 = 0x0E;
 pub const CMD_SET_EXT_DSP: u8 = 0x0F;
 pub const CMD_SET_SLOT_NAME: u8 = 0x10;
@@ -675,6 +677,60 @@ impl Ks01HidClient {
         }
         self.send_packet(&p);
         thread::sleep(Duration::from_millis(25));
+    }
+
+    pub fn set_hw_volume(&mut self, vol_pct: u8, mute_arg: u8) {
+        let mut p = [0u8; 63];
+        p[0] = CMD_SET_HW_VOLUME;
+        p[1] = vol_pct.min(100);
+        p[2] = mute_arg; // 0 = unmute, 1 = mute, 2 = keep
+        self.send_packet(&p);
+    }
+
+    pub fn get_peq_band(&mut self, idx: usize) -> Option<PeqBand> {
+        if idx >= crate::peq::NUM_BANDS {
+            return None;
+        }
+        let mut pkt = [0u8; 64];
+        pkt[0] = HID_REPORT_ID;
+        pkt[1] = CMD_GET_PEQ_BAND;
+        pkt[2] = idx as u8;
+        let write_ok = self
+            .device
+            .as_ref()
+            .and_then(|a| a.lock().ok())
+            .map(|d| {
+                drain_dev(&d);
+                d.write(&pkt).is_ok()
+            })
+            .unwrap_or(false);
+        if !write_ok {
+            return None;
+        }
+        let (resp, off, _n) = {
+            let dev = self.device.as_ref()?.lock().ok()?;
+            read_matching_dev(&dev, CMD_GET_PEQ_BAND, 10, 180)?
+        };
+        let r = &resp[off..];
+        let kind = match r[3] {
+            1 => crate::peq::BandType::Peak,
+            2 => crate::peq::BandType::LowShelf,
+            3 => crate::peq::BandType::HighShelf,
+            4 => crate::peq::BandType::LowPass,
+            5 => crate::peq::BandType::HighPass,
+            _ => crate::peq::BandType::Bypass,
+        };
+        let freq_hz = (u16::from_le_bytes([r[4], r[5]]) as f32).clamp(20.0, 20000.0);
+        let gain_db = (i16::from_le_bytes([r[6], r[7]]) as f32 / 10.0).clamp(-15.0, 15.0);
+        let q = (u16::from_le_bytes([r[8], r[9]]) as f32 / 100.0).clamp(0.2, 12.0);
+        let ch = if r.len() >= 11 { r[10].min(2) } else { 0 };
+        Some(PeqBand {
+            kind,
+            freq_hz,
+            gain_db,
+            q,
+            ch,
+        })
     }
 
     pub fn switch_preset_slot(&mut self, slot: usize) {

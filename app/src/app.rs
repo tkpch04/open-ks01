@@ -435,7 +435,27 @@ impl OpenKs01App {
                     self.slot_rename_buf = ext.active_slot_name;
                 }
             }
+            self.pull_active_slot_from_device();
             self.flash_dirty = false;
+        }
+    }
+
+    /// Pull the real PEQ bands & slot name stored on the KS01 for the active slot
+    /// (prevents overwriting saved flash presets with Desktop defaults on connect/slot switch).
+    pub fn pull_active_slot_from_device(&mut self) {
+        if !self.hid.is_connected() || self.active_slot >= NUM_SLOTS {
+            return;
+        }
+        for i in 0..crate::peq::NUM_BANDS {
+            if let Some(b) = self.hid.get_peq_band(i) {
+                self.slots[self.active_slot].bands[i] = b;
+            }
+        }
+        if let Some(ext) = self.hid.get_ext_status() {
+            if !ext.active_slot_name.is_empty() {
+                self.slots[self.active_slot].name = ext.active_slot_name.clone();
+                self.slot_rename_buf = ext.active_slot_name;
+            }
         }
     }
 
