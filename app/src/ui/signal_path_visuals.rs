@@ -509,8 +509,8 @@ pub fn draw_gr_history_visual(
 ) {
     let inner = plot_frame(p, rect, !comp_en && !deess_en);
     let plot = Rect::from_min_max(
-        Pos2::new(inner.left() + 28.0, inner.top() + 18.0),
-        Pos2::new(inner.right() - 6.0, inner.bottom() - 16.0),
+        Pos2::new(inner.left() + 34.0, inner.top() + 20.0),
+        Pos2::new(inner.right() - 8.0, inner.bottom() - 20.0),
     );
     let grid = theme::blend(theme::bg(), theme::hairline(), 0.55);
     let warn = theme::warn_col();
@@ -521,13 +521,15 @@ pub fn draw_gr_history_visual(
     for &g in &[0.0_f32, 6.0, 12.0, 18.0, 24.0] {
         let y = plot.top() + (g / db_max) * plot.height();
         p.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0_f32, if g == 0.0 { theme::hairline() } else { grid }));
-        backed_label(p, Pos2::new(plot.left() - 3.0, y), Align2::RIGHT_CENTER, &format!("-{g:.0}"), MIN_FONT, theme::dim());
+        let ly = if g == 0.0 { y + 4.0 } else if g == 24.0 { y - 4.0 } else { y };
+        backed_label(p, Pos2::new(plot.left() - 4.0, ly), Align2::RIGHT_CENTER, &format!("-{g:.0}"), MIN_FONT, theme::dim());
     }
     for s in 0..=4 {
         let x = plot.left() + (s as f32 / 4.0) * plot.width();
         p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0_f32, grid));
         let lbl = if s == 4 { "0s".to_string() } else { format!("-{}s", 4 - s) };
-        backed_label(p, Pos2::new(x, inner.bottom()), Align2::CENTER_BOTTOM, &lbl, MIN_FONT, theme::dim());
+        let align = if s == 0 { Align2::LEFT_BOTTOM } else if s == 4 { Align2::RIGHT_BOTTOM } else { Align2::CENTER_BOTTOM };
+        backed_label(p, Pos2::new(x, inner.bottom()), align, &lbl, MIN_FONT, theme::dim());
     }
 
     let mut comp_pts = Vec::with_capacity(history.len());

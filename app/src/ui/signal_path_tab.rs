@@ -943,12 +943,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             ui.label(egui::RichText::new("Reduced motion").color(theme::dim()));
         }
         ui.separator();
-        let hint = if app.signal_path_state.selected_station.is_some() {
-            "Esc or click selected station to close editor"
-        } else {
-            "Click a station to edit; switch toggles bypass"
-        };
-        ui.label(egui::RichText::new(hint).color(theme::dim()));
+        ui.label(egui::RichText::new("Click a station to edit; switch toggles bypass").color(theme::dim()));
     });
 
     show_level_jump_banner(app, ui);
@@ -979,34 +974,31 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     ui.add_space(8.0);
 
     let console_h = ui.available_height().max(260.0);
-    let side_w = 208.0_f32;
-    let center_w = (ui.available_width() - side_w - 10.0).max(320.0);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        ui.allocate_ui_with_layout(
-            Vec2::new(center_w, console_h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                signal_path_editor::show_editor(app, ui, sel_station, console_h, &mut pending_action, &mut close_editor);
-            },
-        );
-        // Fixed right telemetry column (real values only, never frozen)
-        egui::Frame::none()
-            .fill(theme::surface())
-            .stroke(Stroke::new(1.0_f32, theme::hairline()))
-            .rounding(Rounding::same(4.0))
-            .inner_margin(egui::Margin::same(10.0))
-            .show(ui, |ui| {
-                ui.set_width(side_w - 22.0);
-                ui.set_min_height(console_h - 22.0);
+    let side_w = 220.0_f32;
+    let gap_x = 10.0_f32;
+
+    // 1. Reserve the fixed 220 px right telemetry column FIRST using SidePanel::show_inside
+    //    so the center editor can NEVER push it off-screen and items always stack vertically.
+    egui::SidePanel::right("sp_telemetry_col")
+        .resizable(false)
+        .exact_width(side_w)
+        .frame(
+            egui::Frame::none()
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0_f32, theme::hairline()))
+                .rounding(Rounding::same(4.0))
+                .inner_margin(egui::Margin::same(10.0)),
+        )
+        .show_inside(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
                 ui.label(egui::RichText::new("TELEMETRY").size(10.5).strong().color(theme::dim_on_surface()));
                 ui.add_space(6.0);
 
-                // Exactly two USB input meter bars (L, R)
                 let (pl, pr) = app.dev_peak_lr.unwrap_or((0.0, 0.0));
                 let draw_bar = |ui: &mut egui::Ui, label: &str, frac: f32, col: Color32, txt: String| {
                     let w = ui.available_width();
-                    let (br, _) = ui.allocate_exact_size(Vec2::new(w, 16.0), Sense::hover());
+                    let (br, _) = ui.allocate_exact_size(Vec2::new(w, 18.0), Sense::hover());
                     let bp = ui.painter_at(br);
                     bp.rect_filled(br, Rounding::same(2.0), theme::bg());
                     bp.rect_stroke(br, Rounding::same(2.0), Stroke::new(1.0_f32, theme::hairline()));
@@ -1018,8 +1010,15 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                             col,
                         );
                     }
-                    bp.text(Pos2::new(br.left() + 5.0, br.center().y), Align2::LEFT_CENTER, label, FontId::proportional(10.0), theme::text_on_surface());
-                    bp.text(Pos2::new(br.right() - 5.0, br.center().y), Align2::RIGHT_CENTER, txt, FontId::proportional(10.0), theme::text_on_surface());
+                    let bg_lbl = Color32::from_rgba_unmultiplied(10, 12, 16, 175);
+                    let lr = bp.layout_no_wrap(label.to_string(), FontId::proportional(10.0), theme::text_on_surface());
+                    let vr = bp.layout_no_wrap(txt, FontId::proportional(10.0), theme::text_on_surface());
+                    let lp = Pos2::new(br.left() + 5.0, br.center().y - lr.size().y * 0.5);
+                    let vp = Pos2::new(br.right() - 5.0 - vr.size().x, br.center().y - vr.size().y * 0.5);
+                    bp.rect_filled(Rect::from_min_size(lp, lr.size()).expand(1.5), Rounding::same(1.0), bg_lbl);
+                    bp.rect_filled(Rect::from_min_size(vp, vr.size()).expand(1.5), Rounding::same(1.0), bg_lbl);
+                    bp.galley(lp, lr, theme::text_on_surface());
+                    bp.galley(vp, vr, theme::text_on_surface());
                 };
                 let to_db_f = |v: f32| -> (f32, String) {
                     if v < 0.0001 {
@@ -1032,19 +1031,23 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 let (fl, tl) = to_db_f(pl);
                 let (fr, tr) = to_db_f(pr);
                 ui.label(egui::RichText::new("USB Input (pre-DSP)").size(10.5).color(theme::dim_on_surface()));
+                ui.add_space(2.0);
                 draw_bar(ui, "L", fl, if pl >= 0.99 { theme::danger_col() } else { theme::accent() }, tl);
+                ui.add_space(2.0);
                 draw_bar(ui, "R", fr, if pr >= 0.99 { theme::danger_col() } else { theme::accent() }, tr);
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
                 ui.label(egui::RichText::new("Gain Reduction").size(10.5).color(theme::dim_on_surface()));
+                ui.add_space(2.0);
                 draw_bar(ui, "Comp", (app.comp_gr_db / 24.0).clamp(0.0, 1.0), theme::warn_col(), format!("-{:.1} dB", app.comp_gr_db));
+                ui.add_space(2.0);
                 draw_bar(ui, "DynEQ", (app.deess_gr_db / 12.0).clamp(0.0, 1.0), theme::accent(), format!("-{:.1} dB", app.deess_gr_db));
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
-                // Correlation (-1..+1)
                 let corr = if is_dsd { 0.0 } else { app.stereo_corr.clamp(-1.0, 1.0) };
                 ui.label(egui::RichText::new("Correlation").size(10.5).color(theme::dim_on_surface()));
-                let (cr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+                ui.add_space(2.0);
+                let (cr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
                 let cp = ui.painter_at(cr);
                 cp.rect_filled(cr, Rounding::same(2.0), theme::bg());
                 cp.rect_stroke(cr, Rounding::same(2.0), Stroke::new(1.0_f32, theme::hairline()));
@@ -1054,9 +1057,9 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 let c_col = if corr < -0.2 { theme::danger_col() } else if corr < 0.2 { theme::warn_col() } else { theme::ok_col() };
                 cp.rect_filled(Rect::from_min_max(Pos2::new(dx.min(mx), cr.top() + 2.0), Pos2::new(dx.max(mx), cr.bottom() - 2.0)), Rounding::same(1.0), c_col);
                 cp.text(Pos2::new(cr.left() + 5.0, cr.center().y), Align2::LEFT_CENTER, format!("{corr:+.2}"), FontId::proportional(10.0), theme::text_on_surface());
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.separator();
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
                 let kv = |ui: &mut egui::Ui, k: &str, v: String, col: Color32| {
                     ui.horizontal(|ui| {
@@ -1065,6 +1068,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                             ui.label(egui::RichText::new(v).size(11.0).strong().color(col));
                         });
                     });
+                    ui.add_space(2.0);
                 };
                 let dsp_txt = match (app.dsp_load_avg_pct, app.dsp_load_peak_pct) {
                     (Some(a), Some(pk)) => format!("{a:.1}% / {pk:.1}%"),
@@ -1087,7 +1091,17 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
                 };
                 kv(ui, "Thermal Guard", tg_txt.to_string(), tg_col);
             });
-    });
+        });
+
+    // 2. Center editor uses strictly the remaining width
+    let center_w = (ui.available_width() - gap_x).max(320.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(center_w, console_h),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            signal_path_editor::show_editor(app, ui, sel_station, console_h, &mut pending_action, &mut close_editor);
+        },
+    );
 
     if false {
         let avail_w = ui.available_width().max(640.0);

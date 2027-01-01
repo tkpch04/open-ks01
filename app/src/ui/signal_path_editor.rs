@@ -66,9 +66,7 @@ pub fn show_editor(
             ui.label(egui::RichText::new(subtitle).size(12.0).color(theme::dim_on_surface()));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(egui::RichText::new("Close [Esc]").size(12.0)).clicked() {
-                    *close_requested = true;
-                }
+                let _ = close_requested;
                 // Stage power toggle inside header where applicable
                 let toggle_info = match station {
                     StationId::Width => Some(("Width", app.stereo_width_pct != 100 && !is_dsd, DspAction::ToggleWidth)),
@@ -121,8 +119,8 @@ fn show_peq_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, panel_h: f32) {
         app.selected_eq_band = 0;
     }
 
-    // Reuse the exact existing draggable EQ graph (zero duplication!)
-    let graph_h = (panel_h - 235.0).clamp(150.0, 340.0);
+    // Reuse the exact existing draggable EQ graph filling remaining height (no empty space below knobs)
+    let graph_h = (panel_h - 210.0).clamp(160.0, 580.0);
     draw_eq_graph(app, ui, graph_h);
     ui.add_space(8.0);
 
@@ -263,7 +261,12 @@ fn show_peq_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, panel_h: f32) {
 
         ui.separator();
 
-        // Primary knobs (72 px): Freq & Gain | Secondary knob (56 px): Q — click value to type (shown once)
+        // Centered primary (72 px) Freq & Gain + secondary (56 px) Q — single click-to-type value
+        let knob_group_w = 98.0 + 98.0 + 82.0 + 36.0;
+        let rem_w = (ui.available_width() - knob_group_w).max(0.0);
+        if rem_w > 0.0 {
+            ui.add_space(rem_w * 0.5);
+        }
         ui.allocate_ui(Vec2::new(98.0, 114.0), |ui| {
             ui.vertical_centered(|ui| {
                 let mut log_f = b.freq_hz.clamp(20.0, 20_000.0).log10();
@@ -676,218 +679,250 @@ fn show_softclip_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, is_dsd: bool) 
     let softclip_gate_active = app.peq_enabled || app.loudness_pct > 0;
     let mut comp_changed = false;
     let mut fx_changed = false;
-    let total_w = ui.available_width();
-    let max_content_w = total_w.min(1260.0);
-    let side_pad = ((total_w - max_content_w) * 0.5).max(0.0);
-    let sq_h = (ui.available_height() * 0.44).clamp(165.0, 260.0);
-    let hist_w = (max_content_w - sq_h - 12.0).clamp(240.0, sq_h * 1.78);
-    let knob_pri = 72.0_f32;
+    let avail_w = ui.available_width().max(320.0);
+    let avail_h = ui.available_height().max(260.0);
+
+    // Exact block widths (no right_to_left inside knob rows!):
+    // - 3-col single row fits when avail_w >= 1160 px (e.g. 1920x1080)
+    // - 2-row compact layout at 1366x768 (shrink graph first, 56 px knobs)
+    let gap = 10.0_f32;
+    let three_col = avail_w >= 1160.0;
+    let content_w = avail_w.min(1480.0);
+    let sq_h = if three_col {
+        (avail_h * 0.44).clamp(180.0, 290.0)
+    } else {
+        (avail_h * 0.30).clamp(132.0, 172.0)
+    };
+    let hist_w = (content_w - sq_h - gap).max(200.0);
+    let knob_pri = if three_col { 72.0_f32 } else { 56.0_f32 };
     let knob_sec = 56.0_f32;
 
-    ui.horizontal(|ui| {
-        if side_pad > 0.0 { ui.add_space(side_pad); }
-        ui.vertical(|ui| {
-            ui.set_width(max_content_w);
+    let blk_frame = || {
+        egui::Frame::none()
+            .fill(theme::surface())
+            .stroke(Stroke::new(1.0_f32, theme::hairline()))
+            .rounding(Rounding::same(4.0))
+            .inner_margin(egui::Margin::same(10.0))
+    };
+    let comp_act = app.comp_enabled && !is_dsd;
+    let fx_act = app.color_mode != 0 && !is_dsd;
+    let de_act = app.deess_enabled && !is_dsd;
 
-            // Top row: square Compressor transfer curve (Settings) + <=16:9 4s GR History
-            let row_w = sq_h + 12.0 + hist_w;
-            let row_pad = ((max_content_w - row_w) * 0.5).max(0.0);
-            ui.horizontal_top(|ui| {
-                if row_pad > 0.0 { ui.add_space(row_pad); }
-                ui.spacing_mut().item_spacing.x = 12.0;
-                let (sq_rect, _) = ui.allocate_exact_size(Vec2::new(sq_h, sq_h), Sense::hover());
-                draw_dynamics_visual(
-                    &ui.painter_at(sq_rect),
-                    sq_rect,
-                    clip,
-                    app.comp_enabled,
-                    app.comp_thresh_x10 as f32 / 10.0,
-                    app.comp_ratio_x10 as f32 / 10.0,
-                    app.comp_knee_db as f32,
-                    app.comp_makeup_x10 as f32 / 10.0,
-                    app.limiter_ceil_x10 as f32 / 10.0,
-                    app.comp_gr_db,
-                    is_dsd || (!clip && !app.comp_enabled),
-                );
-                let (h_rect, _) = ui.allocate_exact_size(Vec2::new(hist_w, sq_h), Sense::hover());
-                let now_s = app.gr_history_t0.elapsed().as_secs_f64();
-                draw_gr_history_visual(&ui.painter_at(h_rect), h_rect, &app.gr_history, now_s, app.comp_enabled, app.deess_enabled);
+    let draw_comp = |ui: &mut egui::Ui, bw: f32, app: &mut OpenKs01App, clip: &mut bool, comp_changed: &mut bool| {
+        let iw = (bw - 22.0).max(220.0);
+        blk_frame().show(ui, |ui| {
+            ui.set_max_width(iw);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Compressor").size(12.0).strong().color(theme::text_on_surface()));
+                ui.add_space(10.0);
+                if ui.checkbox(&mut app.comp_enabled, "On").changed() {
+                    *comp_changed = true;
+                }
             });
-
-            ui.add_space(10.0);
-
-            // Bottom row: 3 titled flat blocks with On/Off in top-right corner
-            let blk_frame = || {
-                egui::Frame::none()
-                    .fill(theme::surface())
-                    .stroke(Stroke::new(1.0_f32, theme::hairline()))
-                    .rounding(Rounding::same(4.0))
-                    .inner_margin(egui::Margin::same(10.0))
-            };
-
-            let comp_act = app.comp_enabled && !is_dsd;
-            let fx_act = app.color_mode != 0 && !is_dsd;
-            let de_act = app.deess_enabled && !is_dsd;
-
+            ui.add_space(4.0);
             ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-
-                blk_frame().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Compressor").size(12.0).strong().color(theme::text_on_surface()));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.checkbox(&mut app.comp_enabled, "On").changed() {
-                                comp_changed = true;
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        let mut th = app.comp_thresh_x10 as f32 / 10.0;
-                        let txt = format!("{th:.1} dB");
-                        if rotary_knob_ex(ui, &mut th, -40.0..=0.0, -18.0, knob_pri, "Thresh", &txt, comp_act, false, 0.5, false).0.changed() {
-                            app.comp_thresh_x10 = (th * 10.0).round() as i16;
-                            comp_changed = true;
-                        }
-                        let mut rat = app.comp_ratio_x10 as f32 / 10.0;
-                        let rtxt = if rat >= 19.9 { "inf:1".to_string() } else { format!("{rat:.1}:1") };
-                        if rotary_knob_ex(ui, &mut rat, 1.0..=20.0, 3.0, knob_pri, "Ratio", &rtxt, comp_act, false, 0.5, false).0.changed() {
-                            app.comp_ratio_x10 = (rat * 10.0).round() as u8;
-                            comp_changed = true;
-                        }
-                        let mut atk = app.comp_attack_ms as f32;
-                        let txt = format!("{atk:.0} ms");
-                        if rotary_knob_ex(ui, &mut atk, 1.0..=100.0, 10.0, knob_sec, "Attack", &txt, comp_act, false, 1.0, false).0.changed() {
-                            app.comp_attack_ms = atk.round() as u8;
-                            comp_changed = true;
-                        }
-                        let mut rel = app.comp_release_ms as f32;
-                        let txt = format!("{rel:.0} ms");
-                        if rotary_knob_ex(ui, &mut rel, 20.0..=500.0, 120.0, knob_sec, "Release", &txt, comp_act, false, 5.0, false).0.changed() {
-                            app.comp_release_ms = rel.round() as u16;
-                            comp_changed = true;
-                        }
-                        let mut knee = app.comp_knee_db as f32;
-                        let txt = format!("{knee:.0} dB");
-                        if rotary_knob_ex(ui, &mut knee, 0.0..=12.0, 6.0, knob_sec, "Knee", &txt, comp_act, false, 1.0, false).0.changed() {
-                            app.comp_knee_db = knee.round() as u8;
-                            comp_changed = true;
-                        }
-                        let mut mk = app.comp_makeup_x10 as f32 / 10.0;
-                        let txt = format!("+{mk:.1} dB");
-                        if rotary_knob_ex(ui, &mut mk, 0.0..=18.0, 0.0, knob_sec, "Makeup", &txt, comp_act, false, 0.5, false).0.changed() {
-                            app.comp_makeup_x10 = (mk * 10.0).round() as u8;
-                            comp_changed = true;
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Brickwall Ceil").size(11.0).color(theme::dim_on_surface()));
-                        let mut ceil = app.limiter_ceil_x10 as f32 / 10.0;
-                        if precision_slider(ui, &mut ceil, -6.0..=0.0, -0.3, 0.1, 130.0, 0.0, false, |v| {
-                            if v >= -0.05 { "Off".to_string() } else { format!("{v:.1}dB") }
-                        }).changed() {
-                            app.limiter_ceil_x10 = (ceil * 10.0).round() as i8;
-                            comp_changed = true;
-                        }
-                        ui.separator();
-                        let sc_lbl = if clip && !softclip_gate_active {
-                            "Soft Clip: On (idle - PEQ & Loudness off)"
-                        } else {
-                            "Soft Clip (knee 0.95)"
-                        };
-                        if ui.checkbox(&mut clip, sc_lbl).changed() {
-                            app.ensure_editable_slot();
-                            app.slots[app.active_slot].soft_clip = clip;
-                            let s = &app.slots[app.active_slot];
-                            app.hid.set_preamp_dsp(s.preamp_db, app.peq_enabled, s.balance_db, s.soft_clip, app.auto_headroom, app.crossfeed);
-                            app.flash_dirty = true;
-                        }
-                    });
-                });
-
-                blk_frame().show(ui, |ui| {
-                    ui.label(egui::RichText::new("Analog Color").size(12.0).strong().color(theme::text_on_surface()));
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        for (m, lbl) in [(0u8, "Off"), (1u8, "Tube"), (2u8, "Tape")] {
-                            let sel = app.color_mode == m;
-                            let btn = egui::Button::new(
-                                egui::RichText::new(lbl)
-                                    .size(11.0)
-                                    .color(if sel { theme::accent_on_fill_surface() } else { theme::text_on_surface() }),
-                            )
-                            .fill(if sel { theme::accent_fill() } else { theme::surface() })
-                            .stroke(Stroke::new(1.0_f32, if sel { theme::accent() } else { theme::hairline() }))
-                            .rounding(Rounding::same(2.0));
-                            if ui.add(btn).clicked() && !sel {
-                                app.color_mode = m;
-                                fx_changed = true;
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        let mut drv = app.color_drive_pct as f32;
-                        let txt = format!("{drv:.0}%");
-                        if rotary_knob_ex(ui, &mut drv, 0.0..=100.0, 25.0, knob_sec, "Drive", &txt, fx_act, false, 1.0, false).0.changed() {
-                            app.color_drive_pct = drv.round() as u8;
-                            fx_changed = true;
-                        }
-                        let mut mix = app.color_mix_pct as f32;
-                        let txt = format!("{mix:.0}%");
-                        if rotary_knob_ex(ui, &mut mix, 0.0..=100.0, 50.0, knob_sec, "Mix", &txt, fx_act, false, 1.0, false).0.changed() {
-                            app.color_mix_pct = mix.round() as u8;
-                            fx_changed = true;
-                        }
-                    });
-                });
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let mut th = app.comp_thresh_x10 as f32 / 10.0;
+                let txt = format!("{th:.1} dB");
+                if rotary_knob_ex(ui, &mut th, -40.0..=0.0, -18.0, knob_pri, "Thresh", &txt, comp_act, false, 0.5, false).0.changed() {
+                    app.comp_thresh_x10 = (th * 10.0).round() as i16;
+                    *comp_changed = true;
+                }
+                let mut rat = app.comp_ratio_x10 as f32 / 10.0;
+                let rtxt = if rat >= 19.9 { "inf:1".to_string() } else { format!("{rat:.1}:1") };
+                if rotary_knob_ex(ui, &mut rat, 1.0..=20.0, 3.0, knob_pri, "Ratio", &rtxt, comp_act, false, 0.5, false).0.changed() {
+                    app.comp_ratio_x10 = (rat * 10.0).round() as u8;
+                    *comp_changed = true;
+                }
+                let mut atk = app.comp_attack_ms as f32;
+                let txt = format!("{atk:.0} ms");
+                if rotary_knob_ex(ui, &mut atk, 1.0..=100.0, 10.0, knob_sec, "Attack", &txt, comp_act, false, 1.0, false).0.changed() {
+                    app.comp_attack_ms = atk.round() as u8;
+                    *comp_changed = true;
+                }
+                let mut rel = app.comp_release_ms as f32;
+                let txt = format!("{rel:.0} ms");
+                if rotary_knob_ex(ui, &mut rel, 20.0..=500.0, 120.0, knob_sec, "Release", &txt, comp_act, false, 5.0, false).0.changed() {
+                    app.comp_release_ms = rel.round() as u16;
+                    *comp_changed = true;
+                }
+                let mut knee = app.comp_knee_db as f32;
+                let txt = format!("{knee:.0} dB");
+                if rotary_knob_ex(ui, &mut knee, 0.0..=12.0, 6.0, knob_sec, "Knee", &txt, comp_act, false, 1.0, false).0.changed() {
+                    app.comp_knee_db = knee.round() as u8;
+                    *comp_changed = true;
+                }
+                let mut mk = app.comp_makeup_x10 as f32 / 10.0;
+                let txt = format!("+{mk:.1} dB");
+                if rotary_knob_ex(ui, &mut mk, 0.0..=18.0, 0.0, knob_sec, "Makeup", &txt, comp_act, false, 0.5, false).0.changed() {
+                    app.comp_makeup_x10 = (mk * 10.0).round() as u8;
+                    *comp_changed = true;
+                }
             });
-
-            ui.add_space(8.0);
-
-            blk_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Dynamic EQ").size(12.0).strong().color(theme::text_on_surface()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.checkbox(&mut app.deess_enabled, "On").changed() {
-                            fx_changed = true;
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    let mut df = app.deess_freq_hz as f32;
-                    let txt = format!("{df:.0} Hz");
-                    if rotary_knob_ex(ui, &mut df, 100.0..=16000.0, 6500.0, knob_sec, "Freq", &txt, de_act, false, 100.0, false).0.changed() {
-                        app.deess_freq_hz = df.round() as u16;
-                        fx_changed = true;
-                    }
-                    let mut dt = app.deess_thresh_x10 as f32 / 10.0;
-                    let txt = format!("{dt:.1} dB");
-                    if rotary_knob_ex(ui, &mut dt, -40.0..=0.0, -18.0, knob_sec, "Thresh", &txt, de_act, false, 0.5, false).0.changed() {
-                        app.deess_thresh_x10 = (dt * 10.0).round() as i16;
-                        fx_changed = true;
-                    }
-                    let mut dc = app.deess_max_cut_x10 as f32 / 10.0;
-                    let txt = format!("-{dc:.1} dB");
-                    if rotary_knob_ex(ui, &mut dc, 0.0..=12.0, 6.0, knob_sec, "Max Cut", &txt, de_act, false, 0.5, false).0.changed() {
-                        app.deess_max_cut_x10 = (dc * 10.0).round() as u8;
-                        fx_changed = true;
-                    }
-                    let mut dq = app.deess_q_x100 as f32 / 100.0;
-                    let txt = format!("{dq:.2}");
-                    if rotary_knob_ex(ui, &mut dq, 0.5..=6.0, 2.0, knob_sec, "Q", &txt, de_act, false, 0.1, false).0.changed() {
-                        app.deess_q_x100 = (dq * 100.0).round() as u16;
-                        fx_changed = true;
-                    }
-                });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Brickwall Ceil").size(11.0).color(theme::dim_on_surface()));
+                let mut ceil = app.limiter_ceil_x10 as f32 / 10.0;
+                if precision_slider(ui, &mut ceil, -6.0..=0.0, -0.3, 0.1, 120.0, 0.0, false, |v| {
+                    if v >= -0.05 { "Off".to_string() } else { format!("{v:.1}dB") }
+                }).changed() {
+                    app.limiter_ceil_x10 = (ceil * 10.0).round() as i8;
+                    *comp_changed = true;
+                }
+                ui.add_space(8.0);
+                let sc_lbl = if *clip && !softclip_gate_active {
+                    "Soft Clip: On (idle - PEQ & Loudness off)"
+                } else {
+                    "Soft Clip (knee 0.95)"
+                };
+                if ui.checkbox(clip, sc_lbl).changed() {
+                    app.ensure_editable_slot();
+                    app.slots[app.active_slot].soft_clip = *clip;
+                    let s = &app.slots[app.active_slot];
+                    app.hid.set_preamp_dsp(s.preamp_db, app.peq_enabled, s.balance_db, s.soft_clip, app.auto_headroom, app.crossfeed);
+                    app.flash_dirty = true;
+                }
             });
         });
-    });
+    };
+
+    let draw_color = |ui: &mut egui::Ui, bw: f32, app: &mut OpenKs01App, fx_changed: &mut bool| {
+        let iw = (bw - 22.0).max(150.0);
+        blk_frame().show(ui, |ui| {
+            ui.set_max_width(iw);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Analog Color").size(12.0).strong().color(theme::text_on_surface()));
+                ui.add_space(6.0);
+                for (m, lbl) in [(0u8, "Off"), (1u8, "Tube"), (2u8, "Tape")] {
+                    let sel = app.color_mode == m;
+                    let btn = egui::Button::new(
+                        egui::RichText::new(lbl)
+                            .size(11.0)
+                            .color(if sel { theme::accent_on_fill_surface() } else { theme::text_on_surface() }),
+                    )
+                    .fill(if sel { theme::accent_fill() } else { theme::surface() })
+                    .stroke(Stroke::new(1.0_f32, if sel { theme::accent() } else { theme::hairline() }))
+                    .rounding(Rounding::same(2.0));
+                    if ui.add(btn).clicked() && !sel {
+                        app.color_mode = m;
+                        *fx_changed = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let mut drv = app.color_drive_pct as f32;
+                let txt = format!("{drv:.0}%");
+                if rotary_knob_ex(ui, &mut drv, 0.0..=100.0, 25.0, knob_sec, "Drive", &txt, fx_act, false, 1.0, false).0.changed() {
+                    app.color_drive_pct = drv.round() as u8;
+                    *fx_changed = true;
+                }
+                let mut mix = app.color_mix_pct as f32;
+                let txt = format!("{mix:.0}%");
+                if rotary_knob_ex(ui, &mut mix, 0.0..=100.0, 50.0, knob_sec, "Mix", &txt, fx_act, false, 1.0, false).0.changed() {
+                    app.color_mix_pct = mix.round() as u8;
+                    *fx_changed = true;
+                }
+            });
+        });
+    };
+
+    let draw_deess = |ui: &mut egui::Ui, bw: f32, app: &mut OpenKs01App, fx_changed: &mut bool| {
+        let iw = (bw - 22.0).max(200.0);
+        blk_frame().show(ui, |ui| {
+            ui.set_max_width(iw);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Dynamic EQ").size(12.0).strong().color(theme::text_on_surface()));
+                ui.add_space(10.0);
+                if ui.checkbox(&mut app.deess_enabled, "On").changed() {
+                    *fx_changed = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let mut df = app.deess_freq_hz as f32;
+                let txt = format!("{df:.0} Hz");
+                if rotary_knob_ex(ui, &mut df, 100.0..=16000.0, 6500.0, knob_sec, "Freq", &txt, de_act, false, 100.0, false).0.changed() {
+                    app.deess_freq_hz = df.round() as u16;
+                    *fx_changed = true;
+                }
+                let mut dt = app.deess_thresh_x10 as f32 / 10.0;
+                let txt = format!("{dt:.1} dB");
+                if rotary_knob_ex(ui, &mut dt, -40.0..=0.0, -18.0, knob_sec, "Thresh", &txt, de_act, false, 0.5, false).0.changed() {
+                    app.deess_thresh_x10 = (dt * 10.0).round() as i16;
+                    *fx_changed = true;
+                }
+                let mut dc = app.deess_max_cut_x10 as f32 / 10.0;
+                let txt = format!("-{dc:.1} dB");
+                if rotary_knob_ex(ui, &mut dc, 0.0..=12.0, 6.0, knob_sec, "Max Cut", &txt, de_act, false, 0.5, false).0.changed() {
+                    app.deess_max_cut_x10 = (dc * 10.0).round() as u8;
+                    *fx_changed = true;
+                }
+                let mut dq = app.deess_q_x100 as f32 / 100.0;
+                let txt = format!("{dq:.2}");
+                if rotary_knob_ex(ui, &mut dq, 0.5..=6.0, 2.0, knob_sec, "Q", &txt, de_act, false, 0.1, false).0.changed() {
+                    app.deess_q_x100 = (dq * 100.0).round() as u16;
+                    *fx_changed = true;
+                }
+            });
+        });
+    };
+
+    egui::ScrollArea::vertical()
+        .id_salt("sp_dyn_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_max_width(content_w);
+            ui.vertical(|ui| {
+                // Top row: square Compressor curve (Settings) + 4s GR History sharing exact left/right edges
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    let (sq_rect, _) = ui.allocate_exact_size(Vec2::new(sq_h, sq_h), Sense::hover());
+                    draw_dynamics_visual(
+                        &ui.painter_at(sq_rect),
+                        sq_rect,
+                        clip,
+                        app.comp_enabled,
+                        app.comp_thresh_x10 as f32 / 10.0,
+                        app.comp_ratio_x10 as f32 / 10.0,
+                        app.comp_knee_db as f32,
+                        app.comp_makeup_x10 as f32 / 10.0,
+                        app.limiter_ceil_x10 as f32 / 10.0,
+                        app.comp_gr_db,
+                        is_dsd || (!clip && !app.comp_enabled),
+                    );
+                    let (h_rect, _) = ui.allocate_exact_size(Vec2::new(hist_w, sq_h), Sense::hover());
+                    let now_s = app.gr_history_t0.elapsed().as_secs_f64();
+                    draw_gr_history_visual(&ui.painter_at(h_rect), h_rect, &app.gr_history, now_s, app.comp_enabled, app.deess_enabled);
+                });
+
+                ui.add_space(10.0);
+
+                if three_col {
+                    let w_color = 230.0_f32;
+                    let w_deess = 330.0_f32;
+                    let w_comp = (content_w - w_color - w_deess - gap * 2.0).max(520.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        draw_comp(ui, w_comp, app, &mut clip, &mut comp_changed);
+                        draw_color(ui, w_color, app, &mut fx_changed);
+                        draw_deess(ui, w_deess, app, &mut fx_changed);
+                    });
+                } else {
+                    draw_comp(ui, content_w, app, &mut clip, &mut comp_changed);
+                    ui.add_space(8.0);
+                    let w_color = ((content_w - gap) * 0.36).max(200.0);
+                    let w_deess = (content_w - gap - w_color).max(260.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        draw_color(ui, w_color, app, &mut fx_changed);
+                        draw_deess(ui, w_deess, app, &mut fx_changed);
+                    });
+                }
+            });
+        });
 
     if comp_changed {
         app.hid.set_comp_dsp(
