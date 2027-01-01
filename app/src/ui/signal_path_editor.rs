@@ -66,7 +66,16 @@ pub fn show_editor(
             ui.label(egui::RichText::new(subtitle).size(12.0).color(theme::dim_on_surface()));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let _ = close_requested;
+                let back_btn = egui::Button::new(
+                    egui::RichText::new("Chain View [Esc]").size(11.5).color(theme::text_on_surface()),
+                )
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0_f32, theme::hairline()))
+                .rounding(Rounding::same(2.0));
+                if ui.add(back_btn).on_hover_text("Return to full Signal Path chain overview").clicked() {
+                    *close_requested = true;
+                }
+                ui.add_space(6.0);
                 // Stage power toggle inside header where applicable
                 let toggle_info = match station {
                     StationId::Width => Some(("Width", app.stereo_width_pct != 100 && !is_dsd, DspAction::ToggleWidth)),

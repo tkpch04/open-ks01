@@ -36,7 +36,21 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         if ui.add_enabled(!is_running, egui::Button::new("Verify")).clicked() {
             match flasher::load_ekf_file(&app.ekf_path) {
                 Ok((info, _)) => {
-                    let file_fw = (info.version & 0xFFFF) as u16;
+                    let mut file_fw = (info.version & 0xFFFF) as u16;
+                    if file_fw == 0 {
+                        // Fallback: parse v<N> from .ekf label or filename when header version is 0.
+                        let hay = format!("{} {}", info.label, app.ekf_path).to_ascii_lowercase();
+                        for tok in hay.split(|c: char| !c.is_ascii_alphanumeric()) {
+                            if let Some(num) = tok.strip_prefix('v') {
+                                if let Ok(v) = num.parse::<u16>() {
+                                    if v > 0 && v < 1000 {
+                                        file_fw = v;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let ver_tag = if file_fw > 0 {
                         if app.hid.is_connected() && app.fw_version > 0 {
                             let cur = app.fw_version as u16;

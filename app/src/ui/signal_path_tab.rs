@@ -920,45 +920,45 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     ui.add_space(4.0);
 
     // =========================================================================
-    // SINGLE CONSOLE SCREEN: Chain Strip (top) + Selected Editor (center) + Fixed Right Telemetry Column
+    // CONSOLE SCREEN (when a station is selected) or FULL CHAIN OVERVIEW (rack)
     // =========================================================================
-    let sel_station = app.signal_path_state.selected_station.unwrap_or(StationId::Peq);
-    app.signal_path_state.selected_station = Some(sel_station);
+    let show_console = app.signal_path_state.selected_station.is_some();
+    if show_console {
+        let sel_station = app.signal_path_state.selected_station.unwrap_or(StationId::Peq);
+        let bypass_t = app.signal_path_state.bypass_t;
+        let dot_phase = app.signal_path_state.dot_phase;
+        draw_compact_rack_strip(
+            app,
+            ui,
+            hw.as_ref(),
+            is_dsd,
+            &dsp_bypassed,
+            &bypass_t,
+            dots_moving,
+            dot_phase,
+            sel_station,
+            &mut clicked_station,
+            &mut pending_action,
+        );
+        ui.add_space(8.0);
 
-    let bypass_t = app.signal_path_state.bypass_t;
-    let dot_phase = app.signal_path_state.dot_phase;
-    draw_compact_rack_strip(
-        app,
-        ui,
-        hw.as_ref(),
-        is_dsd,
-        &dsp_bypassed,
-        &bypass_t,
-        dots_moving,
-        dot_phase,
-        sel_station,
-        &mut clicked_station,
-        &mut pending_action,
-    );
-    ui.add_space(8.0);
+        let console_h = ui.available_height().max(260.0);
+        let side_w = 220.0_f32;
+        let gap_x = 10.0_f32;
 
-    let console_h = ui.available_height().max(260.0);
-    let side_w = 220.0_f32;
-    let gap_x = 10.0_f32;
-
-    // 1. Reserve the fixed 220 px right telemetry column FIRST using SidePanel::show_inside
-    //    so the center editor can NEVER push it off-screen and items always stack vertically.
-    egui::SidePanel::right("sp_telemetry_col")
-        .resizable(false)
-        .exact_width(side_w)
-        .frame(
-            egui::Frame::none()
-                .fill(theme::surface())
-                .stroke(Stroke::new(1.0_f32, theme::hairline()))
-                .rounding(Rounding::same(4.0))
-                .inner_margin(egui::Margin::same(10.0)),
-        )
-        .show_inside(ui, |ui| {
+        // 1. Reserve the fixed 220 px right telemetry column FIRST using SidePanel::show_inside
+        //    so the center editor can NEVER push it off-screen and items always stack vertically.
+        egui::SidePanel::right("sp_telemetry_col")
+            .resizable(false)
+            .exact_width(side_w)
+            .frame(
+                egui::Frame::none()
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0_f32, theme::hairline()))
+                    .rounding(Rounding::same(4.0))
+                    .inner_margin(egui::Margin::same(10.0)),
+            )
+            .show_inside(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 ui.label(egui::RichText::new("TELEMETRY").size(10.5).strong().color(theme::dim_on_surface()));
@@ -1071,8 +1071,7 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
             signal_path_editor::show_editor(app, ui, sel_station, console_h, &mut pending_action, &mut close_editor);
         },
     );
-
-    if false {
+    } else {
         let avail_w = ui.available_width().max(640.0);
         let avail_h = ui.available_height().max(420.0);
 
@@ -1875,7 +1874,14 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
     if let Some(st) = clicked_station {
         app.signal_path_state.selected_station = Some(st);
     }
-    let _ = close_editor;
+    let esc_consumed = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("sp_esc_consumed")).unwrap_or(false));
+    if esc_consumed {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("sp_esc_consumed"), false));
+    } else if app.signal_path_state.selected_station.is_some()
+        && (close_editor || ui.input(|i| i.key_pressed(egui::Key::Escape)))
+    {
+        app.signal_path_state.selected_station = None;
+    }
 }
 
 #[cfg(test)]
