@@ -323,8 +323,8 @@ pub fn draw_crossfeed_visual_ex(
 
     let f_min = 20.0_f64.log10();
     let f_max = 20_000.0_f64.log10();
-    let db_min = -24.0_f64;
-    let db_max = 6.0_f64;
+    let db_min = -42.0_f64;
+    let db_max = 3.0_f64;
     let fx = |f: f64| plot.left() + (((f.log10() - f_min) / (f_max - f_min)).clamp(0.0, 1.0) as f32) * plot.width();
     let dy = |db: f64| plot.top() + (((db_max - db) / (db_max - db_min)).clamp(0.0, 1.0) as f32) * plot.height();
 
@@ -333,12 +333,13 @@ pub fn draw_crossfeed_visual_ex(
         p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0_f32, grid));
         backed_label(p, Pos2::new(x, inner.bottom()), Align2::CENTER_BOTTOM, lbl, MIN_FONT, theme::dim());
     }
-    for &(db, lbl) in &[(0.0, "0"), (-12.0, "-12"), (-24.0, "-24")] {
+    for &(db, lbl) in &[(0.0, "0"), (-12.0, "-12"), (-24.0, "-24"), (-36.0, "-36")] {
         let y = dy(db);
         p.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0_f32, if db == 0.0 { theme::hairline() } else { grid }));
         backed_label(p, Pos2::new(plot.left() - 3.0, y), Align2::RIGHT_CENTER, lbl, MIN_FONT, theme::dim());
     }
 
+    let cp = p.with_clip_rect(plot);
     let mix = (feed_pct.min(100) as f64) * 0.01;
     let norm = 1.0 / (1.0 + mix);
     let fc = (cutoff_hz.clamp(300, 1200)) as f64;
@@ -350,7 +351,7 @@ pub fn draw_crossfeed_visual_ex(
             Pos2::new(fx(f), dy(db))
         })
         .collect();
-    p.add(egui::Shape::line(direct_pts, Stroke::new(1.8_f32, ink)));
+    cp.add(egui::Shape::line(direct_pts, Stroke::new(1.8_f32, ink)));
 
     if mix > 0.001 {
         let xfeed_pts: Vec<Pos2> = (0..=steps)
@@ -362,7 +363,7 @@ pub fn draw_crossfeed_visual_ex(
                 Pos2::new(fx(f), dy(db))
             })
             .collect();
-        p.add(egui::Shape::line(xfeed_pts, Stroke::new(2.0_f32, acc)));
+        cp.add(egui::Shape::line(xfeed_pts, Stroke::new(2.0_f32, acc)));
     }
 
     let mut meta = format!("Settings | Direct / Xfeed {feed_pct}% @ {cutoff_hz} Hz");

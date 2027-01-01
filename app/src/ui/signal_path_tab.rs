@@ -864,54 +864,17 @@ pub fn show(app: &mut OpenKs01App, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new(stream_lbl).color(stream_col));
         ui.separator();
 
-        // Temperature, thermal status, DSP load (avg / peak), and Underruns side-by-side
-        let temp_txt = match hw.as_ref().and_then(|s| s.temp_c) {
-            Some(t) => format!("Temp: {t} C"),
-            None => "Temp: unknown".to_string(),
-        };
-        let therm_col = if (app.thermal_flags & 0x07) != 0 {
-            theme::warn_col()
-        } else {
-            theme::dim()
-        };
-        ui.label(egui::RichText::new(temp_txt).color(therm_col));
+        // Thermal alert badges only when active (Temp, DSP load, and Underruns live in the right telemetry column)
         if (app.thermal_flags & 0x02) != 0 {
             ui.label(egui::RichText::new("THERMAL MUTE").strong().color(theme::warn_col()));
+            ui.separator();
         } else if (app.thermal_flags & 0x01) != 0 {
             ui.label(egui::RichText::new("THERMAL WARN").strong().color(theme::warn_col()));
+            ui.separator();
         } else if (app.thermal_flags & 0x04) != 0 {
             ui.label(egui::RichText::new("TEMP SENSOR ERR").strong().color(theme::warn_col()));
+            ui.separator();
         }
-        ui.separator();
-
-        let peak_disp = app.dsp_load_peak_hold_pct.or(app.dsp_load_peak_pct);
-        let (dsp_txt, dsp_col) = match (app.dsp_load_avg_pct, peak_disp) {
-            (Some(avg), Some(pk)) => {
-                let fr_tag = if app.show_diagnostics {
-                    match app.dsp_load_peak_hold_frames {
-                        Some(fr) if fr > 0 => format!(" ({fr} fr)"),
-                        _ => String::new(),
-                    }
-                } else {
-                    String::new()
-                };
-                (
-                    format!("DSP load: {avg:.1}% avg / {pk:.1}% peak{fr_tag}"),
-                    if pk >= 85.0 { theme::warn_col() } else { theme::text() },
-                )
-            }
-            _ => ("DSP load: unknown".to_string(), theme::dim()),
-        };
-        ui.label(egui::RichText::new(dsp_txt).color(dsp_col));
-        ui.separator();
-
-        let (un_txt, un_col) = match &hw {
-            Some(st) if st.underrun_count > 0 => (format!("Underruns: {}", st.underrun_count), theme::warn_col()),
-            Some(_) => ("Underruns: 0".to_string(), theme::ok_col()),
-            None => ("Underruns: unknown".to_string(), theme::dim()),
-        };
-        ui.label(egui::RichText::new(un_txt).color(un_col));
-        ui.separator();
 
         ui.checkbox(&mut app.show_diagnostics, "Diagnostics");
         if app.show_diagnostics {
