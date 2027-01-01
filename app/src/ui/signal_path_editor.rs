@@ -527,7 +527,7 @@ fn show_width_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, is_dsd: bool) {
                     let r = rotary_knob_ex(ui, &mut wf, 0.0..=200.0, 100.0, 96.0, "Width", &txt, !is_dsd && app.stereo_width_pct != 100, false, 1.0, false).0;
                     if r.changed() {
                         app.stereo_width_pct = wf.round().clamp(0.0, 200.0) as u8;
-                        if app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35) {
+                        if !r.dragged() || app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35) {
                             app.last_drag_send = std::time::Instant::now();
                             app.hid.set_ext_dsp(app.stereo_width_pct, app.loudness_pct, app.rate_profile_en, app.prof_filter, app.prof_dpll);
                             app.flash_dirty = true;
@@ -569,7 +569,7 @@ fn show_loudness_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, last_atten: Op
                     let r = rotary_knob_ex(ui, &mut lf, 0.0..=100.0, 0.0, 96.0, "Amount", &txt, !is_dsd && app.loudness_pct > 0, false, 1.0, false).0;
                     if r.changed() {
                         app.loudness_pct = lf.round().clamp(0.0, 100.0) as u8;
-                        if app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35) {
+                        if !r.dragged() || app.last_drag_send.elapsed() >= std::time::Duration::from_millis(35) {
                             app.last_drag_send = std::time::Instant::now();
                             app.hid.set_ext_dsp(app.stereo_width_pct, app.loudness_pct, app.rate_profile_en, app.prof_filter, app.prof_dpll);
                             app.flash_dirty = true;
@@ -700,10 +700,18 @@ fn show_crossfeed_editor(app: &mut OpenKs01App, ui: &mut egui::Ui, is_dsd: bool)
             }
 
             let mut mm = app.mono_maker_hz as f32;
+            let prev_mm = app.mono_maker_hz;
             let txt = if app.mono_maker_hz < 40 { "Off".to_string() } else { format!("{} Hz", app.mono_maker_hz) };
             if rotary_knob_ex(ui, &mut mm, 0.0..=250.0, 0.0, knob_sz, "Mono-Maker", &txt, app.mono_maker_hz >= 40 && !is_dsd, false, 5.0, false).0.changed() {
                 let v = mm.round() as u8;
-                app.mono_maker_hz = if v < 40 { 0 } else { v };
+                // Step cleanly across the 0 <-> 40 Hz deadzone so scroll/drag never traps at Off.
+                app.mono_maker_hz = if prev_mm == 0 && v > 0 {
+                    40
+                } else if v < 40 {
+                    0
+                } else {
+                    v
+                };
                 changed = true;
             }
 

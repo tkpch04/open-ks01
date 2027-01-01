@@ -73,13 +73,17 @@ pub fn rotary_knob_ex(
     let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click_and_drag());
     let mut nav = KnobNavEvent::None;
 
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
     if resp.double_clicked() {
         *value = default_val;
         resp.mark_changed();
     }
     if resp.dragged() {
         let delta = -resp.drag_delta().y;
-        let sens = if ui.input(|i| i.modifiers.shift) { 0.0005 } else { 0.0022 };
+        // Desktop mouse feel: ~180 px full sweep (Shift = fine precision).
+        let sens = if ui.input(|i| i.modifiers.shift) { 0.0012 } else { 0.0055 };
         let next = (*value + delta * span * sens).clamp(lo, hi);
         if (next - *value).abs() > 1e-4 {
             *value = next;
@@ -99,8 +103,22 @@ pub fn rotary_knob_ex(
         if scroll.abs() > 0.1 {
             let eff_ticks = crate::ui::controls::normalized_scroll_steps(ui, resp.id, scroll);
             if eff_ticks != 0 {
-                let step = span * if ui.input(|i| i.modifiers.shift) { 0.002 } else { 0.01 };
-                let next = (*value + eff_ticks as f32 * step).clamp(lo, hi);
+                let shift = ui.input(|i| i.modifiers.shift);
+                let next = if is_log_freq {
+                    let hz = 10.0_f32.powf(*value).clamp(20.0, 20_000.0);
+                    let st = if shift { 1.0 } else { (hz * 0.02).max(1.0) };
+                    (hz + eff_ticks as f32 * st).round().clamp(20.0, 20_000.0).log10()
+                } else {
+                    // Use caller's exact arrow_step so integer-rounded knobs never get stuck.
+                    let step = if arrow_step > 0.0 {
+                        if shift { arrow_step * 0.25 } else { arrow_step }
+                    } else if shift {
+                        span * 0.005
+                    } else {
+                        span * 0.02
+                    };
+                    (*value + eff_ticks as f32 * step).clamp(lo, hi)
+                };
                 if (next - *value).abs() > 1e-4 {
                     *value = next;
                     resp.mark_changed();
