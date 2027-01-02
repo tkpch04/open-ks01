@@ -5,6 +5,7 @@ edition = "2021"
 authors = ["Timothy Kenneth (tkpch04)"]
 description = "OpenKS01 DSP, DAC & Firmware Control by Timothy Kenneth (tkpch04)"
 repository = "https://github.com/tkpch04/open-ks01"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 eframe = "0.29"

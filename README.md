@@ -85,7 +85,8 @@ open-ks01/
 │   ├── ekf-tool/       # Rust .ekf CLI
 │   └── recover_ks01.py # NXP SDP recovery script
 ├── assets/             # Project icon & branding
-└── LICENSE             # MIT License
+├── THIRD_PARTY_NOTICES.md # Third-party library licenses
+└── LICENSE             # GNU GPL v3.0 (GPL-3.0-or-later)
 ```
 
 ## Build from Source
@@ -116,4 +117,6 @@ Configure a local PKCS12 keystore via `android/signing.properties` (gitignored) 
 - **3-Strike Crash Guard**: 3 consecutive faults or watchdog resets within 10 s of boot automatically drop into USB SDP recovery via `SRC_GPR4`.
 - **Emergency Hardware Recovery**: Short SPI NOR Pin 4 (`GND`) to Pin 2 (`DO`) while plugging in USB-C and boot a firmware image via `python tools/recover_ks01.py <firmware.ekf>`.
 
-Flashing custom firmware carries hardware risk; use at your own discretion. Licensed under the [MIT License](LICENSE).
+Flashing custom firmware carries hardware risk; use at your own discretion. Licensed under the [GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE).
+
+Any redistributed derivative works (modified firmware or companion apps) must remain open source under GPLv3 with copyright attribution preserved. Third-party notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Releases up to `v3.0.1` (`last-mit` tag) remain under MIT.
