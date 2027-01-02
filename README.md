@@ -6,10 +6,6 @@
 
 Open-source bare-metal firmware, Windows desktop control app, Android companion, WebHID panel, and `.ekf` tooling for the F.Audio KS01 USB DAC/Amp (NXP MIMXRT1052CVL5B ARM Cortex-M7 @ 528 MHz + ESS ES9038Q2M + ESS ES9603Q + SSD1306 128x32 OLED + P25Q21H 256 KB SPI NOR).
 
-<p align="center">
-  <a href="https://t.me/+m1FEYT45oIA4Zjg1"><b>Join the OpenAudio Community on Telegram</b></a>
-</p>
-
 ## Releases
 
 Download prebuilt binaries from [GitHub Releases](https://github.com/tkpch04/open-ks01/releases):
