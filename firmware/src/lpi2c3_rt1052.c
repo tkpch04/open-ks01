@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 #include "lpi2c3_rt1052.h"
 
 #ifndef OPENKS01_HOST_TEST

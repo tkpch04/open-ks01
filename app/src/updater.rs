@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

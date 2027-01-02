@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 #ifndef THERMAL_GUARD_H
 #define THERMAL_GUARD_H
 

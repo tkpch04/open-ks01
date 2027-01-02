@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 use crate::app::OpenKs01App;
 use crate::audio_win::{list_render_endpoints, set_endpoint_mute, set_endpoint_volume};
 use crate::theme::{danger_on_surface, flat_surface_frame, ok_col, ok_on_surface, section_heading, warn_col, warn_on_surface};

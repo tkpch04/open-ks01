@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 use crate::app::OpenKs01App;
 use crate::audio_win::{set_endpoint_mute, set_endpoint_volume};
 use crate::peq::{BandType, PeqBand, DEF_FREQS, NUM_BANDS};

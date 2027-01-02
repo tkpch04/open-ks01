@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 pub const ART_WIDTH: usize = 128;
 pub const ART_HEIGHT: usize = 32;
 pub const ART_FRAME_BYTES: usize = 512;

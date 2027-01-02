@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 use crate::app::OpenKs01App;
 use crate::peq::{total_response_db, BandType, PeqBand, NUM_BANDS};
 use crate::rta::{rta_curve_freq_hz, RTA_CURVE_PTS, RTA_MAX_DB, RTA_MIN_DB};

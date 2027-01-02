@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 use crate::app::OpenKs01App;
 use crate::flasher;
 use crate::theme::{danger_col, danger_on_surface, flat_surface_frame, ok_col, section_heading, warn_col, warn_on_surface};

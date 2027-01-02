@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 use crate::audio_win::{list_render_endpoints, set_endpoint_volume, AudioEndpointInfo};
 use crate::flasher::FlashProgress;
 use crate::hid::{DeviceStatus, Ks01HidClient};

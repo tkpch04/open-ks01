@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 package org.openks01.companion
 
 enum class PathMode { DSD_DIRECT, DSP_BYPASS, DSP_ACTIVE }

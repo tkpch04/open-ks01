@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 """
 OpenKS01 Emergency USB Recovery Tool (NXP MIMXRT1052 Mask ROM SDP -> RAM Boot).
 

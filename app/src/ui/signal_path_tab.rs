@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 use crate::app::OpenKs01App;
 use crate::audio_win::get_endpoint_peak_lr;
 use crate::peq::{BandType, NUM_BANDS};

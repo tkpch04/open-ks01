@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 use eframe::egui::{self, Color32, Margin, Rounding, Shadow, Stroke, Vec2};
 use std::sync::atomic::{AtomicU32, Ordering};
 

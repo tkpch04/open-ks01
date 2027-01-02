@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 use crate::app::OpenKs01App;
 use crate::peq::{BandType, PeqBand, NUM_BANDS, NUM_SLOTS};
 use std::path::{Path, PathBuf};

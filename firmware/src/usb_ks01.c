@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 #include "usb_ks01.h"
 #include "safety_boot.h"
 #include "sdp_recovery.h"

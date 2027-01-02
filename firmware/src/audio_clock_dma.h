@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026-2027 Timothy Kenneth (tkpch04)
 #ifndef AUDIO_CLOCK_DMA_H
 #define AUDIO_CLOCK_DMA_H
 
