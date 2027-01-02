@@ -119,4 +119,4 @@ Configure a local PKCS12 keystore via `android/signing.properties` (gitignored) 
 
 Flashing custom firmware carries hardware risk; use at your own discretion. Licensed under the [GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE).
 
-Any redistributed derivative works (modified firmware or companion apps) must remain open source under GPLv3 with copyright attribution preserved. Third-party notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Releases up to `v3.0.1` (`last-mit` tag) remain under MIT.
+Any redistributed derivative works (modified firmware or companion apps) must remain open source under GPLv3 with copyright attribution preserved. The `OpenKS01` name and logo are not licensed for commercial redistribution or impersonation. Third-party notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
